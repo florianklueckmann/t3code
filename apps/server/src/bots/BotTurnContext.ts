@@ -657,16 +657,16 @@ export const layer = Layer.effect(
         message:
           "This thread's parent conversation could not be found, so the MCP connections it may use are unknown. Start a new thread.",
       } as const;
-      // Each thread is walked once: a fork's requester and source often share their ancestry.
       const walking = new Set<ThreadId>();
-      const cleared = new Set<ThreadId>();
+      const clearedAtDepth = new Map<ThreadId, number>();
       const walk = Effect.fn("BotTurnContext.walkLine")(function* (
         threadId: ThreadId,
         depth: number,
         knownStep?: LineStep,
       ): Effect.fn.Return<BotMcpAccess, BotStore.BotStoreError> {
-        if (cleared.has(threadId)) return { _tag: "none" } as const;
         if (walking.has(threadId) || depth >= MAX_LINEAGE_DEPTH) return lost;
+        // A deeper visit has less room to verify the same ancestors.
+        if ((clearedAtDepth.get(threadId) ?? -1) >= depth) return { _tag: "none" } as const;
         const step = knownStep ?? (yield* stepOf(threadId));
         if (step === undefined) return lost;
         walking.add(threadId);
@@ -693,13 +693,17 @@ export const layer = Layer.effect(
             ownCodexMcpServers: grants?.ownCodexMcpServers === true,
           } as const;
         }
-        for (const next of [step.requester, step.parent]) {
-          if (next === null) continue;
-          const access = yield* walk(next, depth + 1);
+        if (step.requester !== null) {
+          // The requesting thread gets its own full lineage budget at the fork entry point.
+          const access = yield* walk(step.requester, threadId === start ? 0 : depth + 1);
+          if (access._tag !== "none") return access;
+        }
+        if (step.parent !== null) {
+          const access = yield* walk(step.parent, depth + 1);
           if (access._tag !== "none") return access;
         }
         walking.delete(threadId);
-        cleared.add(threadId);
+        clearedAtDepth.set(threadId, depth);
         return { _tag: "none" } as const;
       });
       return yield* walk(start, 0, startStep);

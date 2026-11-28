@@ -34,6 +34,7 @@ import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { expect } from "vitest";
 
 import * as ServerConfig from "../config.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -1664,6 +1665,19 @@ it.effect(
           }
           // The depth limit holds per line, not for the requester's and source's lines together.
           yield* thread("deep-requester-fork", "nested-helper", "fork", "self-12");
+          // The old fork planner copied the source's creator into every fork in this chain.
+          const legacyForks = Array.from({ length: 15 }, (_, index) => `legacy-fork-${index + 1}`);
+          for (const [index, id] of legacyForks.entries()) {
+            yield* thread(id, legacyForks[index - 1] ?? "launched-by-plain", "fork", "plain");
+          }
+          const ordinaryLaunches = Array.from(
+            { length: 15 },
+            (_, index) => `ordinary-launch-${index + 1}`,
+          );
+          for (const [index, id] of ordinaryLaunches.entries()) {
+            yield* thread(id, null, null, ordinaryLaunches[index - 1] ?? "plain");
+          }
+          yield* thread("deep-ordinary-requester", "plain", "fork", "ordinary-launch-15");
           // Work a linked laptop started here: for its Bot, and for an ordinary thread there.
           const fromLaptop = {
             sessionId: "session:laptop",
@@ -1764,6 +1778,17 @@ it.effect(
           for (const id of ["orphan", "loop-a", "launched-by-deleted"]) {
             assert.equal((yield* access(id))._tag, "refused", id);
           }
+          assert.deepEqual(yield* access("legacy-fork-14"), { _tag: "none" });
+          expect
+            .soft((yield* access("legacy-fork-15"))._tag, "legacy forks retain the old depth cap")
+            .toBe("refused");
+          assert.deepEqual(yield* access("ordinary-launch-15"), { _tag: "none" });
+          expect
+            .soft(
+              (yield* access("deep-ordinary-requester"))._tag,
+              "a valid ordinary requester can fork an ordinary source",
+            )
+            .toBe("none");
           // Instructions and learning do not follow the line; only MCP access does.
           assert.equal((yield* turnContext.forThread(ThreadId.make("helper")))._tag, "none");
 
