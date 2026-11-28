@@ -1652,6 +1652,18 @@ it.effect(
           yield* thread("launched-fork", "launched", "fork");
           yield* thread("launched-by-plain", null, null, "plain");
           yield* thread("launched-by-deleted", null, null, "deleted-parent");
+          // Forks a thread asked for: the asking line's Bot first, then the source's.
+          yield* thread("helper-forks-plain", "plain", "fork", "helper", campaignB);
+          yield* thread("refork", "helper-forks-plain", "fork", undefined, campaignB);
+          yield* thread("plain-forks-helper", "helper", "fork", "plain");
+          // An agent forking its own fork again and again walks each thread once.
+          const selfForks = Array.from({ length: 12 }, (_, index) => `self-${index + 1}`);
+          for (const [index, id] of selfForks.entries()) {
+            const source = selfForks[index - 1] ?? "plain";
+            yield* thread(id, source, "fork", source, campaignB);
+          }
+          // The depth limit holds per line, not for the requester's and source's lines together.
+          yield* thread("deep-requester-fork", "nested-helper", "fork", "self-12");
           // Work a linked laptop started here: for its Bot, and for an ordinary thread there.
           const fromLaptop = {
             sessionId: "session:laptop",
@@ -1670,6 +1682,8 @@ it.effect(
           yield* thread("stamped-launched", null, null, "stamped", campaignB);
           yield* thread("stamped-fork", "stamped", "fork", undefined, campaignB);
           yield* thread("stamped-helper", "stamped-fork", "subagent", undefined, campaignB);
+          yield* thread("stamped-launched-fork", "plain", "fork", "stamped-launched", campaignB);
+          yield* thread("helper-forks-stamped", "stamped", "fork", "helper", campaignB);
           yield* thread("link-plain", null, null, undefined, campaignB, { linkOrigin: fromLaptop });
           const access = (id: string) => {
             const createdByThreadId = creators.get(id);
@@ -1689,7 +1703,13 @@ it.effect(
             ownCodexMcpServers: false,
             environmentId: laptopBot.environmentId,
           } as const;
-          for (const id of ["stamped", "stamped-launched", "stamped-fork", "stamped-helper"]) {
+          for (const id of [
+            "stamped",
+            "stamped-launched",
+            "stamped-fork",
+            "stamped-helper",
+            "stamped-launched-fork",
+          ]) {
             assert.deepEqual(yield* access(id), foreign, id);
             assert.deepEqual(
               yield* turnContext.mcpAccessForThreadId(ThreadId.make(id)),
@@ -1721,6 +1741,11 @@ it.effect(
             "launched",
             "launched-by-helper",
             "launched-fork",
+            "helper-forks-plain",
+            "refork",
+            "plain-forks-helper",
+            "helper-forks-stamped",
+            "deep-requester-fork",
           ]) {
             assert.deepEqual(
               yield* access(id),
@@ -1733,7 +1758,7 @@ it.effect(
             yield* bots.writeOwnerOfThread(ThreadId.make("launched-by-plain")),
             undefined,
           );
-          for (const id of ["plain", "plain-fork", "launched-by-plain"]) {
+          for (const id of ["plain", "plain-fork", "launched-by-plain", ...selfForks]) {
             assert.deepEqual(yield* access(id), { _tag: "none" }, id);
           }
           for (const id of ["orphan", "loop-a", "launched-by-deleted"]) {

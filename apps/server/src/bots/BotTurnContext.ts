@@ -90,6 +90,8 @@ type BotMcpAccessThread = Pick<
 /** Where a thread's line goes next, and the other environment's Bot it was stamped with. */
 interface LineStep {
   readonly parent: ThreadId | null;
+  /** The thread whose agent asked for this fork; its line is followed before the source's. */
+  readonly requester: ThreadId | null;
   readonly botOrigin: OrchestrationV2BotOrigin | undefined;
 }
 
@@ -635,10 +637,12 @@ export const layer = Layer.effect(
       `;
         const row = rows[0];
         if (row === undefined) return undefined;
-        return {
-          parent: lineageParent(row.parent_thread_id, row.relationship, row.created_by_thread_id),
-          botOrigin: row.bot_origin === null ? undefined : yield* decodeBotOrigin(row.bot_origin),
-        } satisfies LineStep;
+        return lineStep(
+          row.parent_thread_id,
+          row.relationship,
+          row.created_by_thread_id,
+          row.bot_origin === null ? undefined : yield* decodeBotOrigin(row.bot_origin),
+        );
       },
       Effect.mapError((cause) => new BotStore.BotStoreError({ operation: "read-lineage", cause })),
     );
@@ -647,9 +651,25 @@ export const layer = Layer.effect(
       start: ThreadId,
       startStep: LineStep,
     ) {
-      let threadId = start;
-      let step = startStep;
-      for (let depth = 0; depth < MAX_LINEAGE_DEPTH; depth++) {
+      // An ancestor that cannot be read could be a Bot's, so its MCP access is unknown.
+      const lost = {
+        _tag: "refused",
+        message:
+          "This thread's parent conversation could not be found, so the MCP connections it may use are unknown. Start a new thread.",
+      } as const;
+      // Each thread is walked once: a fork's requester and source often share their ancestry.
+      const walking = new Set<ThreadId>();
+      const cleared = new Set<ThreadId>();
+      const walk = Effect.fn("BotTurnContext.walkLine")(function* (
+        threadId: ThreadId,
+        depth: number,
+        knownStep?: LineStep,
+      ): Effect.fn.Return<BotMcpAccess, BotStore.BotStoreError> {
+        if (cleared.has(threadId)) return { _tag: "none" } as const;
+        if (walking.has(threadId) || depth >= MAX_LINEAGE_DEPTH) return lost;
+        const step = knownStep ?? (yield* stepOf(threadId));
+        if (step === undefined) return lost;
+        walking.add(threadId);
         // Tombstoned threads keep their record, so a deleted stamped ancestor still counts.
         if (step.botOrigin !== undefined) return foreignBot(step.botOrigin);
         const owner = yield* botOfThread(threadId);
@@ -673,29 +693,28 @@ export const layer = Layer.effect(
             ownCodexMcpServers: grants?.ownCodexMcpServers === true,
           } as const;
         }
-        if (step.parent === null) return { _tag: "none" } as const;
-        threadId = step.parent;
-        const next = yield* stepOf(threadId);
-        if (next === undefined) break;
-        step = next;
-      }
-      // An ancestor that cannot be read could be a Bot's, so its MCP access is unknown.
-      return {
-        _tag: "refused",
-        message:
-          "This thread's parent conversation could not be found, so the MCP connections it may use are unknown. Start a new thread.",
-      } as const;
+        for (const next of [step.requester, step.parent]) {
+          if (next === null) continue;
+          const access = yield* walk(next, depth + 1);
+          if (access._tag !== "none") return access;
+        }
+        walking.delete(threadId);
+        cleared.add(threadId);
+        return { _tag: "none" } as const;
+      });
+      return yield* walk(start, 0, startStep);
     });
 
     const mcpAccessForThread = (thread: BotMcpAccessThread) =>
-      accessFrom(thread.id, {
-        parent: lineageParent(
+      accessFrom(
+        thread.id,
+        lineStep(
           thread.lineage.parentThreadId,
           thread.lineage.relationshipToParent,
           thread.createdByThreadId ?? null,
+          thread.botOrigin,
         ),
-        botOrigin: thread.botOrigin,
-      });
+      );
 
     const mcpAccessForThreadId = Effect.fn("BotTurnContext.mcpAccessForThreadId")(function* (
       threadId: ThreadId,
@@ -950,17 +969,24 @@ export const layer = Layer.effect(
   }),
 ).pipe(Layer.provide(Layer.merge(BotStore.layer, BotContinuation.layer)));
 
-/** A fork or subagent follows its parent, a thread an agent created its creator; null ends the line. */
-function lineageParent(
+/**
+ * A fork or subagent follows its parent, a thread an agent created its creator; null ends the
+ * line. A fork an agent asked for records the asking thread as its creator.
+ */
+function lineStep(
   parentThreadId: string | null,
   relationship: string | null,
   createdByThreadId: string | null,
-) {
+  botOrigin: OrchestrationV2BotOrigin | undefined,
+): LineStep {
+  const creator = createdByThreadId === null ? null : ThreadId.make(createdByThreadId);
   return parentThreadId !== null && (relationship === "fork" || relationship === "subagent")
-    ? ThreadId.make(parentThreadId)
-    : createdByThreadId === null
-      ? null
-      : ThreadId.make(createdByThreadId);
+    ? {
+        parent: ThreadId.make(parentThreadId),
+        requester: relationship === "fork" ? creator : null,
+        botOrigin,
+      }
+    : { parent: creator, requester: null, botOrigin };
 }
 
 export const layerEmpty = Layer.succeed(

@@ -5849,6 +5849,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.title === undefined ? {} : { title: command.title }),
         ...(command.sideChat ? { sideChat: true } : {}),
         ...(command.botOrigin === undefined ? {} : { botOrigin: command.botOrigin }),
+        ...(command.createdByThreadId === undefined
+          ? {}
+          : { createdByThreadId: command.createdByThreadId }),
         createdBy: command.createdBy,
         creationSource: command.creationSource,
         createdAt: now,
