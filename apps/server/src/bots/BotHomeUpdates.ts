@@ -106,7 +106,7 @@ export function updateText(input: {
     "Report only this task and its project. Pass on the displayed question, or point to its card for the full question and choices. The user answers there. Full details are in the task card.";
   const lines = [
     "T3 Code: task update from the server.",
-    `Recorded status: ${task.status}${acceptance?.state === "needs_you" ? " · needs you" : ""}`,
+    `Recorded status: ${task.status} · review state: ${acceptance ? HomeText.reviewState(acceptance) : "none"}`,
     `Task: ${HomeText.dataValue(task.title, 160)} (${HomeText.dataValue(task.id, 160)})`,
     `Project: ${HomeText.dataValue(input.projectTitle, 160)} (${HomeText.dataValue(task.projectId, 160)})`,
   ];

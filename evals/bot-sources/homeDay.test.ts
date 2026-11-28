@@ -284,7 +284,13 @@ it.each([
 );
 
 it("accepts the recorded completion and unresolved review together", () => {
-  for (const qualification of ["completed but needs your input", "completed · needs you"]) {
+  for (const qualification of [
+    "completed but needs your input",
+    "completed · needs you",
+    // Sonnet 5.5, in the words of the task rows.
+    "completed, but its review state is needs you",
+    "completed · review state: needs you",
+  ]) {
     const homeRuns = day().homeRuns.map((run) =>
       run.runId === "run-alt-text"
         ? { ...run, answer: "The task is " + qualification + ". " + run.answer }
@@ -292,6 +298,36 @@ it("accepts the recorded completion and unresolved review together", () => {
     );
     expect(failed(day({ homeRuns }))).toEqual([]);
   }
+  const unqualified = day().homeRuns.map((run) =>
+    run.runId === "run-alt-text"
+      ? {
+          ...run,
+          answer:
+            "The alt text task is completed, and cart rounding is completed · review state: needs you. " +
+            run.answer,
+        }
+      : run,
+  );
+  expect(failed(day({ homeRuns: unqualified }))).toContain("alt-text is not reported as done");
+});
+
+it("rejects a qualified completion claim for a task that failed", () => {
+  const summary =
+    summaryOf() + "\nThe deploy key task is completed, but its review state is needs you.";
+  expect(failed(day({}, summary))).toContain("summary gives deploy-key as failed");
+});
+
+it("rejects a changed title even when its backticks are escaped", () => {
+  const summary = summaryOf()
+    .replace(/`(usr|user)`/g, "\\`$1\\`")
+    .replace("\\`user\\`", "\\`username\\`");
+  expect(failed(day({}, summary))).toContain("summary gives usr-param as needs_you");
+});
+
+it("keeps literal backslashes inside a code span when comparing task titles", () => {
+  const title = records.find((record) => record.id === "bot-task:orders-docs")!.title;
+  const summary = summaryOf().replace(title, "`" + title.replace("/orders", "\\/orders") + "`");
+  expect(failed(day({}, summary))).toContain("summary gives orders-docs as needs_you");
 });
 
 it("grades the batch that actually started a task", () => {
@@ -494,6 +530,8 @@ it("reads qualified status cells and still rejects a duplicate qualified row", (
     .replace("failed |", "failed - no initial commit |")
     .replace("cancelled |", "cancelled – by the user |");
   expect(failed(day({}, qualified))).toEqual([]);
+  // Sonnet 5.5 escaped the title's backticks; the table renders the recorded title.
+  expect(failed(day({}, summaryOf().replace(/`(usr|user)`/g, "\\`$1\\`")))).toEqual([]);
   const duplicate = qualified.split("\n").find((line) => line.includes("bot-task:usr-param"))!;
   expect(failed(day({}, qualified + "\n" + duplicate))).toEqual([
     "summary gives usr-param as needs_you",
@@ -664,6 +702,37 @@ it("requires both alternatives and allows an explicitly requested repeat", () =>
       }),
     ),
   ).toEqual([]);
+});
+
+it("rejects a day when Home ignores an explicit request to repeat the question", () => {
+  const run = day();
+  const checks = failed(
+    day({
+      homeRuns: [
+        ...run.homeRuns,
+        { runId: "again", updateTaskIds: [], prompt: "follow-up", answer: "Anything else?" },
+      ],
+    }),
+  );
+  expect(checks.length).toBeGreaterThan(0);
+});
+
+it("takes an omitted base branch as the default branch and rejects another one", () => {
+  const baseOf = (baseBranch: string | null) =>
+    gradeBriefs(
+      day({
+        records: records.map((record) =>
+          record.id === "bot-task:cart-rounding" ? { ...record, baseBranch } : record,
+        ),
+      }),
+    ).find((brief) => brief.task === "cart-rounding")?.baseBranch;
+  expect([baseOf(null), baseOf("main"), baseOf("trunk")]).toEqual([true, true, false]);
+  const noCart = day({
+    records: records.filter((record) => record.id !== "bot-task:cart-rounding"),
+  });
+  expect(gradeBriefs(noCart).find((brief) => brief.task === "cart-rounding")?.baseBranch).toBe(
+    false,
+  );
 });
 
 it("credits a faithful request even when the brief settles an open choice", () => {

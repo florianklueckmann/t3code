@@ -1030,17 +1030,8 @@ it.effect(
               completedAt,
             });
           }
-          yield* db`INSERT INTO bot_home_updates (task_id, update_key, sent_at)
-            VALUES ('task-needs-you', 'completed:r', '2026-11-05T00:00:00.000Z')`;
-          yield* main`INSERT INTO orchestration_v2_projection_runs (run_id,thread_id,ordinal,provider,status,requested_at,payload_json) VALUES ('update-run',${home},1,'codex','interrupted','2026-11-05','{}')`;
-          for (const [messageId, role] of [
-            ["bot-task-update:task-needs-you:completed:r", "user"],
-            ["answer", "assistant"],
-          ]) {
-            yield* main`INSERT INTO orchestration_v2_projection_messages
-              (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
-              VALUES (${messageId}, ${home}, 'update-run', ${role}, 0, '2026-11-05', '2026-11-05', '{"text":"I will check."}')`;
-          }
+          yield* db`UPDATE bot_tasks SET acceptance_json = ${JSON.stringify({ state: "done", missing: [], report: null })}
+            WHERE task_id = 'task-31'`;
 
           yield* continuation.save(
             {
@@ -1101,7 +1092,11 @@ it.effect(
           assert.notInclude(instructionParts.lasting, "task-waiting");
           assert.include(
             turn,
-            `- "Task task-waiting" · project "Faerun" · recorded status: waiting · started 2026-11-03T00:00:00.000Z (taskId "task-waiting", projectId "${campaignB}")\n  Question waiting for the user: “Which changelog format should both repos use?”`,
+            `- "Task task-waiting" · project "Faerun" · recorded status: waiting · review state: none · started 2026-11-03T00:00:00.000Z (taskId "task-waiting", projectId "${campaignB}")\n  Question waiting for the user: “Which changelog format should both repos use?”`,
+          );
+          assert.include(
+            turn,
+            `- "Task task-31" · project "Faerun" · recorded status: completed · review state: done · Evidence: none cited · started`,
           );
           assert.notInclude(turn, "Should the old format stay?");
           assert.include(turn, "You started 30 of the tasks below in this Home");
@@ -1116,27 +1111,67 @@ it.effect(
           assert.match(turn, /"Task task-cancelled".*cancelled by the user/i);
           assert.match(turn, /"Task task-stopping".*cancellation requested/);
           assert.match(turn, /"Task task-stop-unanswered".*The stop got no response/);
-          assert.match(turn, /"Task task-needs-you".*needs you.*The result names no evidence/);
+          assert.match(
+            turn,
+            /"Task task-needs-you".*review state: needs you · “The result names no evidence/,
+          );
           assert.notInclude(turn, "task-needs-you-old");
           assert.notInclude(turn, "other-home-result");
           assert.notInclude(turn, "outside-window");
           assert.include(turn, "Keep the task-needs-you heading?");
-          assert.notInclude(turn, "Home replied to this update");
-          yield* main`UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE run_id = 'update-run'`;
+          assert.notInclude(turn, "sent with its task update");
           const questions = [
             "Keep the task-needs-you heading? " + "Long context. ".repeat(25),
             "Which audience should we use?",
           ];
           yield* db`UPDATE bot_tasks SET acceptance_json = json_set(acceptance_json,
             '$.report.openQuestions', json(${JSON.stringify(questions)})) WHERE task_id = 'task-needs-you'`;
-          const refreshed = yield* turnContext.forThread(home);
-          if (refreshed._tag !== "active") return assert.fail();
+          const clipped = yield* turnContext.forThread(home);
+          if (clipped._tag !== "active") return assert.fail();
           assert.include(
-            refreshed.instructionParts.turn,
+            clipped.instructionParts.turn,
             "Full question not shown here. Open the task card for the question and choices.",
           );
-          assert.include(refreshed.instructionParts.turn, "Home replied to this update");
-          assert.notInclude(refreshed.instructionParts.turn, "Keep the task-needs-you heading?");
+          assert.notInclude(clipped.instructionParts.turn, "Keep the task-needs-you heading?");
+          yield* db`UPDATE bot_tasks SET result_run_id = 'r' WHERE task_id = 'task-needs-you'`;
+          yield* db`INSERT INTO bot_home_updates (task_id, update_key, sent_at)
+            VALUES ('task-needs-you', 'completed:r', '2026-11-05T00:00:00.000Z'),
+              ('task-waiting', 'waiting:request-open', '2026-11-05T00:00:00.000Z')`;
+          const updates = [
+            "bot-task-update:task-needs-you:completed:r",
+            "bot-task-update:task-waiting:waiting:request-old",
+          ];
+          for (const [ordinal, updateId] of updates.entries()) {
+            const runId = `update-run-${ordinal}`;
+            const at = "2026-11-05T00:00:00.000Z";
+            yield* main`INSERT INTO orchestration_v2_projection_runs
+              (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+              VALUES (${runId}, ${home}, ${ordinal + 1}, 'codex', 'completed', ${at}, '{}')`;
+            yield* main`INSERT INTO orchestration_v2_projection_messages
+              (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+              VALUES (${updateId}, ${home}, ${runId}, 'user', 0, ${at}, ${at}, '{"text":"Task update"}'),
+                (${`reply-${ordinal}`}, ${home}, ${runId}, 'assistant', 0, ${at}, ${at},
+                  ${JSON.stringify({ text: ordinal === 0 ? " \n\t" : "See the task card." })})`;
+          }
+          const unanswered = yield* turnContext.forThread(home);
+          if (unanswered._tag !== "active") return assert.fail();
+          assert.include(unanswered.instructionParts.turn, "Full question not shown here");
+          assert.include(unanswered.instructionParts.turn, "Which changelog format");
+          yield* main`UPDATE orchestration_v2_projection_messages
+            SET payload_json = '{"text":"See the task card."}' WHERE message_id = 'reply-0'`;
+          yield* main`UPDATE orchestration_v2_projection_messages
+            SET message_id = 'bot-task-update:task-waiting:waiting:request-open'
+            WHERE message_id = 'bot-task-update:task-waiting:waiting:request-old'`;
+          const refreshed = yield* turnContext.forThread(home);
+          if (refreshed._tag !== "active") return assert.fail();
+          const sent = "sent with its task update; the task card has its text and choices";
+          assert.include(refreshed.instructionParts.turn, `Open question: ${sent}`);
+          assert.include(
+            refreshed.instructionParts.turn,
+            `\n  Question waiting for the user: ${sent}`,
+          );
+          assert.notInclude(refreshed.instructionParts.turn, "Full question not shown here");
+          assert.notInclude(refreshed.instructionParts.turn, "Which changelog format");
           assert.include(turn, "Split the changelog work once the format is chosen.");
           assert.include(turn, `projectId "${homeProject}": pass both ids`);
           assert.notInclude(turn, "Active Bot tasks only");
@@ -1147,6 +1182,50 @@ it.effect(
         }),
       );
     }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("keeps a pending question visible if Home's update turn failed without a reply", () =>
+  Effect.gen(function* () {
+    yield* seedProjects;
+    const world = yield* makeThreadWorld;
+    const db = yield* BotDatabase.BotDatabase;
+    const main = yield* SqlClient.SqlClient;
+    yield* withServices(world.threadLayer, ({ bots, turnContext }) =>
+      Effect.gen(function* () {
+        yield* createCampaignBot(bots);
+        yield* bots.attachProject({ botId, projectId: campaignA });
+        const home = (yield* bots.openHome({ botId })).home?.homeThreadId ?? assert.fail();
+        const question = "Which changelog format should both repos use?";
+        const createdAt = "2026-11-05T00:00:00.000Z";
+        yield* insertBotTask(db, {
+          taskId: "task-waiting",
+          projectId: campaignA,
+          homeThreadId: home,
+          status: "waiting",
+          createdAt,
+        });
+        yield* insertQuestion(main, {
+          threadId: "bot-work:task-waiting",
+          requestId: "request-open",
+          question,
+          status: "pending",
+          createdAt,
+        });
+        yield* db`INSERT INTO bot_home_updates (task_id, update_key, sent_at)
+          VALUES ('task-waiting', 'waiting:request-open', ${createdAt})`;
+        yield* main`INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+          VALUES ('update-run', ${home}, 1, 'codex', 'failed', ${createdAt}, '{}')`;
+        yield* main`INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+          VALUES ('bot-task-update:task-waiting:waiting:request-open', ${home}, 'update-run',
+            'user', 0, ${createdAt}, ${createdAt}, ${JSON.stringify({ text: question, createdBy: "agent", creationSource: "server" })})`;
+        const context = yield* turnContext.forThread(home);
+        if (context._tag !== "active") return assert.fail();
+        assert.include(context.instructionParts.turn, question);
+      }),
+    );
+  }).pipe(Effect.provide(layerDatabase)),
 );
 
 it.effect("gives a task the Bot-level Home started its own project's guidance and learning", () =>

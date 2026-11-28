@@ -1869,7 +1869,7 @@ const make = Effect.gen(function* () {
         projectId: ProjectId.make(home?.project_id ?? row.project_id),
       },
       taskId: BotTaskId.make(row.task_id),
-      text: Acceptance.waitingText(row.title, acceptance),
+      text: Acceptance.waitingText(row.title, acceptance, home?.kind === "bot"),
       writer: {
         threadId: ThreadId.make(row.work_thread_id),
         runId: RunId.make(row.result_run_id),

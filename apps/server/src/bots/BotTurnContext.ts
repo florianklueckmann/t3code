@@ -1,9 +1,9 @@
 import * as BotContinuation from "./BotContinuation.ts";
 import type { ApplicationInstructionParts } from "@t3tools/provider-core/server/ProviderAdapter";
 import {
-  BOT_TASK_UPDATE_MESSAGE_ID_PREFIX,
   type BotId,
   type BotMcpGrants,
+  BOT_TASK_UPDATE_MESSAGE_ID_PREFIX,
   BotSourcePreference,
   BotTaskAcceptance as BotTaskAcceptanceSchema,
   BotTaskId,
@@ -290,7 +290,7 @@ function homeTasksSection({ shown, omittedAttention, omittedEnded }: HomeTasks):
   return [
     `You started ${shown.filter((task) => task.startedHere).length} of the tasks below in this Home. Leave user cancellations in place.`,
     ...shown.flatMap((task) => [
-      `- ${JSON.stringify(task.title)} · project ${JSON.stringify(HomeText.oneLine(task.projectTitle))} · recorded status: ${task.status}${task.startedHere ? "" : " · started by another Home"} · started ${task.createdAt} (taskId "${task.taskId}", projectId "${task.projectId}")`,
+      `- ${JSON.stringify(task.title)} · project ${JSON.stringify(HomeText.oneLine(task.projectTitle))} · ${task.status}${task.startedHere ? "" : " · started by another Home"} · started ${task.createdAt} (taskId "${task.taskId}", projectId "${task.projectId}")`,
       ...(task.question === null ? [] : [`  Question waiting for the user: ${task.question}`]),
     ]),
     ...(omittedAttention
@@ -308,37 +308,50 @@ function homeTaskStatus(
     readonly stop_unanswered_run_id: string | null;
     readonly acceptance_json: string | null;
   },
-  replied: boolean,
+  sent: boolean,
 ) {
+  const acceptance =
+    row.status === "completed" && row.acceptance_json !== null
+      ? Option.getOrUndefined(decodeAcceptance(row.acceptance_json))
+      : undefined;
+  const review = acceptance === undefined ? "none" : HomeText.reviewState(acceptance);
+  return [
+    `recorded status: ${row.status}`,
+    `review state: ${review}`,
+    ...homeTaskDetails(row, acceptance, sent),
+  ].join(" · ");
+}
+
+function homeTaskDetails(
+  row: Parameters<typeof homeTaskStatus>[0],
+  acceptance: BotTaskAcceptanceSchema | undefined,
+  sent: boolean,
+): ReadonlyArray<string> {
   if (row.status === "failed" && row.detail)
-    return `failed · Failure detail: ${HomeText.dataValue(row.detail, QUESTION_CHARS)}`;
-  if (row.status === "cancelled")
-    return row.detail ? `${row.status} · ${row.detail.slice(0, QUESTION_CHARS)}` : row.status;
-  if (row.stop_unanswered_run_id !== null) return `${row.status} · ${HomeText.STOP_UNANSWERED}`;
+    return [`Failure detail: ${HomeText.dataValue(row.detail, QUESTION_CHARS)}`];
+  if (row.status === "cancelled") return row.detail ? [row.detail.slice(0, QUESTION_CHARS)] : [];
+  if (row.stop_unanswered_run_id !== null) return [HomeText.STOP_UNANSWERED];
   // A stop that found the result already finished leaves it, check included.
   if (row.cancel_requested_at !== null && row.status !== "completed")
-    return `${row.status} (cancellation requested)`;
-  const reply = replied ? " · Home replied to this update" : "";
-  if (row.status === "waiting") return row.status + reply;
-  if (row.status !== "completed" || row.acceptance_json === null) return row.status;
-  const acceptance = Option.getOrUndefined(decodeAcceptance(row.acceptance_json));
-  if (!acceptance) return row.status;
+    return ["cancellation requested"];
+  if (acceptance === undefined) return [];
   const report = acceptance.report;
-  const detail = ` · Evidence: ${HomeText.evidenceSummary(acceptance, 2)}${report ? ` · Worker report: ${HomeText.dataValue(report.result, QUESTION_CHARS)}` : ""}`;
-  if (acceptance.state === "done") return row.status + detail;
-  const questions = acceptance.report?.openQuestions ?? [];
+  const detail = [
+    `Evidence: ${HomeText.evidenceSummary(acceptance, 2)}`,
+    ...(report ? [`Worker report: ${HomeText.dataValue(report.result, QUESTION_CHARS)}`] : []),
+  ];
+  if (acceptance.state === "done") return detail;
+  const questions = report?.openQuestions ?? [];
   const reason = HomeText.reviewReason(acceptance, QUESTION_CHARS);
   const question = questions.length
-    ? HomeText.questionValue(null, QUESTION_CHARS, questions)
+    ? `Open question: ${sent ? QUESTION_WITH_UPDATE : HomeText.questionValue(null, QUESTION_CHARS, questions)}`
     : null;
-  return (
-    ["completed · needs you", reason, question && `Open question: ${question}`]
-      .filter(Boolean)
-      .join(" · ") +
-    (question ? reply : "") +
-    detail
-  );
+  return [reason, question, ...detail].filter((part) => part !== null);
 }
+
+// Rows are resent every turn; with the question in them, Homes asked it again in turns about
+// other tasks. Its Task update carries it once.
+const QUESTION_WITH_UPDATE = "sent with its task update; the task card has its text and choices";
 
 const earlierConversationSection = [
   "Earlier conversation:",
@@ -771,13 +784,14 @@ export const layer = Layer.effect(
         readonly cancel_requested_at: string | null;
         readonly stop_unanswered_run_id: string | null;
         readonly acceptance_json: string | null;
+        readonly result_run_id: string | null;
         readonly update_key: string | null;
         readonly total: number;
         readonly attention: number;
         readonly attention_total: number;
       }>`
         WITH eligible AS (SELECT t.task_id, project_id, home_thread_id, work_thread_id, title, status, created_at, detail,
-          cancel_requested_at, stop_unanswered_run_id, acceptance_json, u.update_key, COALESCE(completed_at, updated_at) AS activity,
+          cancel_requested_at, stop_unanswered_run_id, acceptance_json, result_run_id, u.update_key, COALESCE(completed_at, updated_at) AS activity,
           CASE WHEN status IN ('accepted', 'running', 'waiting') OR (status = 'completed' AND
             json_extract(acceptance_json, '$.state') = 'needs_you') THEN 1 ELSE 0 END AS attention
         FROM bot_tasks t LEFT JOIN bot_home_updates u ON u.task_id = t.task_id
@@ -791,30 +805,6 @@ export const layer = Layer.effect(
       `.pipe(
         Effect.mapError((cause) => new BotStore.BotStoreError({ operation: "read-tasks", cause })),
       );
-      const updateId = (row: (typeof rows)[number]) =>
-        `${BOT_TASK_UPDATE_MESSAGE_ID_PREFIX}${row.task_id}:${row.update_key}`;
-      const updates = rows
-        .filter(
-          (row) =>
-            row.update_key !== null && (row.status === "waiting" || row.acceptance_json !== null),
-        )
-        .map(updateId);
-      const answered =
-        updates.length === 0
-          ? []
-          : yield* main<{ readonly message_id: string }>`
-        SELECT m.message_id FROM orchestration_v2_projection_messages m
-        JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id AND r.thread_id = m.thread_id AND r.status = 'completed'
-        WHERE m.thread_id = ${homeThreadId} AND m.message_id IN ${main.in(updates)}
-          AND EXISTS (SELECT 1 FROM orchestration_v2_projection_messages a
-            WHERE a.thread_id = m.thread_id AND a.run_id = m.run_id AND a.role = 'assistant'
-              AND a.streaming = 0 AND length(trim(json_extract(a.payload_json, '$.text'))) > 0)
-      `.pipe(
-              Effect.mapError(
-                (cause) => new BotStore.BotStoreError({ operation: "read-updates", cause }),
-              ),
-            );
-      const answeredUpdates = new Set(answered.map((row) => row.message_id));
       const waiting = rows.flatMap((row) =>
         row.status === "waiting" && row.work_thread_id !== null ? [row.work_thread_id] : [],
       );
@@ -849,25 +839,67 @@ export const layer = Layer.effect(
           });
         }
       }
+      const updates = new Map(
+        rows.flatMap((row) => {
+          if (row.home_thread_id !== homeThreadId || row.update_key === null) return [];
+          const pending =
+            row.work_thread_id === null ? undefined : questions.get(row.work_thread_id);
+          const current =
+            row.status === "waiting" && pending !== undefined
+              ? `waiting:${pending.id}`
+              : row.status === "completed"
+                ? `completed:${row.result_run_id ?? ""}`
+                : null;
+          return row.update_key === current
+            ? [
+                [
+                  row.task_id,
+                  `${BOT_TASK_UPDATE_MESSAGE_ID_PREFIX}${row.task_id}:${current}`,
+                ] as const,
+              ]
+            : [];
+        }),
+      );
+      // A delivery key also records archived skips and updates still waiting in the queue.
+      const answered = new Set(
+        updates.size === 0
+          ? []
+          : (yield* main<{ readonly message_id: string }>`
+              SELECT update_message.message_id
+              FROM orchestration_v2_projection_messages update_message
+              JOIN orchestration_v2_projection_runs run
+                ON run.run_id = update_message.run_id AND run.thread_id = update_message.thread_id
+              WHERE update_message.message_id IN ${main.in([...updates.values()])}
+                AND update_message.thread_id = ${homeThreadId}
+                AND update_message.role = 'user' AND run.status = 'completed'
+                AND EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_messages reply
+                  WHERE reply.run_id = run.run_id AND reply.thread_id = run.thread_id
+                    AND reply.role = 'assistant' AND reply.streaming = 0
+                    AND trim(json_extract(reply.payload_json, '$.text'), char(9, 10, 11, 12, 13, 32)) <> ''
+                )
+            `.pipe(
+              Effect.mapError(
+                (cause) => new BotStore.BotStoreError({ operation: "read-home-updates", cause }),
+              ),
+            )).map((row) => row.message_id),
+      );
       const projects = yield* projectsById(rows.map((row) => row.project_id));
       return {
         shown: rows.map((row) => {
           const pending =
             row.work_thread_id === null ? undefined : questions.get(row.work_thread_id);
-          const replied =
-            answeredUpdates.has(updateId(row)) &&
-            (row.status === "waiting"
-              ? row.update_key === `waiting:${pending?.id}`
-              : row.update_key?.startsWith("completed:") === true);
+          const update = updates.get(row.task_id);
+          const sent = update !== undefined && answered.has(update);
           return {
             taskId: row.task_id,
             title: HomeText.oneLine(row.title).slice(0, 160),
             projectId: row.project_id,
             projectTitle: projects.get(row.project_id)?.title ?? row.project_id,
-            status: homeTaskStatus(row, replied),
+            status: homeTaskStatus(row, sent),
             startedHere: row.home_thread_id === homeThreadId,
             createdAt: row.created_at,
-            question: pending?.text ?? null,
+            question: pending === undefined ? null : sent ? QUESTION_WITH_UPDATE : pending.text,
           };
         }),
         omittedAttention: Math.max(0, (rows[0]?.attention_total ?? 0) - rows.length),

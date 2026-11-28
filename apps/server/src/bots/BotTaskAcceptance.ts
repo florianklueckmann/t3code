@@ -122,14 +122,26 @@ export function decideAcceptance(
   };
 }
 
-/** One Waiting item for a result that needs the user: what is missing, then its questions. */
-export function waitingText(title: string, acceptance: BotTaskAcceptance): string {
+/**
+ * One Waiting item for a result that needs the user: what is missing, then its questions. The
+ * Bot-level Home gets each question in a Task update, and its notes ride along every turn, so
+ * there the item only points to the card; with the text, Homes asked again about other work.
+ */
+export function waitingText(
+  title: string,
+  acceptance: BotTaskAcceptance,
+  questionsOnCard: boolean,
+): string {
   const questions = acceptance.report?.openQuestions ?? [];
   const parts = [
     acceptance.missing.length === 0
       ? `“${title}” finished with open questions.`
       : `“${title}” is not done: ${acceptance.missing.join(" ")}`,
-    questions.length === 0 ? null : `Questions: ${questions.join(" ")}`,
+    questions.length === 0
+      ? null
+      : questionsOnCard
+        ? "Its questions are on the task card."
+        : `Questions: ${questions.join(" ")}`,
   ].filter((part) => part !== null);
   const text = parts.join(" ").replace(/\s+/g, " ").trim();
   return text.length <= WAITING_CHARS ? text : `${text.slice(0, WAITING_CHARS - 1)}…`;

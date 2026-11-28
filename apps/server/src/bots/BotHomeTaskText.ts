@@ -42,6 +42,10 @@ export function questionValue(
     : dataValue(value, limit);
 }
 
+/** The words a recap's review column uses; a task without an acceptance record has "none". */
+export const reviewState = (acceptance: BotTaskAcceptance) =>
+  acceptance.state === "needs_you" ? "needs you" : "done";
+
 export function evidenceSummary(acceptance: BotTaskAcceptance, maxItems: number) {
   const items = acceptance.report?.evidence ?? [];
   if (!items.length) return "none cited";
