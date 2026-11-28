@@ -1744,6 +1744,63 @@ it.effect("the Bot's own Home is told once of each task it started that ends or 
 );
 
 it.effect(
+  "keeps a question in Home context if its update was skipped while Home was archived",
+  () =>
+    Effect.gen(function* () {
+      yield* seedProject;
+      const world = yield* makeThreadWorld;
+      const db = yield* BotDatabase.BotDatabase;
+      const question = "Should the example keep the old spelling?";
+      const { home, taskId } = yield* withServices(world, (services) =>
+        Effect.gen(function* () {
+          yield* attachBot(services);
+          const home = (yield* services.bots.openHome({ botId })).home ?? assert.fail("no Home");
+          const task = yield* services.tasks.start(
+            {
+              botId,
+              projectId: campaign,
+              title: "Example spelling",
+              prompt: "Update the example.",
+            },
+            { requestedIn: home.homeThreadId },
+          );
+          const work = task.workThreadId ?? assert.fail("work thread was not launched");
+          yield* world.update(home.homeThreadId, { archived: true });
+          yield* finishRun(
+            world,
+            work,
+            `Stopped before editing.\n${report({ status: "blocked", openQuestions: [question] })}`,
+          );
+          yield* services.tasks.reconcile;
+          yield* services.updates.deliverOwed;
+          const [key] = yield* db<{ readonly update_key: string }>`
+            SELECT update_key FROM bot_home_updates WHERE task_id = ${task.id}`;
+          assert.match(key?.update_key ?? "", /^completed:/);
+          assert.isFalse(
+            (yield* Ref.get(world.sends)).some((send) =>
+              send.messageId.startsWith(`bot-task-update:${task.id}:`),
+            ),
+          );
+          return { home: home.homeThreadId, taskId: task.id };
+        }),
+      );
+      yield* world.update(home, { archived: false });
+      yield* withServices(world, (services) =>
+        Effect.gen(function* () {
+          const context = yield* services.turnContext.forThread(home);
+          if (context._tag !== "active") return assert.fail("Home context is inactive");
+          const { tasks } = yield* services.tasks.list({ botId, projectId: campaign });
+          assert.deepEqual(
+            tasks.find((task) => task.id === taskId)?.acceptance?.report?.openQuestions,
+            [question],
+          );
+          assert.include(context.instructionParts.turn, question);
+        }),
+      );
+    }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect(
   "refuses a second pending Home return before launch and allows replacing a revoked one",
   () =>
     Effect.gen(function* () {

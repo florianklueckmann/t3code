@@ -3,6 +3,7 @@ import type { ApplicationInstructionParts } from "@t3tools/provider-core/server/
 import {
   type BotId,
   type BotMcpGrants,
+  BOT_TASK_UPDATE_MESSAGE_ID_PREFIX,
   BotSourcePreference,
   BotTaskAcceptance as BotTaskAcceptanceSchema,
   BotTaskId,
@@ -760,13 +761,14 @@ export const layer = Layer.effect(
         readonly cancel_requested_at: string | null;
         readonly stop_unanswered_run_id: string | null;
         readonly acceptance_json: string | null;
+        readonly result_run_id: string | null;
         readonly update_key: string | null;
         readonly total: number;
         readonly attention: number;
         readonly attention_total: number;
       }>`
         WITH eligible AS (SELECT t.task_id, project_id, home_thread_id, work_thread_id, title, status, created_at, detail,
-          cancel_requested_at, stop_unanswered_run_id, acceptance_json, u.update_key, COALESCE(completed_at, updated_at) AS activity,
+          cancel_requested_at, stop_unanswered_run_id, acceptance_json, result_run_id, u.update_key, COALESCE(completed_at, updated_at) AS activity,
           CASE WHEN status IN ('accepted', 'running', 'waiting') OR (status = 'completed' AND
             json_extract(acceptance_json, '$.state') = 'needs_you') THEN 1 ELSE 0 END AS attention
         FROM bot_tasks t LEFT JOIN bot_home_updates u ON u.task_id = t.task_id
@@ -814,16 +816,58 @@ export const layer = Layer.effect(
           });
         }
       }
+      const updates = new Map(
+        rows.flatMap((row) => {
+          if (row.home_thread_id !== homeThreadId || row.update_key === null) return [];
+          const pending =
+            row.work_thread_id === null ? undefined : questions.get(row.work_thread_id);
+          const current =
+            row.status === "waiting" && pending !== undefined
+              ? `waiting:${pending.id}`
+              : row.status === "completed"
+                ? `completed:${row.result_run_id ?? ""}`
+                : null;
+          return row.update_key === current
+            ? [
+                [
+                  row.task_id,
+                  `${BOT_TASK_UPDATE_MESSAGE_ID_PREFIX}${row.task_id}:${current}`,
+                ] as const,
+              ]
+            : [];
+        }),
+      );
+      // A delivery key also records archived skips and updates still waiting in the queue.
+      const answered = new Set(
+        updates.size === 0
+          ? []
+          : (yield* main<{ readonly message_id: string }>`
+              SELECT update_message.message_id
+              FROM orchestration_v2_projection_messages update_message
+              JOIN orchestration_v2_projection_runs run
+                ON run.run_id = update_message.run_id AND run.thread_id = update_message.thread_id
+              WHERE update_message.message_id IN ${main.in([...updates.values()])}
+                AND update_message.thread_id = ${homeThreadId}
+                AND update_message.role = 'user' AND run.status = 'completed'
+                AND EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_messages reply
+                  WHERE reply.run_id = run.run_id AND reply.thread_id = run.thread_id
+                    AND reply.role = 'assistant' AND reply.streaming = 0
+                    AND trim(json_extract(reply.payload_json, '$.text'), char(9, 10, 11, 12, 13, 32)) <> ''
+                )
+            `.pipe(
+              Effect.mapError(
+                (cause) => new BotStore.BotStoreError({ operation: "read-home-updates", cause }),
+              ),
+            )).map((row) => row.message_id),
+      );
       const projects = yield* projectsById(rows.map((row) => row.project_id));
       return {
         shown: rows.map((row) => {
           const pending =
             row.work_thread_id === null ? undefined : questions.get(row.work_thread_id);
-          // Its Task update, queued or answered, carries the question to the Home.
-          const sent =
-            row.status === "waiting"
-              ? pending !== undefined && row.update_key === `waiting:${pending.id}`
-              : row.update_key?.startsWith("completed:") === true;
+          const update = updates.get(row.task_id);
+          const sent = update !== undefined && answered.has(update);
           return {
             taskId: row.task_id,
             title: HomeText.oneLine(row.title).slice(0, 160),

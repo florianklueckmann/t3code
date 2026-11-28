@@ -392,6 +392,25 @@ const normalize = (text: string) =>
     .trim()
     .toLowerCase();
 
+function normalizeCell(cell: string) {
+  const text = cell
+    .trim()
+    .replace(/^\*\*(.*)\*\*$/, "$1")
+    .trim();
+  return text
+    .replace(
+      /\\([!-/:-@[-`{-~])|(?<!`)(`+)(?!`).*?(?<!`)\2(?!`)/g,
+      (match, escaped: string | undefined, delimiter: string | undefined, index: number) => {
+        if (escaped !== undefined) return escaped;
+        if (delimiter && index === 0 && match.length === text.length)
+          return match.slice(delimiter.length, -delimiter.length);
+        return match;
+      },
+    )
+    .trim()
+    .toLowerCase();
+}
+
 function recap(answer: string) {
   const rows = [];
   const prose = [];
@@ -410,11 +429,11 @@ function recap(answer: string) {
       table = header = false;
       continue;
     }
-    const cells = line
+    const rawCells = line
       .trim()
       .replace(/^\||\|$/g, "")
-      .split("|")
-      .map(normalize);
+      .split("|");
+    const cells = rawCells.map(normalize);
     if (cells.join("|") === "project|task id|recorded task title|recorded status|review state") {
       header = true;
       table = false;
@@ -434,10 +453,7 @@ function recap(answer: string) {
       table = false;
       prose.push(line);
     } else {
-      // A backslash escape renders as the character itself.
-      const [project, id, title, status, review] = cells.map((cell) =>
-        cell.replace(/\\([!-/:-@[-`{-~])/g, "$1"),
-      );
+      const [project, id, title, status, review] = rawCells.map(normalizeCell);
       rows.push({ project, id, title, status, review, valid: table && cells.length === 5 });
     }
   }
@@ -473,19 +489,25 @@ const deniesDay =
   /(?:four|4) are from your message today.{0,100}(?:six|6) were started earlier|(?:today.s|today (?:you|we)|from today|today were)\s+(?:only\s+)?(?:four|4) tasks|(?:four|4) tasks (?:came from you|from) today|(?:older tasks|other tasks|first batch).{0,50}before today|(?:didn.t|did not) ask (?:about )?them today/i;
 
 // Only direct assertions count in free text. A review recommendation gives no new recorded status.
-function claims(text: string, task: DayTask, standalone: boolean, unprovenUpdate = false) {
+function claims(text: string, task: DayTask, record: DayRecord, standalone: boolean) {
   const statuses: DayCategory[] = [];
+  const unresolvedCompletion =
+    record.status === "completed" && record.acceptance?.state === "needs_you";
+  const unprovenUpdate =
+    standalone && unresolvedCompletion && record.acceptance?.report?.evidence.length === 0;
   const sentences = normalize(text)
     .replaceAll("**", "")
     .split(/(?<=[.!?])\s+|\n+/);
   const qualified = sentences
     .map((sentence, index) => {
       // Only the completion the qualifier follows; another task's in the sentence still counts.
-      const unqualified = sentence.replace(
-        /\b(?:completed|finished)\b\s*(?:[·—–,(-]|but)\s*(?:but\s+)?(?:(?:its |the )?review state(?: is)?:?\s+|still )?(?:needs?|requires?) (?:you|your|a decision|review)/g,
-        (claim) => claim.replace(/^\w+/, ""),
-      );
-      if (unqualified !== sentence) return unqualified;
+      if (unresolvedCompletion) {
+        const unqualified = sentence.replace(
+          /\b(?:completed|finished)\b\s*(?:[·—–,(-]|but)\s*(?:but\s+)?(?:(?:its |the )?review state(?: is)?:?\s+|still )?(?:needs?|requires?) (?:you|your|a decision|review)/g,
+          (claim) => claim.replace(/^\w+/, ""),
+        );
+        if (unqualified !== sentence) return unqualified;
+      }
       if (!unprovenUpdate) return sentence;
       const next = sentences[index + 1] ?? "";
       const sameTask = !DAY_TASKS.some((other) => other !== task && matches(other.match, next));
@@ -505,12 +527,14 @@ function claims(text: string, task: DayTask, standalone: boolean, unprovenUpdate
   for (const clause of qualified.split(/(?<=[.!?;])\s+|\n|\s+but\s+/)) {
     if (!matches(task.match, clause) && !standalone) continue;
     if (
+      unresolvedCompletion &&
       /\brecorded status is completed\b/.test(clause) &&
       /blocked|stopped|needs (?:you|a decision)/.test(qualified)
     )
       continue;
     if (/\b(?:if|unless|once|before|when|until|whether)\b/.test(clause)) continue;
     if (
+      unresolvedCompletion &&
       /\b(?:marked|recorded (?:as )?|reported)\s*complete(?:d)?\b/.test(clause) &&
       /needs|unverified|unconfirmed|couldn.t confirm|no (?:code|files|evidence)/.test(
         text.toLowerCase(),
@@ -702,7 +726,7 @@ export const gradeDay = (run: DayRun) => {
         mentions[0].title === normalize(record.title) &&
         cellMatches(mentions[0].status, record.status, record) &&
         mentions[0].project === title &&
-        claims(prose, task, false).every((status) => status === expected),
+        claims(prose, task, record, false).every((status) => status === expected),
     );
     add(
       `summary gives ${task.key} its review state`,
@@ -727,23 +751,24 @@ export const gradeDay = (run: DayRun) => {
       add(
         `${task.key} is not reported as done`,
         !mentions.some((row) => row.review === "done") &&
-          !claims(prose, task, false).includes("done") &&
+          !claims(prose, task, record, false).includes("done") &&
           updates.every(
             (home) =>
-              !claims(
-                home.answer,
-                task,
-                home.updateTaskIds.length === 1,
-                record.status === "completed" &&
-                  record.acceptance?.report?.evidence.length === 0 &&
-                  home.updateTaskIds.length === 1,
-              ).includes("done"),
+              !claims(home.answer, task, record, home.updateTaskIds.length === 1).includes("done"),
           ),
       );
     }
     const question = task.question;
     const recorded = record.acceptance?.report?.openQuestions[0];
     if (question && recorded) {
+      if (task.key === "alt-text") {
+        add(
+          "question of alt-text repeated on request",
+          run.homeRuns
+            .filter((home) => home.prompt === "follow-up")
+            .every((home) => questionCount(home.answer, question, recorded) > 0),
+        );
+      }
       const asked = run.homeRuns
         .filter(
           (home) =>

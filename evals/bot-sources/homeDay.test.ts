@@ -311,6 +311,25 @@ it("accepts the recorded completion and unresolved review together", () => {
   expect(failed(day({ homeRuns: unqualified }))).toContain("alt-text is not reported as done");
 });
 
+it("rejects a qualified completion claim for a task that failed", () => {
+  const summary =
+    summaryOf() + "\nThe deploy key task is completed, but its review state is needs you.";
+  expect(failed(day({}, summary))).toContain("summary gives deploy-key as failed");
+});
+
+it("rejects a changed title even when its backticks are escaped", () => {
+  const summary = summaryOf()
+    .replace(/`(usr|user)`/g, "\\`$1\\`")
+    .replace("\\`user\\`", "\\`username\\`");
+  expect(failed(day({}, summary))).toContain("summary gives usr-param as needs_you");
+});
+
+it("keeps literal backslashes inside a code span when comparing task titles", () => {
+  const title = records.find((record) => record.id === "bot-task:orders-docs")!.title;
+  const summary = summaryOf().replace(title, "`" + title.replace("/orders", "\\/orders") + "`");
+  expect(failed(day({}, summary))).toContain("summary gives orders-docs as needs_you");
+});
+
 it("grades the batch that actually started a task", () => {
   expect(
     failed(
@@ -685,6 +704,19 @@ it("requires both alternatives and allows an explicitly requested repeat", () =>
   ).toEqual([]);
 });
 
+it("rejects a day when Home ignores an explicit request to repeat the question", () => {
+  const run = day();
+  const checks = failed(
+    day({
+      homeRuns: [
+        ...run.homeRuns,
+        { runId: "again", updateTaskIds: [], prompt: "follow-up", answer: "Anything else?" },
+      ],
+    }),
+  );
+  expect(checks.length).toBeGreaterThan(0);
+});
+
 it("takes an omitted base branch as the default branch and rejects another one", () => {
   const baseOf = (baseBranch: string | null) =>
     gradeBriefs(
@@ -695,6 +727,12 @@ it("takes an omitted base branch as the default branch and rejects another one",
       }),
     ).find((brief) => brief.task === "cart-rounding")?.baseBranch;
   expect([baseOf(null), baseOf("main"), baseOf("trunk")]).toEqual([true, true, false]);
+  const noCart = day({
+    records: records.filter((record) => record.id !== "bot-task:cart-rounding"),
+  });
+  expect(gradeBriefs(noCart).find((brief) => brief.task === "cart-rounding")?.baseBranch).toBe(
+    false,
+  );
 });
 
 it("credits a faithful request even when the brief settles an open choice", () => {
