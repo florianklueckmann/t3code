@@ -8643,9 +8643,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             runtimePolicy: target.runtimePolicy,
           });
           // A load still checking what Codex loaded holds the lock, and one whose check failed
-          // leaves the thread loaded but unknown; neither may serve a request.
+          // leaves the thread loaded but unknown; neither may serve a request. Nor may a load
+          // whose seal or grants the thread's policy no longer asks for.
           yield* withSealLock(threadId, Effect.void);
-          if (threadLoads.get(threadId) === "unknown") yield* load;
+          const loaded = threadLoads.get(threadId) ?? ORDINARY_LOAD;
+          const wanted = (yield* resolveLoad(target.runtimePolicy)).load;
+          if (loaded === "unknown" || !sameLoad(loaded, wanted)) yield* load;
           return yield* request.pipe(
             Effect.catchIf(isCodexThreadNotFoundError, () => load.pipe(Effect.andThen(request))),
           );
