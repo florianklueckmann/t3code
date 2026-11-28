@@ -48,7 +48,10 @@ import { deriveTaskStatus, taskStop } from "./BotTaskService.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
-const makeAdapter = (interruptEntered?: Deferred.Deferred<void>) =>
+const makeAdapter = (
+  interruptEntered?: Deferred.Deferred<void>,
+  beforeInterruptFailure = Effect.void,
+) =>
   ({
     instanceId,
     driver: ProviderDriverKind.make("codex"),
@@ -93,16 +96,20 @@ const makeAdapter = (interruptEntered?: Deferred.Deferred<void>) =>
               providerThreadId: providerThread.id,
               providerTurnId,
             };
-            return Effect.fail(
-              providerSessionId.endsWith(":explicit-timeout")
-                ? new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
-                    ...target,
-                    timeoutMs: 1000,
-                  })
-                : new ProviderAdapter.ProviderAdapterInterruptError({
-                    ...target,
-                    cause: "fixture transport failure",
-                  }),
+            return beforeInterruptFailure.pipe(
+              Effect.andThen(
+                Effect.fail(
+                  providerSessionId.endsWith(":explicit-timeout")
+                    ? new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+                        ...target,
+                        timeoutMs: 1000,
+                      })
+                    : new ProviderAdapter.ProviderAdapterInterruptError({
+                        ...target,
+                        cause: "fixture transport failure",
+                      }),
+                ),
+              ),
             );
           },
           ...(providerSessionId.endsWith(":partial-background")
@@ -426,7 +433,11 @@ it.effect.each([
 
 const reviewThread = (
   name: string,
-  options?: { readonly cannotInterrupt?: boolean; readonly persist?: boolean },
+  options?: {
+    readonly cannotInterrupt?: boolean;
+    readonly persist?: boolean;
+    readonly state?: "background" | "unanswering";
+  },
 ) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -456,7 +467,12 @@ const reviewThread = (
       runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: process.cwd() },
     });
     yield* send(threadId, "work");
-    const runId = yield* reach(threadId, "background", sessionId, options?.persist);
+    const runId = yield* reach(
+      threadId,
+      options?.state ?? "background",
+      sessionId,
+      options?.persist,
+    );
     const dispatchStop = (key: string) =>
       orchestrator.dispatch({ type: "thread.stop", commandId: CommandId.make(key), threadId });
     const botKey = `bot-task-cancel:${task.task_id}:${runId}`;
@@ -731,6 +747,202 @@ it.effect("review: old settlement leaves a live follow-up working", () =>
     assert.equal(stop?.runId, runId);
     assert.isUndefined(stop?.backgroundStoppedAt);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  { stopper: "a Bot cancel", bot: true },
+  { stopper: "an ordinary Stop", bot: false },
+])("an interrupt that exhausts its retries after $stopper offers Force stop", ({ bot }) =>
+  Effect.gen(function* () {
+    const { threadId, botKey, dispatchStop } = yield* reviewThread(`transport-failure:${bot}`);
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* outbox.cancelUnsettled({
+      threadId,
+      effectTypes: ["provider-turn.start"],
+      reason: "fixture has already projected the run",
+    });
+    const stopKey = bot ? botKey : `user-stop:transport-failure`;
+    yield* dispatchStop(stopKey);
+    const interruptEffect = Effect.map(outbox.listByCommandId(CommandId.make(stopKey)), (effects) =>
+      effects.find((effect) => effect.request.type === "provider-turn.interrupt"),
+    );
+    for (const delay of [0, 100, 200, 400]) {
+      yield* TestClock.adjust(delay);
+      yield* worker.drain();
+      assert.notEqual((yield* interruptEffect)?.status, "failed");
+      const pending = yield* threads.getProjectThreadRecords(
+        { projectId, threadId },
+        ["turnItems"],
+        {
+          turnItemTypes: ["run_interrupt_request"],
+        },
+      );
+      assert.isUndefined(
+        pending.turnItems.find((item) => item.type === "run_interrupt_request")?.unresponsiveAt,
+      );
+    }
+    yield* TestClock.adjust(800);
+    yield* worker.drain();
+    assert.equal((yield* interruptEffect)?.status, "failed");
+    yield* dispatchStop(stopKey);
+    const records = yield* threads.getProjectThreadRecords({ projectId, threadId }, ["turnItems"], {
+      turnItemTypes: ["run_interrupt_request"],
+    });
+    const request = records.turnItems.find((item) => item.type === "run_interrupt_request");
+    assert.isDefined(request?.unresponsiveAt, "the thread needs Force stop after the last retry");
+    if (bot) {
+      const { status, stop } = yield* readTaskStatus(threadId);
+      assert.equal(status, "running");
+      assert.isDefined(stop?.unresponsiveAt, "the Bot card needs Force stop after the last retry");
+    }
+
+    yield* threads.forceStopThread({ threadId });
+    assert.deepEqual((yield* threads.getThreadShell(threadId))?.pendingBackgroundTasks ?? [], []);
+    if (bot) assert.equal((yield* readTaskStatus(threadId)).status, "cancelled");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["natural completion", "Force stop"] as const)(
+  "%s during the final transport failure leaves no unanswered Stop",
+  (completion) =>
+    Effect.gen(function* () {
+      const arm = yield* Deferred.make<void>();
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const beforeFailure = Effect.gen(function* () {
+        if (!(yield* Deferred.isDone(arm))) return;
+        yield* Deferred.succeed(entered, undefined);
+        yield* Deferred.await(release);
+      });
+      yield* Effect.gen(function* () {
+        const { threadId, runId, sessionId, dispatchStop, botKey, providerTurn } =
+          yield* reviewThread(`settlement-during-interrupt:${completion}`, {
+            state: "unanswering",
+          });
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const { attempts } = yield* threads.getProjectThreadRecords({ projectId, threadId }, [
+          "attempts",
+        ]);
+        const attempt = attempts.find((candidate) => candidate.id === providerTurn.runAttemptId)!;
+        const startedAt = yield* DateTime.now;
+        yield* projections.apply({
+          id: EventId.make(`event:${runId}:active-attempt`),
+          type: "run-attempt.updated",
+          threadId,
+          runId,
+          occurredAt: startedAt,
+          payload: { ...attempt, status: "running", startedAt },
+        });
+        yield* outbox.cancelUnsettled({
+          threadId,
+          effectTypes: ["provider-turn.start"],
+          reason: "fixture has already projected the run",
+        });
+        yield* dispatchStop(botKey);
+        for (const delay of [0, 100, 200, 400]) {
+          yield* TestClock.adjust(delay);
+          yield* worker.drain();
+        }
+        yield* Deferred.succeed(arm, undefined);
+        yield* TestClock.adjust(800);
+        const drain = yield* worker.drain().pipe(Effect.forkScoped);
+        yield* Deferred.await(entered);
+        if (completion === "natural completion") {
+          assert.equal(yield* reach(threadId, "completed", sessionId), runId);
+        } else {
+          yield* threads.forceStopThread({ threadId, runId });
+        }
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(drain);
+        const effects = yield* outbox.listByCommandId(CommandId.make(botKey));
+        const interrupt = effects.find(
+          (effect) => effect.request.type === "provider-turn.interrupt",
+        );
+        assert.equal(interrupt?.status, "failed");
+        assert.equal(interrupt?.attemptCount, 5);
+        const shell = yield* threads.getThreadShell(threadId);
+        assert.equal(
+          shell?.status,
+          completion === "natural completion" ? "completed" : "interrupted",
+        );
+        assert.deepEqual(shell?.pendingBackgroundTasks, []);
+        const { stop } = yield* readTaskStatus(threadId);
+        assert.isDefined(stop);
+        assert.isUndefined(stop?.unresponsiveAt, "the finished run needs no Force stop");
+      }).pipe(
+        Effect.provide(
+          makeLayerTest(SqlitePersistence.layerMemory, makeAdapter(undefined, beforeFailure)),
+        ),
+      );
+    }),
+);
+
+it.effect.each(["accepted", "rejected"] as const)(
+  "a previously %s timeout receipt preserves the final transport error",
+  (receiptStatus) =>
+    Effect.gen(function* () {
+      const { threadId, dispatchStop, botKey, providerTurn } = yield* reviewThread(
+        `${receiptStatus}-timeout-receipt`,
+      );
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const sink = yield* EventSink.EventSinkV2;
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-turn.start"],
+        reason: "fixture has already projected the run",
+      });
+      yield* dispatchStop(botKey);
+      const commandId = CommandId.make(botKey);
+      const pending = (yield* outbox.listByCommandId(commandId)).find(
+        (effect) => effect.request.type === "provider-turn.interrupt",
+      )!;
+      const outcomeCommandId = CommandId.make(`${pending.id}:unresponsive`);
+      if (receiptStatus === "accepted") {
+        yield* threads.dispatch({
+          type: "thread.interrupt.unresponsive",
+          commandId: outcomeCommandId,
+          threadId,
+          providerThreadId: providerTurn.providerThreadId,
+          providerTurnId: providerTurn.id,
+        });
+      } else {
+        assert.isTrue(
+          yield* receipts.insertIfAbsent({
+            commandId: outcomeCommandId,
+            threadId,
+            commandType: "thread.interrupt.unresponsive",
+            status: "rejected",
+            error: "fixture timeout outcome could not be projected",
+            acceptedAt: yield* DateTime.now,
+            resultSequence: 0,
+          }),
+        );
+      }
+      const before = yield* receipts.getByCommandId(outcomeCommandId);
+      for (const delay of [0, 100, 200, 400, 800]) {
+        yield* TestClock.adjust(delay);
+        yield* worker.drain();
+      }
+      const terminal = (yield* outbox.listByCommandId(commandId)).find(
+        (effect) => effect.id === pending.id,
+      );
+      assert.equal(terminal?.status, "failed");
+      assert.equal(terminal?.attemptCount, 5);
+      assert.deepEqual(yield* receipts.getByCommandId(outcomeCommandId), before);
+      const events = yield* sink
+        .readByCommandId({ commandId: outcomeCommandId })
+        .pipe(Stream.runCollect);
+      assert.lengthOf(events, receiptStatus === "accepted" ? 1 : 0);
+      assert.include(terminal?.lastError ?? "", "fixture transport failure");
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("review: a tagged provider timeout exposes Force stop through the effect worker", () =>
