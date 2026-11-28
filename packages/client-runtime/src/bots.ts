@@ -819,6 +819,25 @@ export function homeBotTaskCards<Task extends HideableTask & Pick<BotTaskSummary
   return { visible, hiddenKeys };
 }
 
+/** The project a task card names: its live title, else the one the server kept after removal. */
+export function botTaskProjectTitle(
+  environmentId: string,
+  task: Pick<BotTaskSummary, "projectId" | "projectTitle">,
+  projects: ReadonlyArray<{
+    readonly environmentId: string;
+    readonly id: string;
+    readonly title: string;
+  }>,
+): string {
+  return (
+    projects.find(
+      (project) => project.environmentId === environmentId && project.id === task.projectId,
+    )?.title ??
+    task.projectTitle ??
+    "Removed project"
+  );
+}
+
 export function hideBotTaskCard(
   hidden: HiddenBotTaskCards,
   environmentId: string,

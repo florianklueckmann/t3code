@@ -503,11 +503,24 @@ const make = Effect.gen(function* () {
   const requireSupportedModel: BotTaskService["Service"]["requireSupportedModel"] = (input) =>
     requireModelFor(input, "bot");
 
-  const toSummary = (row: BotTaskSummaryRow) =>
+  // Removing a project keeps its projection row, so a task that outlives it still has its title.
+  const projectTitles = (projectIds: ReadonlyArray<string>) =>
+    projectIds.length === 0
+      ? Effect.succeed(new Map<string, string>())
+      : main<{ readonly project_id: string; readonly title: string }>`
+          SELECT project_id, title FROM projection_projects
+          WHERE project_id IN ${main.in([...new Set(projectIds)])}
+        `.pipe(
+          Effect.map((rows) => new Map(rows.map((row) => [row.project_id, row.title]))),
+          Effect.mapError(storageError),
+        );
+
+  const summaryOf = (row: BotTaskSummaryRow, projectTitle: string | undefined) =>
     decodeSummary({
       id: row.task_id,
       botId: row.bot_id,
       projectId: row.project_id,
+      ...(projectTitle === undefined ? {} : { projectTitle }),
       homeThreadId: row.home_thread_id,
       // A task waiting to start, or cancelled before it did, has no thread to open yet.
       workThreadId: row.dispatched_at === null ? null : row.work_thread_id,
@@ -551,6 +564,18 @@ const make = Effect.gen(function* () {
       ...(row.unfinished_work === 1 ? { unfinishedWork: true } : {}),
       ...(row.acceptance_json === null ? {} : { acceptance: row.acceptance_json }),
     }).pipe(Effect.mapError(storageError));
+
+  const toSummaries = (rows: ReadonlyArray<BotTaskSummaryRow>) =>
+    projectTitles(rows.map((row) => row.project_id)).pipe(
+      Effect.flatMap((titles) =>
+        Effect.forEach(rows, (row) => summaryOf(row, titles.get(row.project_id))),
+      ),
+    );
+
+  const toSummary = (row: BotTaskSummaryRow) =>
+    projectTitles([row.project_id]).pipe(
+      Effect.flatMap((titles) => summaryOf(row, titles.get(row.project_id))),
+    );
 
   const summaryRows = sql`
     SELECT t.*, f.title AS diagnoses_title, f.work_thread_id AS diagnoses_work_thread_id
@@ -1435,7 +1460,7 @@ const make = Effect.gen(function* () {
         ORDER BY t.created_at DESC, t.task_id DESC
         LIMIT ${LIST_LIMIT}
       `.pipe(Effect.mapError(storageError));
-      return { tasks: yield* Effect.forEach(rows, toSummary) };
+      return { tasks: yield* toSummaries(rows) };
     },
   );
 

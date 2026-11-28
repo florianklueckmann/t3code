@@ -1527,6 +1527,16 @@ it.effect(
             homeThreadId: home.homeThreadId,
             detail: "Stopped because the Bot's Home was removed.",
           });
+
+          // An ended task's card still names its project after the project is removed.
+          yield* services.bots.detachProject({ botId, projectId: atlas });
+          yield* main`UPDATE projection_projects SET deleted_at = updated_at
+            WHERE project_id = ${atlas}`;
+          const cards = (yield* services.tasks.list({ homeThreadId: home.homeThreadId })).tasks;
+          assert.deepInclude(
+            cards.find((task) => task.id === waiting.id),
+            { projectId: atlas, projectTitle: "Atlas", status: "cancelled" },
+          );
         }),
       );
     }).pipe(Effect.provide(layerDatabase)),

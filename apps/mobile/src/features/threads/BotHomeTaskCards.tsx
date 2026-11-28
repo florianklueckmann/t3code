@@ -3,6 +3,7 @@ import {
   botConversationForThread,
   botHomeTaskListInput,
   botTaskCardKey,
+  botTaskProjectTitle,
   hideBotTaskCard,
   homeBotTaskCards,
   isBotOwnHome,
@@ -56,12 +57,7 @@ function HomeTaskCards(props: {
     serverEnvironment.botTasksLive({ environmentId: props.environmentId, input: props.input }),
   );
   const projectTitleOf = (task: BotTaskSummary) =>
-    props.ownHome
-      ? (projects.find(
-          (project) =>
-            project.environmentId === props.environmentId && project.id === task.projectId,
-        )?.title ?? "Unknown project")
-      : undefined;
+    props.ownHome ? botTaskProjectTitle(props.environmentId, task, projects) : undefined;
   // Waiting for preferences keeps hidden cards from flashing in on launch.
   if (!AsyncResult.isSuccess(preferences)) return null;
   const loadedTasks = tasks.data?.tasks ?? [];
