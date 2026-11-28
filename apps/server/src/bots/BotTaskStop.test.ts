@@ -733,6 +733,61 @@ it.effect("review: old settlement leaves a live follow-up working", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.each([
+  { stopper: "a Bot cancel", bot: true },
+  { stopper: "an ordinary Stop", bot: false },
+])("an interrupt that exhausts its retries after $stopper offers Force stop", ({ bot }) =>
+  Effect.gen(function* () {
+    const { threadId, botKey, dispatchStop } = yield* reviewThread(`transport-failure:${bot}`);
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* outbox.cancelUnsettled({
+      threadId,
+      effectTypes: ["provider-turn.start"],
+      reason: "fixture has already projected the run",
+    });
+    const stopKey = bot ? botKey : `user-stop:transport-failure`;
+    yield* dispatchStop(stopKey);
+    const interruptEffect = Effect.map(outbox.listByCommandId(CommandId.make(stopKey)), (effects) =>
+      effects.find((effect) => effect.request.type === "provider-turn.interrupt"),
+    );
+    for (const delay of [0, 100, 200, 400]) {
+      yield* TestClock.adjust(delay);
+      yield* worker.drain();
+      assert.notEqual((yield* interruptEffect)?.status, "failed");
+      const pending = yield* threads.getProjectThreadRecords(
+        { projectId, threadId },
+        ["turnItems"],
+        {
+          turnItemTypes: ["run_interrupt_request"],
+        },
+      );
+      assert.isUndefined(
+        pending.turnItems.find((item) => item.type === "run_interrupt_request")?.unresponsiveAt,
+      );
+    }
+    yield* TestClock.adjust(800);
+    yield* worker.drain();
+    assert.equal((yield* interruptEffect)?.status, "failed");
+    yield* dispatchStop(stopKey);
+    const records = yield* threads.getProjectThreadRecords({ projectId, threadId }, ["turnItems"], {
+      turnItemTypes: ["run_interrupt_request"],
+    });
+    const request = records.turnItems.find((item) => item.type === "run_interrupt_request");
+    assert.isDefined(request?.unresponsiveAt, "the thread needs Force stop after the last retry");
+    if (bot) {
+      const { status, stop } = yield* readTaskStatus(threadId);
+      assert.equal(status, "running");
+      assert.isDefined(stop?.unresponsiveAt, "the Bot card needs Force stop after the last retry");
+    }
+
+    yield* threads.forceStopThread({ threadId });
+    assert.deepEqual((yield* threads.getThreadShell(threadId))?.pendingBackgroundTasks ?? [], []);
+    if (bot) assert.equal((yield* readTaskStatus(threadId)).status, "cancelled");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("review: a tagged provider timeout exposes Force stop through the effect worker", () =>
   Effect.gen(function* () {
     const { threadId, botKey, dispatchStop } = yield* reviewThread("explicit-timeout");

@@ -32,6 +32,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
+import { unansweredAfterLastAttempt } from "./StopOutcome.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -288,6 +289,10 @@ export const layerExecutor: Layer.Layer<
                     ),
                   () => Effect.succeed({ unresponsive: false, outcome: undefined } as const),
                 ),
+                Effect.tapError(() => {
+                  const unanswered = unansweredAfterLastAttempt(effect, request, willRetry);
+                  return unanswered === undefined ? Effect.void : threads.dispatch(unanswered);
+                }),
                 Effect.andThen(({ unresponsive, outcome }) =>
                   unresponsive
                     ? threads.dispatch({

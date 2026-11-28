@@ -5,15 +5,18 @@
  */
 import {
   BOT_TASK_CANCEL_COMMAND_PREFIX,
-  type CommandId,
+  CommandId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2StopReach,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type * as DateTime from "effect/DateTime";
+
+import type { OrchestrationEffectV2 } from "./EffectOutbox.ts";
 
 export type InterruptRequest = Extract<
   OrchestrationV2TurnItem,
@@ -26,6 +29,27 @@ type RequestUpdate = Omit<
   Extract<OrchestrationV2DomainEvent, { readonly type: "turn-item.updated" }>,
   "id"
 >;
+
+/**
+ * A turn interrupt that failed on its last attempt may leave the agent working, so it records the
+ * Stop as unanswered and the thread offers Force stop. A subagent stop reports its own failure.
+ */
+export const unansweredAfterLastAttempt = (
+  effect: Pick<OrchestrationEffectV2, "id" | "threadId">,
+  request: Extract<OrchestrationEffectV2["request"], { readonly type: "provider-turn.interrupt" }>,
+  willRetry: boolean,
+):
+  | Extract<OrchestrationV2ServerCommand, { readonly type: "thread.interrupt.unresponsive" }>
+  | undefined =>
+  willRetry || request.subagent !== undefined
+    ? undefined
+    : {
+        type: "thread.interrupt.unresponsive",
+        commandId: CommandId.make(`${effect.id}:unresponsive`),
+        threadId: effect.threadId,
+        providerThreadId: request.providerThreadId,
+        providerTurnId: request.providerTurnId,
+      };
 
 /** A live run, else the background work it left; `nothing` for a Stop that only fences a run. */
 export const stopReach = (run: OrchestrationV2Run, reachedWork = true): OrchestrationV2StopReach =>
