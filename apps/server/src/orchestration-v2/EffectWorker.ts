@@ -291,7 +291,9 @@ export const layerExecutor: Layer.Layer<
                 ),
                 Effect.tapError(() => {
                   const unanswered = unansweredAfterLastAttempt(effect, request, willRetry);
-                  return unanswered === undefined ? Effect.void : threads.dispatch(unanswered);
+                  return unanswered === undefined
+                    ? Effect.void
+                    : threads.dispatch(unanswered).pipe(Effect.ignore);
                 }),
                 Effect.andThen(({ unresponsive, outcome }) =>
                   unresponsive

@@ -13,7 +13,10 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  derivePendingBackgroundWork,
+  pendingBackgroundTurnItems,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type * as DateTime from "effect/DateTime";
 
 import type { OrchestrationEffectV2 } from "./EffectOutbox.ts";
@@ -50,6 +53,26 @@ export const unansweredAfterLastAttempt = (
         providerThreadId: request.providerThreadId,
         providerTurnId: request.providerTurnId,
       };
+
+export function hasInterruptibleBackgroundWork(
+  run: OrchestrationV2Run | undefined,
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "turnItems" | "providerThreads"
+  >,
+): boolean {
+  return (
+    run !== undefined &&
+    run.id === projection.runs.findLast((candidate) => candidate.status !== "queued")?.id &&
+    derivePendingBackgroundWork({
+      latestRun: run,
+      providerThreads: projection.providerThreads,
+      turnItems: projection.turnItems,
+      activeProviderThreadId: projection.thread.activeProviderThreadId,
+      runs: projection.runs,
+    }).length > 0
+  );
+}
 
 /** A live run, else the background work it left; `nothing` for a Stop that only fences a run. */
 export const stopReach = (run: OrchestrationV2Run, reachedWork = true): OrchestrationV2StopReach =>
