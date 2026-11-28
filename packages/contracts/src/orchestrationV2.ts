@@ -1994,6 +1994,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     attributedStop: Schema.optionalKey(OrchestrationV2AttributedStop),
     /** Set when a Stop ended background work the run left, not when that work finished on its own. */
     backgroundStoppedAt: Schema.optionalKey(Schema.DateTimeUtc),
+    /** Background items still running when a Stop reached the run; only these count as stopped. */
+    targetedItemIds: Schema.optionalKey(Schema.Array(TurnItemId)),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2885,6 +2887,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     unresponsiveAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
     attributedStop: Schema.optionalKey(OrchestrationV2AttributedStop),
     backgroundStoppedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+    targetedItemIds: Schema.optionalKey(Schema.Array(TurnItemId)),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,

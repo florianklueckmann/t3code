@@ -1,0 +1,121 @@
+/**
+ * What a Stop reached and ended, recorded on the run's interrupt request so a Bot task can tell a
+ * result that finished first from work its cancel stopped. Fork-owned and pure, so the upstream
+ * Orchestrator keeps only the reads, the event order and the calls.
+ */
+import {
+  BOT_TASK_CANCEL_COMMAND_PREFIX,
+  type CommandId,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  type OrchestrationV2StopReach,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import type * as DateTime from "effect/DateTime";
+
+export type InterruptRequest = Extract<
+  OrchestrationV2TurnItem,
+  { readonly type: "run_interrupt_request" }
+>;
+type StopFields = Partial<
+  Pick<InterruptRequest, "attributedStop" | "backgroundStoppedAt" | "targetedItemIds">
+>;
+type RequestUpdate = Omit<
+  Extract<OrchestrationV2DomainEvent, { readonly type: "turn-item.updated" }>,
+  "id"
+>;
+
+/** A live run, else the background work it left; `nothing` for a Stop that only fences a run. */
+export const stopReach = (run: OrchestrationV2Run, reachedWork = true): OrchestrationV2StopReach =>
+  !reachedWork
+    ? "nothing"
+    : run.status === "preparing" || run.status === "starting" || run.status === "running"
+      ? "run"
+      : "background";
+
+/** A Bot task's Stop keeps its claim on the run it reached, whatever later Stops of that run do. */
+const attribution = (commandId: CommandId, reached: OrchestrationV2StopReach): StopFields =>
+  commandId.startsWith(BOT_TASK_CANCEL_COMMAND_PREFIX)
+    ? { attributedStop: { commandId, reached } }
+    : {};
+
+/** A request that reached work it could not interrupt goes unanswered; a fence only claims. */
+export const fenceFields = (
+  commandId: CommandId,
+  reached: OrchestrationV2StopReach,
+  now: DateTime.Utc,
+): StopFields & Pick<Partial<InterruptRequest>, "unresponsiveAt"> => ({
+  ...attribution(commandId, reached),
+  ...(reached === "nothing" ? {} : { unresponsiveAt: now }),
+});
+
+/**
+ * What a Stop that interrupts a run writes on its request besides the request itself: the Bot
+ * task's claim, what an earlier request of the run recorded, and the background items it targets.
+ */
+export function interruptRequestFields(
+  commandId: CommandId,
+  run: OrchestrationV2Run,
+  earlier: InterruptRequest | undefined,
+  projection: Pick<OrchestrationV2ThreadProjection, "turnItems" | "runs">,
+): StopFields {
+  const targeted = new Set([
+    ...(earlier?.targetedItemIds ?? []),
+    ...pendingBackgroundTurnItems(projection)
+      .filter((item) => item.runId === run.id)
+      .map((item) => item.id),
+  ]);
+  return {
+    ...(earlier?.attributedStop === undefined ? {} : { attributedStop: earlier.attributedStop }),
+    ...attribution(commandId, stopReach(run)),
+    ...(earlier?.backgroundStoppedAt === undefined
+      ? {}
+      : { backgroundStoppedAt: earlier.backgroundStoppedAt }),
+    ...(targeted.size === 0 ? {} : { targetedItemIds: [...targeted] }),
+  };
+}
+
+const requestUpdate = (
+  request: InterruptRequest,
+  changes: StopFields,
+  now: DateTime.Utc,
+): RequestUpdate => ({
+  type: "turn-item.updated",
+  threadId: request.threadId,
+  ...(request.runId === null ? {} : { runId: request.runId }),
+  occurredAt: now,
+  payload: { ...request, ...changes, updatedAt: now },
+});
+
+/** A Bot task's Stop claims a run an earlier Stop already fenced, so its card sees that request. */
+export function claimFencedRun(
+  existing: InterruptRequest | undefined,
+  commandId: CommandId,
+  reached: OrchestrationV2StopReach,
+  now: DateTime.Utc,
+): RequestUpdate | undefined {
+  const claim = attribution(commandId, reached);
+  if (existing === undefined || existing.attributedStop !== undefined) return undefined;
+  return claim.attributedStop === undefined ? undefined : requestUpdate(existing, claim, now);
+}
+
+/**
+ * Whether a settlement records that the Stop ended the run's background work: this settlement
+ * ended some, or the provider interrupted an item that was still running when the Stop was
+ * recorded. Work that finished on its own, or ended before the Stop, keeps the result.
+ */
+export function backgroundOutcome(
+  request: InterruptRequest | undefined,
+  endedBySettlement: boolean,
+  interrupted: ReadonlyArray<Pick<OrchestrationV2TurnItem, "id" | "status">>,
+  now: DateTime.Utc,
+): RequestUpdate | undefined {
+  if (request === undefined || request.backgroundStoppedAt !== undefined) return undefined;
+  const targeted = new Set(request.targetedItemIds ?? []);
+  const ended =
+    endedBySettlement ||
+    interrupted.some((item) => item.status === "interrupted" && targeted.has(item.id));
+  return ended ? requestUpdate(request, { backgroundStoppedAt: now }, now) : undefined;
+}

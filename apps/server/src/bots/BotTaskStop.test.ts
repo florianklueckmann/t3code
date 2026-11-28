@@ -39,6 +39,7 @@ import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenanc
 import * as ProjectionReplay from "../orchestration-v2/testkit/ProjectionReplay.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { isRestartContinuationSource } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -781,4 +782,140 @@ it.effect("review: an interrupt that never returns exposes Force stop", () =>
       );
     }).pipe(Effect.provide(makeLayerTest(SqlitePersistence.layerMemory, makeAdapter(entered))));
   }),
+);
+
+it.effect.each(["earlier-time", "same-timestamp", "earlier-run"] as const)(
+  "an interruption the Stop did not cause (%s) leaves the finished result completed",
+  (when) =>
+    Effect.gen(function* () {
+      const first = yield* reviewThread(`negative-interruption:${when}`);
+      const { threadId, sessionId, dispatchStop } = first;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const command = yield* addBackgroundCommand(threadId, first.runId, first.providerTurn);
+      const finishOldCommand = Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        yield* projections.apply({
+          id: EventId.make(`event:${first.runId}:independent-interruption`),
+          type: "turn-item.updated",
+          threadId,
+          runId: first.runId,
+          occurredAt: now,
+          payload: { ...command, status: "interrupted", completedAt: now, updatedAt: now },
+        });
+      });
+      if (when !== "earlier-run") yield* finishOldCommand;
+      if (when === "earlier-time") yield* TestClock.adjust(1);
+
+      let runId = first.runId;
+      if (when === "earlier-run") {
+        yield* send(threadId, "A follow-up with separate background work");
+        runId = yield* reach(threadId, "background", sessionId);
+      }
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const turn = projection.providerTurns.find((item) => item.id === `provider-turn:${runId}`)!;
+      const provider = projection.providerThreads.find(
+        (item) => item.id === turn.providerThreadId,
+      )!;
+      yield* dispatchStop(`bot-task-cancel:${task.task_id}:${runId}`);
+      const before = yield* readTaskStatus(threadId);
+      assert.equal(before.status, "running");
+      assert.equal(before.stop?.reached, "background");
+      if (when === "same-timestamp") {
+        const prior = projection.turnItems.find((item) => item.id === command.id);
+        assert.equal(prior?.status, "interrupted");
+        assert.deepEqual(prior?.completedAt, before.stop?.startedAt);
+      }
+      if (when === "earlier-run") {
+        yield* TestClock.adjust(1);
+        yield* finishOldCommand;
+      }
+      const now = yield* DateTime.now;
+      yield* projections.apply({
+        id: EventId.make(`event:${runId}:natural-background-end`),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: { ...provider, pendingBackgroundTasks: [], updatedAt: now },
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.background-work.settle",
+        commandId: CommandId.make(`settle:${runId}`),
+        threadId,
+        providerThreadId: turn.providerThreadId,
+        providerTurnId: turn.id,
+      });
+      assert.equal((yield* readTaskStatus(threadId)).status, "completed");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  { scenario: "cancelling a pending restart continuation ends the Bot task cancelled", stop: true },
+  { scenario: "the pending restart continuation can start without Stop", stop: false },
+])("$scenario", ({ stop }) =>
+  Effect.gen(function* () {
+    const { threadId, sessionId, dispatchStop, botKey } = yield* reviewThread("restart-pending");
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const runId = yield* reach(threadId, "unanswering", sessionId);
+    const now = yield* DateTime.now;
+    const active = yield* orchestrator.getThreadProjection(threadId);
+    const run = active.runs.find((item) => item.id === runId)!;
+    const turn = active.providerTurns.find((item) => item.id === `provider-turn:${runId}`)!;
+    yield* projections.apply({
+      id: EventId.make(`event:${runId}:restart-cut-run`),
+      type: "run.updated",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: { ...run, status: "cancelled", completedAt: now },
+    });
+    yield* projections.apply({
+      id: EventId.make(`event:${runId}:restart-cut-turn`),
+      type: "provider-turn.updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...turn, status: "cancelled", completedAt: now },
+    });
+    const effectId = `effect:restart-continuation:${runId}`;
+    yield* outbox.enqueue([
+      {
+        id: effectId,
+        commandId: CommandId.make(`enqueue:${effectId}`),
+        threadId,
+        request: { type: "provider-runtime.continue", sourceRunId: runId },
+      },
+    ]);
+    const cut = yield* orchestrator.getThreadProjection(threadId);
+    assert.isTrue(isRestartContinuationSource(cut.runs.at(-1)!, cut.providerTurns));
+    assert.isTrue(yield* orchestrator.restartContinuationPending(cut.runs.at(-1)!));
+    assert.equal((yield* threads.getThreadShell(threadId))?.status, "cancelled");
+
+    if (stop) yield* dispatchStop(botKey);
+    const outcome = yield* readTaskStatus(threadId);
+    if (stop) {
+      assert.equal(outcome.stop?.reached, "nothing");
+      assert.isUndefined(outcome.stop?.unresponsiveAt);
+    }
+    const continuation = yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`resume:${runId}`),
+      threadId,
+      messageId: MessageId.make(`message:resume:${runId}`),
+      text: "Continue.",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "agent",
+      creationSource: "server",
+      restartContinuationOfRunId: runId,
+    });
+    assert.equal(
+      continuation.storedEvents.some(({ event }) => event.type === "run.created"),
+      !stop,
+    );
+    assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, stop ? 1 : 2);
+    if (stop) assert.equal(outcome.status, "cancelled");
+  }).pipe(Effect.provide(layerTest)),
 );

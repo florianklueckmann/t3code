@@ -243,9 +243,7 @@ export function deriveTaskStatus(input: {
     return input.cancelRequested ? "cancelled" : "interrupted";
   }
   // Without a record, as before stops recorded what they reached: the cancel counts.
-  const stopped =
-    input.cancelRequested &&
-    (stop === undefined || (stop.runId === shell.latestRunId && stop.reached !== "nothing"));
+  const stopped = input.cancelRequested && (stop === undefined || stop.runId === shell.latestRunId);
   switch (shell.status) {
     case "idle":
     case "preparing":
@@ -260,8 +258,12 @@ export function deriveTaskStatus(input: {
       return "waiting";
     case "completed":
       if ((shell.pendingBackgroundTasks?.length ?? 0) > 0) return "running";
-      return stopped && stop?.backgroundStoppedAt !== undefined ? "cancelled" : "completed";
-    // A server restart also ends runs as cancelled, so only a stop someone asked for counts.
+      // A stop that found nothing running leaves the result.
+      return stopped && stop?.reached !== "nothing" && stop?.backgroundStoppedAt !== undefined
+        ? "cancelled"
+        : "completed";
+    // A server restart also ends runs as cancelled, so only a stop someone asked for counts. One
+    // that only fenced such a run still stopped its pending restart continuation.
     case "interrupted":
     case "cancelled":
       return stopped ? "cancelled" : "interrupted";

@@ -23,7 +23,6 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
-  BOT_TASK_CANCEL_COMMAND_PREFIX,
   type ChatAttachment,
   CommandId,
   type GuestMessageId,
@@ -59,7 +58,6 @@ import {
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2ModelSwitch,
   type OrchestrationV2Run,
-  type OrchestrationV2StopReach,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2RunRestriction,
   type OrchestrationV2ThreadShell,
@@ -91,6 +89,7 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
+import * as StopOutcome from "./StopOutcome.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import {
   backgroundWorkHoldsCompletion,
@@ -900,12 +899,6 @@ function mayStartSubagentFollowup(
 function isLiveRun(run: OrchestrationV2Run): boolean {
   return run.status === "preparing" || run.status === "starting" || run.status === "running";
 }
-
-/** A Bot task's Stop keeps its claim on the run it reached, whatever later Stops of that run do. */
-const stopAttribution = (commandId: CommandId, reached: OrchestrationV2StopReach) =>
-  commandId.startsWith(BOT_TASK_CANCEL_COMMAND_PREFIX)
-    ? { attributedStop: { commandId, reached } }
-    : {};
 
 function hasLiveRun(projection: Pick<OrchestrationV2ThreadProjection, "runs">): boolean {
   return projection.runs.some(isLiveRun);
@@ -12573,45 +12566,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       });
     }
-    // Only work this or the provider ended after the Stop; work that finished first keeps its result.
     const run = input.projection.runs.find((it) => it.ordinal === input.throughRunOrdinal);
     const request = run && (yield* runInterruptRequest(input.command, input.events, run.id));
-    if (run === undefined || request === undefined || request.backgroundStoppedAt) return;
-    const ended =
-      (yield* Ref.get(input.events)).length > emittedBefore ||
-      (yield* projectionStore
-        .getThreadRecords(input.command.threadId, ["turnItems"], {
-          turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
-          turnItemRunIds: [run.id],
-          turnItemStatuses: ["interrupted"],
-        })
-        .pipe(mapDispatchError(input.command))).turnItems.some(
-        (item) =>
-          item.completedAt !== null &&
-          DateTime.isGreaterThanOrEqualTo(item.completedAt, request.startedAt ?? request.updatedAt),
-      );
-    const outcome = { backgroundStoppedAt: input.now };
-    if (ended)
-      yield* rewriteRunInterruptRequest(input.command, input.events, request, outcome, input.now);
+    const ended = (yield* Ref.get(input.events)).length > emittedBefore;
+    const interrupted =
+      request?.targetedItemIds === undefined || ended
+        ? []
+        : (yield* projectionStore
+            .getThreadRecords(input.command.threadId, ["turnItems"], {
+              turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+              turnItemRunIds: [request.runId],
+              turnItemStatuses: ["interrupted"],
+            })
+            .pipe(mapDispatchError(input.command))).turnItems;
+    const update = StopOutcome.backgroundOutcome(request, ended, interrupted, input.now);
+    if (update) yield* emitEvent(update);
   });
-
-  const rewriteRunInterruptRequest = (
-    command: Parameters<typeof runInterruptRequest>[0],
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-    request: Extract<OrchestrationV2TurnItem, { readonly type: "run_interrupt_request" }>,
-    changes: Partial<typeof request>,
-    now: DateTime.Utc,
-  ) =>
-    emit(
-      events,
-      command,
-    )({
-      type: "turn-item.updated",
-      threadId: command.threadId,
-      ...(request.runId === null ? {} : { runId: request.runId }),
-      occurredAt: now,
-      payload: { ...request, ...changes, updatedAt: now },
-    });
 
   const runInterruptRequest = Effect.fnUntraced(function* (
     command: Extract<
@@ -12858,8 +12828,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   }) {
     const { command, events, thread, run, now } = input;
     if (run.rootNodeId === null || run.providerThreadId === null) return;
-    const reached = input.unanswered !== true ? "nothing" : isLiveRun(run) ? "run" : "background";
-    const claim = stopAttribution(command.commandId, reached);
+    const reached = StopOutcome.stopReach(run, input.unanswered === true);
     const pendingItems = (yield* Ref.get(events)).flatMap((event) =>
       event.type === "turn-item.updated" ? [event.payload] : [],
     );
@@ -12867,11 +12836,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       pendingItems.some((item) => item.runId === run.id && item.type === "run_interrupt_request") ||
       (yield* stopReachedRun(command, thread.id, run.id))
     ) {
-      // A Bot task's Stop still claims a run an earlier Stop fenced.
-      const existing =
-        "attributedStop" in claim && (yield* runInterruptRequest(command, events, run.id));
-      if (existing && existing.attributedStop === undefined)
-        yield* rewriteRunInterruptRequest(command, events, existing, claim, now);
+      const existing = yield* runInterruptRequest(command, events, run.id);
+      const claim = StopOutcome.claimFencedRun(existing, command.commandId, reached, now);
+      if (claim) yield* emit(events, command)(claim);
       return;
     }
     yield* emit(
@@ -12901,8 +12868,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         updatedAt: now,
         type: "run_interrupt_request",
         message: command.reason ?? RunExecutionService.USER_STOP_REASON,
-        ...claim,
-        ...(input.unanswered === true ? { unresponsiveAt: now } : {}),
+        ...StopOutcome.fenceFields(command.commandId, reached, now),
       },
     });
   });
@@ -13524,12 +13490,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       updatedAt: now,
       type: "run_interrupt_request",
       message: command.reason ?? RunExecutionService.USER_STOP_REASON,
-      // A later Stop keeps the Bot task's claim on the run and the background work it ended.
-      ...(earlier?.attributedStop === undefined ? {} : { attributedStop: earlier.attributedStop }),
-      ...stopAttribution(command.commandId, isLiveRun(run) ? "run" : "background"),
-      ...(earlier?.backgroundStoppedAt === undefined
-        ? {}
-        : { backgroundStoppedAt: earlier.backgroundStoppedAt }),
+      ...StopOutcome.interruptRequestFields(command.commandId, run, earlier, projection),
     };
 
     const otherProviderInterrupts: Array<PendingOrchestrationEffectV2> = [];
