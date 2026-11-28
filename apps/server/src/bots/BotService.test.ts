@@ -34,7 +34,6 @@ import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { expect } from "vitest";
 
 import * as ServerConfig from "../config.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -1779,16 +1778,17 @@ it.effect(
             assert.equal((yield* access(id))._tag, "refused", id);
           }
           assert.deepEqual(yield* access("legacy-fork-14"), { _tag: "none" });
-          expect
-            .soft((yield* access("legacy-fork-15"))._tag, "legacy forks retain the old depth cap")
-            .toBe("refused");
+          assert.equal(
+            (yield* access("legacy-fork-15"))._tag,
+            "refused",
+            "legacy forks retain the old depth cap",
+          );
           assert.deepEqual(yield* access("ordinary-launch-15"), { _tag: "none" });
-          expect
-            .soft(
-              (yield* access("deep-ordinary-requester"))._tag,
-              "a valid ordinary requester can fork an ordinary source",
-            )
-            .toBe("none");
+          assert.equal(
+            (yield* access("deep-ordinary-requester"))._tag,
+            "none",
+            "a valid ordinary requester can fork an ordinary source",
+          );
           // Instructions and learning do not follow the line; only MCP access does.
           assert.equal((yield* turnContext.forThread(ThreadId.make("helper")))._tag, "none");
 
