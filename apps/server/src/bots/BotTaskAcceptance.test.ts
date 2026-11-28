@@ -49,6 +49,34 @@ describe("readResultReport", () => {
   });
 });
 
+describe("waitingText", () => {
+  it("notes what is missing and points the Bot-level Home to the card for the question", () => {
+    const report = {
+      result: "Stopped.",
+      status: "blocked" as const,
+      evidence: [],
+      openQuestions: ["Empty alt or a short description?"],
+    };
+    const blocked = {
+      state: "needs_you" as const,
+      missing: ["The work thread reported its status as blocked."],
+      report,
+    };
+    assert.equal(
+      Acceptance.waitingText("Alt text", blocked, true),
+      "“Alt text” is not done: The work thread reported its status as blocked. Its questions are on the task card.",
+    );
+    assert.equal(
+      Acceptance.waitingText("Alt text", { state: "needs_you", missing: [], report }, true),
+      "“Alt text” finished with open questions. Its questions are on the task card.",
+    );
+    assert.equal(
+      Acceptance.waitingText("Alt text", blocked, false),
+      "“Alt text” is not done: The work thread reported its status as blocked. Questions: Empty alt or a short description?",
+    );
+  });
+});
+
 describe("classifyEvidence", () => {
   it("names a branch, commit, file or link by its prefix, and anything else as unchecked", () => {
     assert.deepEqual(

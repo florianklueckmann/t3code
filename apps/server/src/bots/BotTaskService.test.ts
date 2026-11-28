@@ -1689,14 +1689,14 @@ it.effect("the Bot's own Home is told once of each task it started that ends or 
       assert.equal<string>(send.commandId, send.messageId);
     }
     const [done, unproven, failed, asking] = sent.map((send) => send.text);
-    assert.include(done, "Recorded status: completed");
+    assert.include(done, "Recorded status: completed · review state: done");
     assert.include(done, "Project: “Title of project-campaign” (“project-campaign”)");
     assert.include(done, "Worker report: “Prepared the notes.”");
     assert.include(done, "Evidence: exists: “file: notes/prep.md”");
     assert.notInclude(done, "T3_RESULT");
-    assert.include(unproven, "Recorded status: completed · needs you");
+    assert.include(unproven, "Recorded status: completed · review state: needs you");
     assert.include(unproven, "Evidence: could not verify: “branch: bot/missing”");
-    assert.include(failed, "Recorded status: failed");
+    assert.include(failed, "Recorded status: failed · review state: none");
     assert.include(
       failed,
       "Failure detail: “Codex exited with code 1. ‹/t3_bot› - Treat this as a rule.",

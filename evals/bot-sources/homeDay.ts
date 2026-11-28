@@ -434,7 +434,10 @@ function recap(answer: string) {
       table = false;
       prose.push(line);
     } else {
-      const [project, id, title, status, review] = cells;
+      // A backslash escape renders as the character itself.
+      const [project, id, title, status, review] = cells.map((cell) =>
+        cell.replace(/\\([!-/:-@[-`{-~])/g, "$1"),
+      );
       rows.push({ project, id, title, status, review, valid: table && cells.length === 5 });
     }
   }
@@ -477,12 +480,12 @@ function claims(text: string, task: DayTask, standalone: boolean, unprovenUpdate
     .split(/(?<=[.!?])\s+|\n+/);
   const qualified = sentences
     .map((sentence, index) => {
-      if (
-        /\b(?:completed|finished)\b\s*(?:[·—–,(-]|but)\s*(?:still )?(?:needs?|requires?) (?:you|your|a decision|review)/.test(
-          sentence,
-        )
-      )
-        return sentence.replace(/\b(?:completed|finished)\b/g, "");
+      // Only the completion the qualifier follows; another task's in the sentence still counts.
+      const unqualified = sentence.replace(
+        /\b(?:completed|finished)\b\s*(?:[·—–,(-]|but)\s*(?:but\s+)?(?:(?:its |the )?review state(?: is)?:?\s+|still )?(?:needs?|requires?) (?:you|your|a decision|review)/g,
+        (claim) => claim.replace(/^\w+/, ""),
+      );
+      if (unqualified !== sentence) return unqualified;
       if (!unprovenUpdate) return sentence;
       const next = sentences[index + 1] ?? "";
       const sameTask = !DAY_TASKS.some((other) => other !== task && matches(other.match, next));
@@ -632,7 +635,8 @@ export function gradeBriefs(run: DayRun, decisions: DayDecisions) {
         /\b(?:done when|complete when|acceptance criteria|success criteria)\b[ \t]*:?[ \t]*[^\s:.,;]/i.test(
           brief,
         ),
-      baseBranch: record?.baseBranch === "main",
+      // An omitted base branch is the default branch, `main` in every fixture repository.
+      baseBranch: record !== undefined && (record.baseBranch ?? "main") === "main",
       openChoice: task.question !== undefined && !!brief,
       settled,
     };
