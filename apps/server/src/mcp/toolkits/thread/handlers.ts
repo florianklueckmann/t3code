@@ -208,15 +208,10 @@ const handlers = {
             return { sequence: result.sequence, targetThreadId };
           }
           const targetThreadId = ThreadId.make(`${commandId}:fork`);
-          // A fork is new work, so a fork for another machine's Bot is that Bot's, like a launch,
+          // A fork is new work, so it is the Bot's whose line asked for it, like a launch,
           // whichever source it copies.
           const context = yield* readCaller();
-          const botOrigin =
-            context.caller === undefined
-              ? callerBotOrigin(context)
-              : context.caller.id === projection.thread.id
-                ? projection.thread.botOrigin
-                : (yield* readThread(context.caller.id)).projection.thread.botOrigin;
+          const botOrigin = callerBotOrigin(context);
           const result = yield* threads
             .dispatch({
               type: "thread.fork",
@@ -226,6 +221,7 @@ const handlers = {
               sourcePoint,
               ...(input.title === undefined ? {} : { title: input.title }),
               ...(botOrigin === undefined ? {} : { botOrigin }),
+              ...(context.caller === undefined ? {} : { createdByThreadId: context.caller.id }),
               createdBy: "agent",
               creationSource: "mcp",
             })

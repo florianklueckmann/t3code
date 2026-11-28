@@ -102,7 +102,7 @@ export function withCreationProvenance(
       return { ...rest, ...provenance };
     }
     case "thread.fork": {
-      const { botOrigin: _botOrigin, ...rest } = command;
+      const { botOrigin: _botOrigin, createdByThreadId: _createdByThreadId, ...rest } = command;
       return { ...rest, ...provenance };
     }
     case "thread.merge_back":

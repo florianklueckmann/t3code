@@ -134,11 +134,16 @@ it.effect("a persisted fork leaves PR watching with its parent until explicitly 
       sourceThreadId,
       targetThreadId,
       sourcePoint: { type: "run", runId: sourceRunId },
+      createdByThreadId: ThreadId.make("fork-watch-requester"),
       createdBy: "user",
       creationSource: "mcp",
     });
     const fork = yield* orchestrator.getThreadShell(targetThreadId);
     assert.isNotNull(fork);
+    assert.equal(
+      (yield* orchestrator.getThreadProjection(targetThreadId)).thread.createdByThreadId,
+      "fork-watch-requester",
+    );
     assert.deepEqual(fork.pullRequests, [
       {
         ...key,

@@ -110,10 +110,12 @@ it("stamps authoritative provenance on commands that create threads or messages"
         botId: BotId.make("forged-bot"),
         botName: "Somewhere else",
       },
+      createdByThreadId: ThreadId.make("thread:bot-home"),
     },
     { createdBy: "user", creationSource: "web" },
   );
   expect(fork).not.toHaveProperty("botOrigin");
+  expect(fork).not.toHaveProperty("createdByThreadId");
 
   // Only server maintenance sends a message that waits for an idle Home.
   const message = ThreadManagementService.withCreationProvenance(

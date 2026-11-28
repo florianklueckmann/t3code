@@ -494,7 +494,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   botOrigin: Schema.optional(OrchestrationV2BotOrigin),
-  /** The thread whose agent created this one with T3 Code's tools, unlike `lineage` a top-level thread. */
+  /** The thread whose agent created or forked this one with T3 Code's tools, unlike `lineage` a top-level thread. */
   createdByThreadId: Schema.optional(ThreadId),
   lineage: OrchestrationV2AppThreadLineage,
   forkedFrom: Schema.NullOr(
@@ -3712,6 +3712,8 @@ export const OrchestrationV2Command = Schema.Union([
     createdAt: Schema.optional(Schema.DateTimeUtc),
     /** Only the server sets this, for a fork a linked environment's Bot asked for. */
     botOrigin: Schema.optional(OrchestrationV2BotOrigin),
+    /** Only the server sets this, for a fork an agent's T3 Code tool asked for. */
+    createdByThreadId: Schema.optional(ThreadId),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.merge_back"),

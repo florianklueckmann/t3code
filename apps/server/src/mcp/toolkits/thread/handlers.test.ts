@@ -162,9 +162,15 @@ const call = (
                 },
                 dispatch: (command) =>
                   reach(
-                    command.type === "thread.fork" && command.botOrigin !== undefined
-                      ? `${command.type} for ${command.botOrigin.botName}`
-                      : command.type,
+                    [
+                      command.type,
+                      ...(command.type === "thread.fork" && command.botOrigin !== undefined
+                        ? ["for", command.botOrigin.botName]
+                        : []),
+                      ...(command.type === "thread.fork" && command.createdByThreadId !== undefined
+                        ? ["by", command.createdByThreadId]
+                        : []),
+                    ].join(" "),
                     new ThreadManagement.ThreadManagementProviderInstanceDisabledError({
                       projectId: ProjectId.make("project:mcp-test"),
                       instanceId: ProviderInstanceId.make("codex"),
@@ -411,10 +417,12 @@ it.effect("a link runs schedules here, but not for its machine's Bot", () =>
   }),
 );
 
-it.effect("a stamped caller's fork of an ordinary source carries its Bot", () =>
+it.effect("a caller's fork of an ordinary source names the caller, whose line owns it", () =>
   Effect.gen(function* () {
     const fork = { action: "fork", threadId: plainThread };
-    const result = yield* call("t3_thread_transfer", fork, stampedThread);
-    expect(result.reached).toEqual(["thread.fork for Researcher"]);
+    for (const requester of [caller, stampedThread]) {
+      const result = yield* call("t3_thread_transfer", fork, requester);
+      expect(result.reached, requester).toEqual([`thread.fork by ${requester}`]);
+    }
   }),
 );

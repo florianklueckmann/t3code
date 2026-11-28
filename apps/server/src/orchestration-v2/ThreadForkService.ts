@@ -62,6 +62,7 @@ export interface ThreadForkServiceV2Shape {
     readonly title?: string;
     readonly sideChat?: boolean;
     readonly botOrigin?: OrchestrationV2BotOrigin;
+    readonly createdByThreadId?: ThreadId;
     readonly createdBy: OrchestrationV2Actor;
     readonly creationSource: OrchestrationV2CreationSource;
     readonly createdAt: DateTime.Utc;
@@ -101,8 +102,16 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
           cause: forkableSourceRunStatusError(sourceRun),
         });
       }
-      // The remote parent delegated the source thread, not its forks.
-      const { delegatedFrom: _delegatedFrom, ...inherited } = input.sourceProjection.thread;
+      // The remote parent delegated the source thread, not its forks. A requester's Bot comes
+      // before the source's creator and stamp, which lineage still reaches.
+      const {
+        delegatedFrom: _delegatedFrom,
+        botOrigin: sourceBotOrigin,
+        createdByThreadId: _createdByThreadId,
+        ...inherited
+      } = input.sourceProjection.thread;
+      const botOrigin =
+        input.botOrigin ?? (input.createdByThreadId === undefined ? sourceBotOrigin : undefined);
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
         // PR context follows the conversation; watching remains the source thread's responsibility.
@@ -113,7 +122,10 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         creationSource: input.creationSource,
         id: input.targetThreadId,
         title: input.title ?? `${input.sourceProjection.thread.title} fork`,
-        ...(input.botOrigin === undefined ? {} : { botOrigin: input.botOrigin }),
+        ...(botOrigin === undefined ? {} : { botOrigin }),
+        ...(input.createdByThreadId === undefined
+          ? {}
+          : { createdByThreadId: input.createdByThreadId }),
         // The source's title job completes only on the source thread.
         titleRegeneration: null,
         activeProviderThreadId: null,

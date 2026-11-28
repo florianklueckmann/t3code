@@ -1652,6 +1652,31 @@ it.effect(
           yield* thread("launched-fork", "launched", "fork");
           yield* thread("launched-by-plain", null, null, "plain");
           yield* thread("launched-by-deleted", null, null, "deleted-parent");
+          // Forks a thread asked for: the asking line's Bot first, then the source's.
+          yield* thread("helper-forks-plain", "plain", "fork", "helper", campaignB);
+          yield* thread("refork", "helper-forks-plain", "fork", undefined, campaignB);
+          yield* thread("plain-forks-helper", "helper", "fork", "plain");
+          // An agent forking its own fork again and again walks each thread once.
+          const selfForks = Array.from({ length: 12 }, (_, index) => `self-${index + 1}`);
+          for (const [index, id] of selfForks.entries()) {
+            const source = selfForks[index - 1] ?? "plain";
+            yield* thread(id, source, "fork", source, campaignB);
+          }
+          // The depth limit holds per line, not for the requester's and source's lines together.
+          yield* thread("deep-requester-fork", "nested-helper", "fork", "self-12");
+          // The old fork planner copied the source's creator into every fork in this chain.
+          const legacyForks = Array.from({ length: 15 }, (_, index) => `legacy-fork-${index + 1}`);
+          for (const [index, id] of legacyForks.entries()) {
+            yield* thread(id, legacyForks[index - 1] ?? "launched-by-plain", "fork", "plain");
+          }
+          const ordinaryLaunches = Array.from(
+            { length: 15 },
+            (_, index) => `ordinary-launch-${index + 1}`,
+          );
+          for (const [index, id] of ordinaryLaunches.entries()) {
+            yield* thread(id, null, null, ordinaryLaunches[index - 1] ?? "plain");
+          }
+          yield* thread("deep-ordinary-requester", "plain", "fork", "ordinary-launch-15");
           // Work a linked laptop started here: for its Bot, and for an ordinary thread there.
           const fromLaptop = {
             sessionId: "session:laptop",
@@ -1670,6 +1695,8 @@ it.effect(
           yield* thread("stamped-launched", null, null, "stamped", campaignB);
           yield* thread("stamped-fork", "stamped", "fork", undefined, campaignB);
           yield* thread("stamped-helper", "stamped-fork", "subagent", undefined, campaignB);
+          yield* thread("stamped-launched-fork", "plain", "fork", "stamped-launched", campaignB);
+          yield* thread("helper-forks-stamped", "stamped", "fork", "helper", campaignB);
           yield* thread("link-plain", null, null, undefined, campaignB, { linkOrigin: fromLaptop });
           const access = (id: string) => {
             const createdByThreadId = creators.get(id);
@@ -1689,7 +1716,13 @@ it.effect(
             ownCodexMcpServers: false,
             environmentId: laptopBot.environmentId,
           } as const;
-          for (const id of ["stamped", "stamped-launched", "stamped-fork", "stamped-helper"]) {
+          for (const id of [
+            "stamped",
+            "stamped-launched",
+            "stamped-fork",
+            "stamped-helper",
+            "stamped-launched-fork",
+          ]) {
             assert.deepEqual(yield* access(id), foreign, id);
             assert.deepEqual(
               yield* turnContext.mcpAccessForThreadId(ThreadId.make(id)),
@@ -1721,6 +1754,11 @@ it.effect(
             "launched",
             "launched-by-helper",
             "launched-fork",
+            "helper-forks-plain",
+            "refork",
+            "plain-forks-helper",
+            "helper-forks-stamped",
+            "deep-requester-fork",
           ]) {
             assert.deepEqual(
               yield* access(id),
@@ -1733,12 +1771,24 @@ it.effect(
             yield* bots.writeOwnerOfThread(ThreadId.make("launched-by-plain")),
             undefined,
           );
-          for (const id of ["plain", "plain-fork", "launched-by-plain"]) {
+          for (const id of ["plain", "plain-fork", "launched-by-plain", ...selfForks]) {
             assert.deepEqual(yield* access(id), { _tag: "none" }, id);
           }
           for (const id of ["orphan", "loop-a", "launched-by-deleted"]) {
             assert.equal((yield* access(id))._tag, "refused", id);
           }
+          assert.deepEqual(yield* access("legacy-fork-14"), { _tag: "none" });
+          assert.equal(
+            (yield* access("legacy-fork-15"))._tag,
+            "refused",
+            "legacy forks retain the old depth cap",
+          );
+          assert.deepEqual(yield* access("ordinary-launch-15"), { _tag: "none" });
+          assert.equal(
+            (yield* access("deep-ordinary-requester"))._tag,
+            "none",
+            "a valid ordinary requester can fork an ordinary source",
+          );
           // Instructions and learning do not follow the line; only MCP access does.
           assert.equal((yield* turnContext.forThread(ThreadId.make("helper")))._tag, "none");
 

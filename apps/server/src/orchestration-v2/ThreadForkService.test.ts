@@ -114,7 +114,11 @@ function makeSourceProjection(sourceRun: OrchestrationV2Run): OrchestrationV2Thr
 const planFork = (
   sourceRun: OrchestrationV2Run,
   sourceProjection = makeSourceProjection(sourceRun),
-  options: { readonly sideChat?: boolean; readonly botOrigin?: OrchestrationV2BotOrigin } = {},
+  options: {
+    readonly sideChat?: boolean;
+    readonly botOrigin?: OrchestrationV2BotOrigin;
+    readonly createdByThreadId?: ThreadId;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const service = yield* ThreadForkService.ThreadForkServiceV2;
@@ -146,6 +150,12 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       pinOrderKey: "a0",
       activeOrderKey: "a1",
       autoSettleDisabledAt: snoozedAt,
+      createdByThreadId: ThreadId.make("source-creator"),
+      botOrigin: {
+        environmentId: EnvironmentId.make("linked-environment"),
+        botId: BotId.make("source-bot"),
+        botName: "Source Bot",
+      },
       delegatedFrom: {
         environmentId: EnvironmentId.make("linked-environment"),
         threadId: ThreadId.make("linked-parent"),
@@ -190,7 +200,17 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       threadId: sourceThreadId,
       runId: sourceRunId,
     });
-    assert.isUndefined(result.targetThread.botOrigin);
+    assert.deepEqual(result.targetThread.botOrigin, sourceThread.botOrigin);
+    // The source's creator did not ask for this fork; the thread that did is recorded instead,
+    // and its Bot comes before the source's stamp, which lineage still reaches.
+    assert.isUndefined(result.targetThread.createdByThreadId);
+    const requested = yield* planFork(
+      sourceRun,
+      { ...makeSourceProjection(sourceRun), thread: sourceThread },
+      { createdByThreadId: ThreadId.make("requester") },
+    );
+    assert.equal(requested.targetThread.createdByThreadId, "requester");
+    assert.isUndefined(requested.targetThread.botOrigin);
 
     // A fork another machine's Bot asked for over a link is that Bot's work.
     const botOrigin = {
