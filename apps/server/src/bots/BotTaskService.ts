@@ -185,6 +185,13 @@ const SHARING_BUSY_STATUSES: ReadonlySet<OrchestrationV2ThreadShell["status"]> =
 const writesFiles = (row: Pick<BotTaskRow, "origin" | "allow_changes" | "watch">) =>
   !isNoChangesTask(row) && row.watch !== 1;
 
+/**
+ * An unattended watch run still at work shows nothing until its outcome. One that waits on the
+ * user shows, since nobody else can unblock it.
+ */
+const watchPending = (row: Pick<BotTaskRow, "watch" | "by_hand" | "status">) =>
+  row.watch === 1 && row.by_hand === 0 && (row.status === "accepted" || row.status === "running");
+
 /** Stable per task, so a retried dispatch names the same branch. */
 export const taskBranchName = (row: Pick<BotTaskRow, "task_id" | "title">) => {
   const slug = row.title
@@ -283,6 +290,8 @@ export interface BotTaskAwareness {
   readonly byHand: boolean;
   /** A watch run that ended with nothing new; it never alerts. */
   readonly quiet: boolean;
+  /** An unattended watch run still at work, which shows no work until its outcome. */
+  readonly watchPending: boolean;
   /** A result that waits for the user; its alert is gathered with others under the alert budget. */
   readonly needsYou: boolean;
   readonly workThreadId: ThreadId;
@@ -1340,14 +1349,16 @@ const make = Effect.gen(function* () {
         | "home_thread_id"
         | "work_thread_id"
         | "by_hand"
+        | "watch"
         | "quiet"
         | "status"
         | "result_run_id"
         | "completed_at"
       > & { readonly acceptance_state: string | null }
     >`
-      SELECT task_id, bot_id, project_id, home_thread_id, work_thread_id, by_hand, quiet, status,
-        result_run_id, completed_at, json_extract(acceptance_json, '$.state') AS acceptance_state
+      SELECT task_id, bot_id, project_id, home_thread_id, work_thread_id, by_hand, watch, quiet,
+        status, result_run_id, completed_at,
+        json_extract(acceptance_json, '$.state') AS acceptance_state
       FROM bot_tasks WHERE work_thread_id IS NOT NULL
         AND ${
           workThreadId === undefined
@@ -1366,6 +1377,7 @@ const make = Effect.gen(function* () {
               homeThreadId: ThreadId.make(row.home_thread_id),
               byHand: row.by_hand === 1,
               quiet: row.quiet === 1,
+              watchPending: watchPending(row),
               needsYou: row.acceptance_state === "needs_you",
               workThreadId: ThreadId.make(row.work_thread_id),
               status: row.status as BotTaskStatus,
@@ -1490,9 +1502,11 @@ const make = Effect.gen(function* () {
           AND (${input.projectId ?? null} IS NULL OR t.project_id = ${input.projectId ?? null})
           AND (${input.homeThreadId ?? null} IS NULL OR t.home_thread_id = ${input.homeThreadId ?? null})
           AND ${
-            // A quiet watch run is no card anywhere; its own thread still resolves to its task.
+            // A quiet or pending watch run is no card anywhere (see `watchPending`); its own
+            // thread still resolves to its task.
             input.workThreadId === undefined
-              ? sql`t.quiet = 0`
+              ? sql`t.quiet = 0
+                AND NOT (t.watch = 1 AND t.by_hand = 0 AND t.status IN ('accepted', 'running'))`
               : sql`t.work_thread_id = ${input.workThreadId}`
           }
         ORDER BY t.created_at DESC, t.task_id DESC

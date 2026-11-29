@@ -192,11 +192,12 @@ const seedBot = Effect.gen(function* () {
 /** A task the user started unless `byHand` says otherwise, so the alert budget stays out. */
 type TestTask = Omit<
   BotTaskService.BotTaskAwareness,
-  "botId" | "homeThreadId" | "byHand" | "quiet" | "needsYou"
+  "botId" | "homeThreadId" | "byHand" | "quiet" | "needsYou" | "watchPending"
 > & {
   byHand?: boolean;
   quiet?: boolean;
   needsYou?: boolean;
+  watchPending?: boolean;
 };
 const HOME_THREAD_ID = ThreadId.make("bot-home:bot:relay-project");
 
@@ -405,6 +406,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
               homeThreadId: HOME_THREAD_ID,
               byHand: task.byHand ?? true,
               quiet: task.quiet ?? false,
+              watchPending: task.watchPending ?? false,
               needsYou: task.needsYou ?? false,
             })),
         ),
@@ -1552,15 +1554,17 @@ describe("AgentAwarenessRelay", () => {
   );
 
   it.effect.each([
-    { byHand: false, quiet: false, needsYou: false, alerts: 0, held: 1 },
-    { byHand: true, quiet: false, needsYou: false, alerts: 1, held: 0 },
+    { byHand: false, watch: false, quiet: false, needsYou: false, alerts: 0, held: 1 },
+    { byHand: true, watch: false, quiet: false, needsYou: false, alerts: 1, held: 0 },
     // A result that waits for the user goes through the budget even when the user started it.
-    { byHand: true, quiet: false, needsYou: true, alerts: 0, held: 1 },
+    { byHand: true, watch: false, quiet: false, needsYou: true, alerts: 0, held: 1 },
+    // An unattended watch run shows no work; its post is held like any proactive result.
+    { byHand: false, watch: true, quiet: false, needsYou: false, alerts: 0, held: 1 },
     // A watch run with nothing new is no alert at all: not sent, not held, not in a digest.
-    { byHand: false, quiet: true, needsYou: false, alerts: 0, held: 0 },
+    { byHand: false, watch: true, quiet: true, needsYou: false, alerts: 0, held: 0 },
   ])(
-    "holds a proactive Bot result in quiet hours and over the limit and sends one digest as they end (by hand: $byHand, quiet: $quiet, needs you: $needsYou)",
-    ({ byHand, quiet, needsYou, alerts, held }) =>
+    "holds a proactive Bot result in quiet hours and over the limit and sends one digest as they end (by hand: $byHand, watch: $watch, quiet: $quiet, needs you: $needsYou)",
+    ({ byHand, watch, quiet, needsYou, alerts, held }) =>
       Effect.gen(function* () {
         yield* seedBot;
         yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(QUIET_NIGHT)));
@@ -1584,6 +1588,7 @@ describe("AgentAwarenessRelay", () => {
             resultRunId: null,
             completedAt: null,
             byHand,
+            watchPending: watch,
           },
         ];
         const { relay, currentShell, publications } = yield* makeTestRelay({
@@ -1606,6 +1611,7 @@ describe("AgentAwarenessRelay", () => {
           completedAt: QUIET_NIGHT,
           quiet,
           needsYou,
+          watchPending: false,
         });
         yield* relay.publishThread(THREAD_ID);
         yield* TestClock.adjust("5 seconds");
@@ -1613,6 +1619,10 @@ describe("AgentAwarenessRelay", () => {
         const completed = (all: typeof publications) =>
           all.filter((p) => p.state?.phase === "completed");
         assert.lengthOf(completed(publications), alerts);
+        assert.equal(
+          publications.some((p) => p.state?.phase === "running"),
+          !watch,
+        );
         if (held > 0) assert.isNull(publications.at(-1)?.state ?? null);
 
         // A restart forgets what was published but not what was decided.

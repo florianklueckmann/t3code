@@ -955,6 +955,7 @@ it.effect(
               homeThreadId: task.homeThreadId,
               byHand: true,
               quiet: false,
+              watchPending: false,
               // The result has no report line, so it waits for the user.
               needsYou: true,
               workThreadId,
@@ -2215,11 +2216,20 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
           );
           const workThreadId = threadId ?? assert.fail("no work thread");
           const context = yield* services.turnContext.forThread(workThreadId);
+          yield* world.update(workThreadId, { status: "running" });
+          yield* services.tasks.reconcile;
+          const cardsWhileWorking = (yield* services.tasks.list({ botId })).tasks.map(
+            (task) => task.workThreadId,
+          );
+          const pendingWhileWorking = (yield* services.tasks.getAwarenessTasks(workThreadId))[0]
+            ?.watchPending;
           yield* finishRun(world, workThreadId, text);
           yield* services.tasks.reconcile;
           const [awareness] = yield* services.tasks.getAwarenessTasks(workThreadId);
           return {
             workThreadId,
+            cardsWhileWorking,
+            pendingWhileWorking,
             instructions: context._tag === "active" ? context.instructions : "",
             quiet: awareness?.quiet,
             constraint: yield* services.constraint.forThread(workThreadId),
@@ -2237,6 +2247,9 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
         assert.deepInclude(first, {
           // Sealed like every No changes run: what it may read and never write is that seal's.
           constraint: "no-changes",
+          // Nothing shows while it works, so a run that turns out quiet never showed at all.
+          cardsWhileWorking: [],
+          pendingWhileWorking: true,
           quiet: false,
           cards: [first.workThreadId],
           unread: 1,
@@ -2277,7 +2290,23 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
         yield* TestClock.adjust("1 second");
         const working = yield* services.routines.runNow({ id: routine.id }, { requestedIn: null });
         yield* TestClock.adjust("1 second");
-        yield* services.routines.runNow({ id: routine.id }, { requestedIn: null });
+        const overlapping = yield* services.routines.runNow(
+          { id: routine.id },
+          { requestedIn: null },
+        );
+        assert.isNull(overlapping.threadId);
+        // The run shows no card while it works, but its Bot still sees it to stop it.
+        assert.deepEqual(
+          (yield* services.tasks.list({ botId })).tasks.map((task) => task.workThreadId),
+          [first.workThreadId],
+        );
+        const workingTask = (yield* services.tasks.list({ workThreadId: working.threadId! }))
+          .tasks[0];
+        const homeContext = yield* services.turnContext.forThread(home);
+        assert.include(
+          homeContext._tag === "active" ? homeContext.instructions : "",
+          workingTask?.id ?? assert.fail(),
+        );
         yield* finishRun(world, working.threadId ?? assert.fail(), 'T3_WATCH {"new": false}');
         yield* services.tasks.reconcile;
         assert.deepEqual(
@@ -2306,9 +2335,32 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
           ],
         );
 
+        // A run a restart ended shows like any routine's, so a broken watch is never silent.
+        yield* TestClock.adjust("1 second");
+        const dead = yield* services.routines.runNow({ id: routine.id }, { requestedIn: null });
+        const deadThreadId = dead.threadId ?? assert.fail("no work thread");
+        yield* world.update(deadThreadId, { status: "running" });
+        yield* services.tasks.reconcile;
+        yield* world.update(deadThreadId, { status: "cancelled" });
+        yield* services.tasks.reconcile;
+        assert.deepEqual(
+          (yield* services.tasks.list({ botId })).tasks.map((task) => [
+            task.workThreadId,
+            task.status,
+          ]),
+          [
+            [deadThreadId, "interrupted"],
+            [next.workThreadId, "completed"],
+            [first.workThreadId, "completed"],
+          ],
+        );
+        assert.lengthOf(yield* world.commandsMatching("thread.mark-unread"), 3);
+
         // A run the user starts by hand always shows, also with nothing new.
         const byHand = yield* run('Nothing new.\nT3_WATCH {"new": false}', true);
-        assert.deepInclude(byHand, { quiet: false, unread: 3, archived: 0 });
+        assert.deepInclude(byHand, { quiet: false, unread: 4, archived: 0 });
+        assert.equal(byHand.cardsWhileWorking[0], byHand.workThreadId);
+        assert.isFalse(byHand.pendingWhileWorking);
         assert.isUndefined(byHand.ownTask?.watch);
 
         // An editor that predates the watch saves the routine without it and keeps it. With
@@ -2321,7 +2373,7 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
         assert.isTrue(edited.task.bot?.watch);
         const changing = yield* run(post(["Who hired Ilvara?"]));
         assert.notInclude(changing.instructions, "standing watch");
-        assert.deepInclude(changing, { constraint: "standard", quiet: false, unread: 4 });
+        assert.deepInclude(changing, { constraint: "standard", quiet: false, unread: 5 });
 
         // A watch repeats. Asking for a one-time watch is refused; an editor that keeps the flag
         // while making the routine one-time saves a plain routine.
@@ -2347,7 +2399,8 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
         assert.isUndefined((yield* services.routines.list()).tasks[0]?.bot?.watch);
         const plain = yield* run(post(["Who hired Ilvara?"]));
         assert.notInclude(plain.instructions, "standing watch");
-        assert.deepInclude(plain, { constraint: "no-changes", quiet: false, unread: 5 });
+        assert.deepInclude(plain, { constraint: "no-changes", quiet: false, unread: 6 });
+        assert.equal(plain.cardsWhileWorking[0], plain.workThreadId);
 
         yield* services.routines.delete({ id: routine.id });
         assert.lengthOf(yield* sql`SELECT task_id FROM bot_watch_posts`, 0);
