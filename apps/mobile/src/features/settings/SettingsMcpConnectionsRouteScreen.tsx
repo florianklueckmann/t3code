@@ -6,6 +6,7 @@ import {
   botMcpGrantsChange,
   emptyMcpConnectionDraft,
   MAC_CALENDAR_CONNECT_ELSEWHERE_TEXT,
+  MAC_CALENDAR_HELPER_OUTDATED_TEXT,
   MAC_CALENDAR_UNSUPPORTED_TEXT,
   macCalendarAuthorizationText,
   macCalendarStatusText,
@@ -279,8 +280,17 @@ function MacCalendarRow({
     void checkAccess().then((result) => {
       if (!active) return;
       if (result._tag === "Failure") setAccess("Could not check Calendar access.");
-      else if (result.value.authorization === "fullAccess") setAccess("Connected");
-      else setAccess(macCalendarAuthorizationText(result.value.authorization).text);
+      else {
+        const state =
+          result.value.authorization === "fullAccess"
+            ? "Connected"
+            : macCalendarAuthorizationText(result.value.authorization).text;
+        setAccess(
+          result.value.helperOutdated === true
+            ? `${state}. ${MAC_CALENDAR_HELPER_OUTDATED_TEXT}`
+            : state,
+        );
+      }
     });
     return () => {
       active = false;

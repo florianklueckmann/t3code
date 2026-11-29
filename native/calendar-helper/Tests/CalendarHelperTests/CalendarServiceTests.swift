@@ -57,12 +57,13 @@ final class CalendarServiceTests: XCTestCase {
             ["start": "2026-03-08"],
             ["end": "2026-03-08T00:00:00Z"],
             ["end": "2026-03-07T23:59:59Z"],
-            ["end": "2026-03-22T00:00:00.001Z"],
+            ["end": "2026-06-08T00:00:00.001Z"],
             ["calendarIds": NSNull()],
             ["calendarIds": []],
             ["calendarIds": [""]],
             ["limit": 0],
-            ["limit": 101],
+            ["limit": 251],
+            ["details": "yes"],
             ["limit": 2.5],
         ]
         for state in [CalendarAuthorization.fullAccess, .notDetermined] {
@@ -108,11 +109,11 @@ final class CalendarServiceTests: XCTestCase {
     func testLimitsAndOrdersResults() async throws {
         let store = FakeStore()
         let start = date("2026-03-08T00:00:00Z")
-        store.occurrences = (0..<120).reversed().map { minute in
+        store.occurrences = (0..<300).reversed().map { minute in
             let time = start.addingTimeInterval(Double(minute * 60))
             return event("Event \(minute)", time, time.addingTimeInterval(60))
         }
-        for (fields, count) in [([:], 50), (["limit": 100], 100), (["limit": 1], 1)] {
+        for (fields, count) in [([:], 50), (["limit": 250], 250), (["limit": 1], 1)] {
             let result = try await reply(store, eventsRequest(fields))
             let items = try items(result, "events")
             XCTAssertEqual(items.count, count)
@@ -185,11 +186,11 @@ final class CalendarServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testExactlyFourteenElapsedDaysWithOffsetsAndFractions() async throws {
+    func testExactlyNinetyTwoElapsedDaysWithOffsetsAndFractions() async throws {
         let store = FakeStore()
         let result = try await reply(store, eventsRequest([
             "start": "2026-03-07t23:00:00.125-08:00",
-            "end": "2026-03-22T00:00:00.125-07:00",
+            "end": "2026-06-08T00:00:00.125-07:00",
         ]))
         XCTAssertTrue(try items(result, "events").isEmpty)
     }
@@ -206,6 +207,72 @@ final class CalendarServiceTests: XCTestCase {
         let reference = try XCTUnwrap(item["reference"] as? String)
         XCTAssertEqual(Data(base64Encoded: reference)?.count, 32)
         XCTAssertFalse(reference.contains("private-item-id"))
+        XCTAssertEqual(result["protocol"] as? Int, 2)
+    }
+
+    @MainActor
+    func testDetailsAreOptInCappedAndHideTheOwnershipMarker() async throws {
+        let store = FakeStore()
+        let start = date("2026-03-08T08:00:00Z")
+        var loads = 0
+        let marker = UUID()
+        let guests = (0..<60).map { EventAttendee(name: "Guest \($0)", email: nil, status: "accepted") }
+        store.occurrences = (0..<3).map { index in
+            var item = event("Event \(index)", start.addingTimeInterval(Double(index * 60)), start.addingTimeInterval(3600))
+            item.loadDetails = {
+                loads += 1
+                return EventDetails(
+                    location: "Room 4", url: URL(string: "https://example.com/call"),
+                    organizer: EventPerson(name: "Ana", email: "ana@example.com"), attendees: guests,
+                    notes: "Agenda\n" + OwnershipNote.text(marker) + String(repeating: "x", count: 2_100)
+                )
+            }
+            return item
+        }
+
+        let plain = try await reply(store, eventsRequest(["limit": 2]))
+        XCTAssertEqual(
+            Set(try XCTUnwrap(try items(plain, "events").first).keys),
+            ["title", "calendar", "start", "end", "allDay", "timeZone", "reference", "revision"]
+        )
+        XCTAssertEqual(loads, 0)
+
+        let detailed = try await reply(store, eventsRequest(["limit": 2, "details": true]))
+        XCTAssertEqual(loads, 2)
+        let item = try XCTUnwrap(try items(detailed, "events").first)
+        XCTAssertEqual(item["location"] as? String, "Room 4")
+        XCTAssertEqual(item["url"] as? String, "https://example.com/call")
+        XCTAssertEqual(item["organizer"] as? [String: String], ["name": "Ana", "email": "ana@example.com"])
+        let attendees = try XCTUnwrap(item["attendees"] as? [[String: String]])
+        XCTAssertEqual(attendees.count, 50)
+        XCTAssertEqual(attendees.first, ["name": "Guest 0", "status": "accepted"])
+        XCTAssertEqual(item["attendeesTruncated"] as? Bool, true)
+        let notes = try XCTUnwrap(item["notes"] as? String)
+        XCTAssertEqual(notes.count, 2_000)
+        XCTAssertTrue(notes.hasPrefix("Agenda\nxxx"))
+        XCTAssertFalse(notes.contains("T3 Code calendar write"))
+        XCTAssertEqual(item["notesTruncated"] as? Bool, true)
+        XCTAssertEqual(detailed["protocol"] as? Int, 2)
+    }
+
+    @MainActor
+    func testDetailsOmitEmptyFieldsAndANoteThatIsOnlyTheMarker() async throws {
+        let only = EventDetails(notes: " \(OwnershipNote.text(UUID()))\n")
+        let data = try JSONEncoder().encode(only)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: data) as? [String: Int], [:])
+        let short = EventDetails(location: "", attendees: [EventAttendee(name: nil, email: "b@example.com", status: "pending")], notes: "Bring slides")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(short)) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["attendees", "notes"])
+        XCTAssertEqual(object["notes"] as? String, "Bring slides")
+    }
+
+    @MainActor
+    func testEveryResponseStatesTheProtocol() async throws {
+        let store = FakeStore()
+        for request in [["command": "status"], ["command": "list-calendars"], eventsRequest(["limit": 0])] {
+            let response = try await reply(store, request)
+            XCTAssertEqual(response["protocol"] as? Int, 2, "\(request)")
+        }
     }
 
     @MainActor

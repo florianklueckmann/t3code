@@ -650,12 +650,19 @@ Bot limited to some calendars does not until you check them for it. A calendar
 you remove from the selection is gone for every Bot, and selecting it again
 does not give it back to Bots that were limited.
 
-The Bot can then list events from its calendars, at most 14 days and
-100 events per request: in its conversation, tasks, routines and No changes
+The Bot can then list events from its calendars, at most 92 days and
+250 events per request: in its conversation, tasks, routines and No changes
 routines, but not in the Daily Home check. It sees each event's title,
-calendar, start, end and whether it lasts all day, never notes, attendees,
-locations or links. Without calendars, or while disabled, the Bot runs
+calendar, start, end and whether it lasts all day. When a question needs them,
+it also reads the location, link, organizer, guests with their replies (the
+first 50) and notes (the first 2,000 characters). Invitations and notes often
+come from other people, and the Bot's model provider receives them like
+anything else the Bot reads. Without calendars, or while disabled, the Bot runs
 without it.
+
+Longer ranges and event details need the current T3 Calendar Helper. With an
+older helper, a Bot reads at most 14 days and 100 events without details, and
+**Check** in the Calendar (this Mac) dialog asks you to update the helper.
 
 With **Read and write**, a Bot can create, rename, move in time, or delete
 individual events in its calendars that allow changes. Events with guests

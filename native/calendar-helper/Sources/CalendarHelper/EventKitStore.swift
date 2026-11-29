@@ -34,10 +34,15 @@ final class EventKitStore: CalendarStore {
         guard authorization == .fullAccess else { throw CalendarError.notAuthorized }
         let calendars = query.calendarIDs.compactMap { store.calendar(withIdentifier: $0) }
         guard calendars.count == query.calendarIDs.count else { throw CalendarError.unknownCalendar }
-        // EventKit expands recurring events into occurrences when matching a date predicate.
+        // EventKit expands recurring events into occurrences when matching a date predicate, and
+        // shortens spans over four years; reads stay far below that at 92 days.
         let predicate = store.predicateForEvents(withStart: query.start, end: query.end, calendars: calendars)
         guard authorization == .fullAccess else { throw CalendarError.notAuthorized }
-        return store.events(matching: predicate).compactMap(snapshot)
+        return store.events(matching: predicate).compactMap { event in
+            guard var snapshot = snapshot(event) else { return nil }
+            if query.details { snapshot.loadDetails = { Self.details(of: event) } }
+            return snapshot
+        }
     }
 
     func mutate(_ mutation: CalendarMutation) throws -> CalendarEvent? {
@@ -48,7 +53,7 @@ final class EventKitStore: CalendarStore {
             let event = EKEvent(eventStore: store)
             event.calendar = calendar
             event.title = title
-            event.notes = Self.ownershipNote(marker)
+            event.notes = OwnershipNote.text(marker)
             setTime(range, on: event)
             try store.save(event, span: .thisEvent, commit: true)
             guard let saved = snapshot(event) else { throw CalendarError.storeUnavailable }
@@ -107,14 +112,43 @@ final class EventKitStore: CalendarStore {
         guard !event.hasRecurrenceRules, !event.isDetached, !event.hasAttendees, event.organizer == nil
         else { throw CalendarError.unsupportedEvent }
         guard snapshot(event)?.revision == target.revision else { throw CalendarError.eventChanged }
-        if let marker = target.requiredMarker, event.notes != Self.ownershipNote(marker) {
+        if let marker = target.requiredMarker, event.notes != OwnershipNote.text(marker) {
             throw CalendarError.eventNotOwned
         }
         return event
     }
 
-    private static func ownershipNote(_ marker: UUID) -> String {
-        "T3 Code calendar write: \(marker.uuidString)"
+    private static func details(of event: EKEvent) -> EventDetails {
+        EventDetails(
+            location: event.location, url: event.url,
+            organizer: event.organizer.map { EventPerson(name: $0.name, email: email(of: $0)) },
+            attendees: (event.attendees ?? []).map {
+                EventAttendee(name: $0.name, email: email(of: $0), status: status(of: $0))
+            },
+            notes: event.notes
+        )
+    }
+
+    private static func email(of participant: EKParticipant) -> String? {
+        let url = participant.url
+        guard url.scheme?.lowercased() == "mailto" else { return nil }
+        let address = String(url.absoluteString.dropFirst("mailto:".count))
+        let decoded = address.removingPercentEncoding ?? address
+        return decoded.isEmpty ? nil : decoded
+    }
+
+    private static func status(of participant: EKParticipant) -> String {
+        switch participant.participantStatus {
+        case .unknown: return "unknown"
+        case .pending: return "pending"
+        case .accepted: return "accepted"
+        case .declined: return "declined"
+        case .tentative: return "tentative"
+        case .delegated: return "delegated"
+        case .completed: return "completed"
+        case .inProcess: return "inProcess"
+        @unknown default: return "unknown"
+        }
     }
 
     private func setTime(_ range: CalendarMutation.TimeRange, on event: EKEvent) {
