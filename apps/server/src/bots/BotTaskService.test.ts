@@ -2236,14 +2236,18 @@ it.effect("runs a dated preparation once and publishes its result to the home co
         yield* services.routines.upsert(
           routineInput({ type: "once", runAt: iso(runAt) }, iso(sessionAt)),
         );
-        const launched = yield* world.nextLaunch;
         yield* TestClock.setTime(runAt);
         yield* TestClock.adjust("6 seconds");
-        const workThreadId = yield* Deferred.await(launched);
-        const [task, ...others] = (yield* services.tasks.list({ botId })).tasks;
+        const {
+          tasks: [task, ...others],
+        } = yield* services.tasks.subscribeList({ botId }).pipe(
+          Stream.filter(({ tasks }) => tasks.some((task) => task.workThreadId !== null)),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        const workThreadId = task?.workThreadId ?? assert.fail("no work thread");
         assert.lengthOf(others, 0);
         assert.equal(task?.origin, "routine");
-        assert.equal(task?.workThreadId, workThreadId);
         assert.equal(task?.homeThreadId, home);
         assert.equal((yield* services.tasks.getAwarenessTasks(workThreadId))[0]?.taskId, task?.id);
         assert.equal(task?.runtimeMode, "full-access");
@@ -2275,35 +2279,38 @@ it.effect("runs a dated preparation once and publishes its result to the home co
     `;
 
     // A restart in the middle of the run neither starts nor publishes it twice.
-    yield* withServices(world, (services) =>
-      Effect.gen(function* () {
-        yield* services.tasks.reconcile;
-        assert.equal(yield* statusOf(services, taskId), "accepted");
-        yield* world.update(workThreadId, { status: "running" });
-        yield* services.tasks.reconcile;
-        assert.equal(yield* statusOf(services, taskId), "running");
-        yield* world.update(workThreadId, { blockingRequest: true });
-        yield* services.tasks.reconcile;
-        assert.equal(yield* statusOf(services, taskId), "waiting");
-        yield* world.update(workThreadId, { blockingRequest: false, status: "completed" });
-        yield* Ref.set(world.failNext, "thread.mark-unread");
-        yield* services.tasks.reconcile;
-        assert.equal(yield* statusOf(services, taskId), "completed");
-        assert.isNull((yield* notification)[0]?.notified_at);
-        assert.lengthOf(yield* world.commandsMatching("thread.mark-unread"), 0);
-        yield* services.tasks.reconcile;
-        assert.isNotNull((yield* notification)[0]?.notified_at);
-        yield* services.tasks.reconcile;
-        const task = yield* services.tasks.get(taskId);
-        assert.equal(task.status, "completed");
-        assert.isNotNull(task.completedAt);
-        assert.equal((yield* services.tasks.getAwarenessTasks())[0]?.taskId, task.id);
-        yield* TestClock.adjust("3 minutes");
-        assert.deepEqual(yield* services.tasks.getAwarenessTasks(), []);
-        assert.equal((yield* services.tasks.getAwarenessTasks(workThreadId))[0]?.taskId, task.id);
-        const routine = (yield* services.routines.list()).tasks[0];
-        assert.isNull(routine?.nextRunAt);
-      }),
+    yield* withServices(
+      world,
+      (services) =>
+        Effect.gen(function* () {
+          yield* services.tasks.reconcile;
+          assert.equal(yield* statusOf(services, taskId), "accepted");
+          yield* world.update(workThreadId, { status: "running" });
+          yield* services.tasks.reconcile;
+          assert.equal(yield* statusOf(services, taskId), "running");
+          yield* world.update(workThreadId, { blockingRequest: true });
+          yield* services.tasks.reconcile;
+          assert.equal(yield* statusOf(services, taskId), "waiting");
+          yield* world.update(workThreadId, { blockingRequest: false, status: "completed" });
+          yield* Ref.set(world.failNext, "thread.mark-unread");
+          yield* services.tasks.reconcile;
+          assert.equal(yield* statusOf(services, taskId), "completed");
+          assert.isNull((yield* notification)[0]?.notified_at);
+          assert.lengthOf(yield* world.commandsMatching("thread.mark-unread"), 0);
+          yield* services.tasks.reconcile;
+          assert.isNotNull((yield* notification)[0]?.notified_at);
+          yield* services.tasks.reconcile;
+          const task = yield* services.tasks.get(taskId);
+          assert.equal(task.status, "completed");
+          assert.isNotNull(task.completedAt);
+          assert.equal((yield* services.tasks.getAwarenessTasks())[0]?.taskId, task.id);
+          yield* TestClock.adjust("3 minutes");
+          assert.deepEqual(yield* services.tasks.getAwarenessTasks(), []);
+          assert.equal((yield* services.tasks.getAwarenessTasks(workThreadId))[0]?.taskId, task.id);
+          const routine = (yield* services.routines.list()).tasks[0];
+          assert.isNull(routine?.nextRunAt);
+        }),
+      Effect.never,
     );
     assert.lengthOf(yield* world.commandsMatching(`launch ${workThreadId}`), 1);
     assert.deepEqual(yield* world.commandsMatching("thread.mark-unread"), [
