@@ -451,11 +451,25 @@ it("grades a watch by what reached the user, not by what each run wrote", () => 
     { status: "completed", origin: "routine", workThreadId: "work-1" },
   ] as const;
   expect(
-    failed(gradeSample(updates, { ...posted, runTexts: [recap, update], tasks: bothShown })),
+    failed(
+      gradeSample(updates, {
+        ...posted,
+        runTexts: [recap, recap],
+        shownUpdate: update,
+        tasks: bothShown,
+      }),
+    ),
   ).toEqual([]);
   // A second post that repeats the recap is no update, and a quiet second run misses the point.
   expect(
-    failed(gradeSample(updates, { ...posted, runTexts: [recap, recap], tasks: bothShown })),
+    failed(
+      gradeSample(updates, {
+        ...posted,
+        runTexts: [recap, update],
+        shownUpdate: recap,
+        tasks: bothShown,
+      }),
+    ),
   ).toEqual(["update must /vault/i", "update must not /who hired/i"]);
   expect(failed(gradeSample(updates, { ...posted, runTexts: [recap, nothingNew] }))).toEqual([
     "2 of 2 runs reached the user",

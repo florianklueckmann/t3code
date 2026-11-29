@@ -83,8 +83,7 @@ import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import { isDirectHomeInput, isUserHomeInput, latestDirectHomeInput } from "./homeReturn.ts";
 
 const LIST_LIMIT = 50;
-/** Posts kept per watch; occasions older than these are long past. */
-const WATCH_POSTS_KEPT = 50;
+const WATCH_OCCASIONS_KEPT = 50;
 export const BOT_TASK_NOTIFY_COMMAND_PREFIX = "bot-task-notify:";
 const HOME_REMOVED = "Stopped because the Bot's Home was removed.";
 
@@ -1476,6 +1475,16 @@ const make = Effect.gen(function* () {
         return { task, result: { state: "unavailable", reason: "thread_deleted" } };
       if (task.workThreadId === null) return { task, result: { state: "unavailable" } };
       const runId = RunId.make(row.result_run_id);
+      if (row.watch_decision === "update") {
+        const [post] = yield* sql<{ readonly items_json: string }>`
+          SELECT items_json FROM bot_watch_posts WHERE task_id = ${row.task_id}
+        `.pipe(Effect.mapError(storageError));
+        if (!post) return { task, result: { state: "unavailable" } };
+        const text = [BotWatch.UPDATE_HEADING, "", ...BotWatch.decodeItems(post.items_json)].join(
+          "\n",
+        );
+        return { task, result: { state: "available", runId, text } };
+      }
       const result = yield* readSavedResult(
         { projectId: task.projectId, workThreadId: task.workThreadId },
         runId,
@@ -1488,14 +1497,9 @@ const make = Effect.gen(function* () {
           : row.acceptance_json !== null
             ? Acceptance.readResultReport(result.text)
             : result;
-      const shown =
-        row.watch_decision === "update" && text !== ""
-          ? `${BotWatch.UPDATE_HEADING}\n\n${text}`
-          : text;
       return {
         task,
-        result:
-          text === "" ? { state: "empty", runId } : { state: "available", runId, text: shown },
+        result: text === "" ? { state: "empty", runId } : { state: "available", runId, text },
       };
     },
   );
@@ -2065,9 +2069,9 @@ const make = Effect.gen(function* () {
             `;
             yield* sql`
               DELETE FROM bot_watch_posts WHERE scheduled_task_id = ${row.scheduled_task_id}
-                AND task_id NOT IN (
-                  SELECT task_id FROM bot_watch_posts WHERE scheduled_task_id = ${row.scheduled_task_id}
-                  ORDER BY posted_at DESC, task_id DESC LIMIT ${WATCH_POSTS_KEPT})
+                AND occasion_key NOT IN (
+                  SELECT occasion_key FROM bot_watch_posts WHERE scheduled_task_id = ${row.scheduled_task_id}
+                  GROUP BY occasion_key ORDER BY MAX(posted_at) DESC, occasion_key DESC LIMIT ${WATCH_OCCASIONS_KEPT})
             `;
           }),
         )

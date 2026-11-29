@@ -2330,17 +2330,19 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
           earlyCheckOutcomes: 2,
         });
         // Something new on a posted occasion: an update with only the points not recorded yet.
-        const update = (items: ReadonlyArray<string>) =>
-          `New (sessions/session-11.md): the vault.\nT3_WATCH ${JSON.stringify({ update: SESSION, items })}`;
+        const update = (
+          items: ReadonlyArray<string>,
+          text = "New (sessions/session-11.md): the vault.",
+        ) => `${text}\nT3_WATCH ${JSON.stringify({ update: SESSION, items })}`;
         const updated = yield* run(
-          update(["who hired Ilvara", "Does the Brass Key open the vault?"]),
+          update(
+            ["Who hired Ilvara?", "Does the Brass Key open the vault?"],
+            "Who hired Ilvara?\n\nNew (sessions/session-11.md): the vault.",
+          ),
         );
         assert.deepInclude(updated, { quiet: false, unread: 3, archived: 0 });
         const updateShown = yield* services.tasks.getResult({
           taskId: updated.ownTask?.id ?? assert.fail(),
-        });
-        assert.deepInclude(updateShown.result, {
-          text: "Update to an earlier post of this watch, with only what is new:\n\nNew (sessions/session-11.md): the vault.",
         });
         // Points it already told, and a second update the same day, reach no one.
         const told = yield* run(update(["Does the brass key open the vault"]));
@@ -2445,6 +2447,9 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
 
         yield* services.routines.delete({ id: routine.id });
         assert.lengthOf(yield* sql`SELECT task_id FROM bot_watch_posts`, 0);
+        assert.deepInclude(updateShown.result, {
+          text: "Update to an earlier post of this watch, with only what is new:\n\nDoes the Brass Key open the vault?",
+        });
       }),
     );
   }).pipe(Effect.provide(layerDatabase)),
@@ -2458,6 +2463,97 @@ const startUnattendedWatch = Effect.fnUntraced(function* (services: Services) {
   const { threadId } = yield* services.routines.runNow({ id: routine.id }, { requestedIn: null });
   return threadId ?? assert.fail("no work thread");
 });
+
+it.effect.each([
+  {
+    name: "cooldown",
+    otherPosts: 49,
+    priorUpdates: 1,
+    updateOccasion: "Session 12",
+    nextRunAfterHours: 1,
+    report: { update: "Session 12", items: ["Another point"] },
+    expected: "update_budget",
+  },
+  {
+    name: "update count",
+    otherPosts: 47,
+    priorUpdates: 3,
+    updateOccasion: "Session 12",
+    nextRunAfterHours: 20,
+    report: { update: "Session 12", items: ["Another point"] },
+    expected: "update_budget",
+  },
+  {
+    name: "point history",
+    otherPosts: 49,
+    priorUpdates: 1,
+    updateOccasion: "Session 12",
+    nextRunAfterHours: 20,
+    report: { update: "Session 12", items: ["First point"] },
+    expected: "points_recorded",
+  },
+  {
+    name: "occasion history",
+    otherPosts: 49,
+    priorUpdates: 1,
+    updateOccasion: "Other 0",
+    nextRunAfterHours: 1,
+    report: { occasion: "Session 12", items: ["First point"] },
+    expected: "already_posted",
+  },
+])("keeps the watch $name after another post fills its retention window", (test) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(START);
+    yield* seedProject;
+    const world = yield* makeThreadWorld;
+    const sql = yield* BotDatabase.BotDatabase;
+    yield* withServices(
+      world,
+      (services) =>
+        Effect.gen(function* () {
+          yield* attachBot(services);
+          const { task: routine } = yield* services.routines.upsert({
+            ...routineInput({ type: "fixed_time", timeOfDay: "18:00" }),
+            bot: { botId, watch: true },
+          });
+          const run = Effect.fnUntraced(function* (report: object) {
+            const { threadId } = yield* services.routines.runNow(
+              { id: routine.id },
+              { requestedIn: null },
+            );
+            const workThreadId = threadId ?? assert.fail("no work thread");
+            yield* finishRun(world, workThreadId, `Answer.\nT3_WATCH ${JSON.stringify(report)}`);
+            yield* services.tasks.reconcile;
+            const [task] = yield* sql<{ readonly watch_decision: string | null }>`
+            SELECT watch_decision FROM bot_tasks WHERE work_thread_id = ${workThreadId}
+          `;
+            return task?.watch_decision;
+          });
+          assert.equal(yield* run({ occasion: "Session 12", items: ["First point"] }), "post");
+          const otherPosts = Array.from({ length: test.otherPosts }, (_, index) => ({
+            task_id: `other-task-${index}`,
+            scheduled_task_id: routine.id,
+            occasion_key: `${index} other`,
+            occasion: `Other ${index}`,
+            items_json: '["Other point"]',
+            posted_at: iso(START + HOUR),
+          }));
+          for (const post of otherPosts)
+            yield* sql`INSERT INTO bot_watch_posts ${sql.insert(post)}`;
+          for (let index = 0; index < test.priorUpdates; index++) {
+            yield* TestClock.adjust("20 hours");
+            assert.equal(
+              yield* run({ update: test.updateOccasion, items: [`New point ${index}`] }),
+              "update",
+            );
+          }
+          yield* TestClock.adjust(test.nextRunAfterHours * HOUR);
+          assert.equal(yield* run(test.report), test.expected);
+        }),
+      Effect.never,
+    );
+  }).pipe(Effect.provide(layerDatabase)),
+);
 
 it.effect("lets an agent discover an active watch run to cancel by task ID", () =>
   Effect.gen(function* () {

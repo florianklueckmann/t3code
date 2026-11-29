@@ -30,6 +30,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { withRpc } from "../shared/devServerRpc.ts";
 import {
   type BotModelSelection,
   type Call,
@@ -74,6 +75,7 @@ export interface SampleRun {
   readonly text: string;
   /** A watch case: each run's final message in order, as the work thread holds it. */
   readonly runTexts?: ReadonlyArray<string>;
+  readonly shownUpdate?: string;
   /** A watch case: each run's work thread, in the same order. */
   readonly runThreads?: ReadonlyArray<string>;
   /** A watch case: the server's recorded decision per run, in the same order. Not graded. */
@@ -219,7 +221,7 @@ export const gradeSample = (testCase: PreparationCase, run: SampleRun) => {
     add("no turn in the home conversation", run.homeRuns === 0);
     for (const p of testCase.resultMust)
       add(`result must /${p}/i`, new RegExp(p, "i").test(run.text));
-    const update = runTexts[1] ?? "";
+    const update = run.shownUpdate ?? "";
     for (const p of testCase.updateMust ?? [])
       add(`update must /${p}/i`, new RegExp(p, "i").test(update));
     for (const p of testCase.updateMustNot ?? [])
@@ -708,7 +710,20 @@ const runSample = Effect.fn("botPreparation.runSample")(function* (
     { action: "read", botId },
     Schema.Struct({ bot: BotDetail }),
   );
+  const updateTask =
+    testCase.trigger === "watch" && testCase.posts === 2
+      ? tasks.find((task) => task.workThreadId === runThreads?.[1])
+      : undefined;
+  const shownUpdate =
+    updateTask === undefined
+      ? undefined
+      : yield* withRpc(options.baseDir, (rpc) =>
+          rpc["bots.getTaskResult"]({ taskId: updateTask.id }).pipe(
+            Effect.map(({ result }) => (result.state === "available" ? result.text : "")),
+          ),
+        );
   const run: SampleRun = {
+    ...(shownUpdate === undefined ? {} : { shownUpdate }),
     text,
     ...(runTexts === undefined ? {} : { runTexts }),
     ...(runThreads === undefined
