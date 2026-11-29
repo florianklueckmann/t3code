@@ -7,6 +7,7 @@ import {
   BotError,
   BotLearningEntryId,
   BotTaskId,
+  type BotTaskSummary,
   EnvironmentId,
   MessageId,
   OrchestratorMcpFailure,
@@ -127,6 +128,7 @@ const callTool = (
     readonly changes?: McpCallerChangesValue;
     readonly subagent?: boolean;
     readonly sealedLoad?: boolean;
+    readonly listedTasks?: ReadonlyArray<BotTaskSummary>;
     /** With `external`, the caller is a link whose request works for this other machine's Bot. */
     readonly linkedBot?: OrchestrationV2BotOrigin;
     /** Who started the Home's running turn; the user, typing, by default. */
@@ -274,7 +276,7 @@ const callTool = (
               Layer.mock(BotTaskService.BotTaskService)({
                 list: () =>
                   Ref.update(calls, (current) => [...current, "list_tasks"]).pipe(
-                    Effect.as({ tasks: [] }),
+                    Effect.as({ tasks: caller.listedTasks ?? [] }),
                   ),
                 get: (id) =>
                   Effect.succeed({ ...taskSummary, id, botId: id === ownTask ? botId : otherBot }),
@@ -630,6 +632,31 @@ it.effect("lets read-only clients read Bots but not change them", () =>
     );
     expect(start.result).toMatchObject({ code: "capability_denied" });
     expect(start.calls).toEqual([]);
+  }),
+);
+
+it.effect("keeps removed project titles out of another Bot's read-only task list", () =>
+  Effect.gen(function* () {
+    const { result } = yield* callTool(
+      { action: "list_tasks", botId: otherBot },
+      "read-only",
+      { botId, projectId: ProjectId.make("another-project") },
+      false,
+      {
+        listedTasks: [
+          {
+            ...taskSummary,
+            id: otherTask,
+            botId: otherBot,
+            status: "completed",
+            completedAt: taskSummary.updatedAt,
+            projectTitle: "Removed campaign",
+          },
+        ],
+      },
+    );
+    expect(result).toMatchObject({ tasks: [{ id: otherTask, status: "completed" }] });
+    expect(result).not.toHaveProperty("tasks.0.projectTitle");
   }),
 );
 

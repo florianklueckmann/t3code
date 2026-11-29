@@ -1,5 +1,10 @@
 import * as BotContinuation from "../../../bots/BotContinuation.ts";
-import { type BotError, OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
+import {
+  type BotError,
+  type BotTaskSummary,
+  OrchestratorMcpFailure,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as BotAttention from "../../../bots/BotAttention.ts";
@@ -15,6 +20,9 @@ import { type BotHistorySearchInput, BotToolkit, type BotToolInput } from "./too
 
 const botFailure = (error: BotError) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
+
+/** The kept title of a removed project is for the user's cards, never for an agent. */
+const agentTask = ({ projectTitle: _projectTitle, ...task }: BotTaskSummary) => task;
 
 const requireBotId = (input: BotToolInput) =>
   input.botId === undefined
@@ -61,7 +69,7 @@ const read = Effect.fn("mcp.bot.read")(function* (input: BotToolInput) {
       ...(input.botId === undefined ? {} : { botId: input.botId }),
       ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
     });
-    return { tasks: (yield* listed.pipe(Effect.mapError(botFailure))).tasks };
+    return { tasks: (yield* listed.pipe(Effect.mapError(botFailure))).tasks.map(agentTask) };
   }
   if (input.action === "list") {
     return { bots: (yield* bots.list.pipe(Effect.mapError(botFailure))).bots };
@@ -249,7 +257,7 @@ const write = Effect.fn("mcp.bot.write")(function* (input: BotToolInput) {
     }
     const caller = yield* McpInvocationContext.McpInvocationContext;
     const cancelled = tasks.cancel({ taskId: input.taskId }, caller.thread?.threadId ?? null);
-    return { task: yield* cancelled.pipe(Effect.mapError(botFailure)) };
+    return { task: agentTask(yield* cancelled.pipe(Effect.mapError(botFailure))) };
   }
   if (
     input.action === "learn" ||
@@ -294,7 +302,7 @@ const write = Effect.fn("mcp.bot.write")(function* (input: BotToolInput) {
         ...(input.returnToHome === true ? { returnToHomeFrom: scope.thread!.threadId } : {}),
       },
     );
-    return { task: yield* started.pipe(Effect.mapError(botFailure)) };
+    return { task: agentTask(yield* started.pipe(Effect.mapError(botFailure))) };
   }
   const { guidance, sources } = input;
   const projectContext = {
