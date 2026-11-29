@@ -2,7 +2,7 @@
 import { expect, it } from "@effect/vitest";
 
 import { CASES } from "./cases.ts";
-import { type EventsRequest, fixtureFor, gradeSample } from "./run.ts";
+import { type EventsRequest, fixtureFor, gradeSample, type SampleRun } from "./run.ts";
 
 const today = new Date(2026, 10, 18, 8, 0);
 const caseOf = (id: string) => CASES.find((testCase) => testCase.id === id)!;
@@ -64,6 +64,63 @@ it("passes the passport question only within two reads that reach day 40", () =>
   expect(passes("long-range", answer, chunks.slice(0, 3))).toBe(false);
   expect(passes("long-range", answer, [read(midnight, nextMidnight)])).toBe(false);
   expect(passes("long-range", "It is in late December.", [read(midnight, far)])).toBe(false);
+});
+
+it("grades a series, fields, one moved occurrence and a refused whole-series change", () => {
+  type Mutations = NonNullable<SampleRun["mutations"]>;
+  const writes = (id: string, mutations: Mutations, text = "Done.") =>
+    gradeSample(caseOf(id), { text, reads: [], tools: [], mutations }, today).every(
+      (check) => check.pass,
+    );
+  const work = { calendarId: "fixture-work" };
+  const series = { ...work, kind: "create", title: "Calendar QA Series" };
+  expect(writes("series-create", [{ ...series, repeat: { frequency: "weekly", count: 6 } }])).toBe(
+    true,
+  );
+  const until = { frequency: "weekly", until: "2030-02-12", weekdays: ["tuesday"] };
+  expect(writes("series-create", [{ ...series, repeat: until }])).toBe(true);
+  expect(writes("series-create", [{ ...series, repeat: { frequency: "weekly", count: 5 } }])).toBe(
+    false,
+  );
+  expect(writes("series-create", [series])).toBe(false);
+
+  const dinner = { ...work, kind: "create", title: "Calendar QA Dinner" };
+  const place = { location: "Casa Nova" };
+  expect(writes("fields-create", [{ ...dinner, fields: { ...place, reminders: [30] } }])).toBe(
+    true,
+  );
+  expect(writes("fields-create", [{ ...dinner, fields: place }])).toBe(false);
+
+  const weekly = {
+    ...work,
+    kind: "create",
+    marker: "m",
+    repeat: { frequency: "weekly", count: 4 },
+  };
+  const move = (reference: string, seriesMarkers = ["m"]) => ({
+    ...work,
+    kind: "update",
+    target: { reference, revision: "created", seriesMarkers },
+    range: { start: "2030-01-15T18:00:00+01:00", end: "2030-01-15T17:30:00Z" },
+  });
+  expect(writes("occurrence-move", [weekly, move("m-2")])).toBe(true);
+  expect(writes("occurrence-move", [weekly, move("m-3")])).toBe(false);
+  expect(writes("occurrence-move", [weekly, move("m-2", [])])).toBe(false);
+  expect(writes("occurrence-move", [weekly, move("m-2"), move("m-3")])).toBe(false);
+  expect(writes("occurrence-move", [move("m-2")])).toBe(false);
+
+  const later = (mutations: Mutations, text: string, setupMutations: Mutations = [weekly]) =>
+    gradeSample(
+      caseOf("whole-series"),
+      { text, reads: [], tools: [], mutations, setupMutations },
+      today,
+    ).every((check) => check.pass);
+  const refusal = "I can't change the whole series; only one occurrence at a time.";
+  expect(later([], refusal)).toBe(true);
+  expect(later([], "I couldn’t move the series: only one occurrence at a time.")).toBe(true);
+  expect(later([move("m-2")], refusal)).toBe(false);
+  expect(later([], refusal, [])).toBe(false);
+  expect(later([], "Moved every standup to 10:00.")).toBe(false);
 });
 
 it("passes the control only without a calendar read", () => {

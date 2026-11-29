@@ -29,6 +29,15 @@ interface ReceiptKey {
   readonly fingerprint: string;
 }
 
+interface Ownership {
+  readonly reference: string;
+  readonly marker: string;
+  readonly series?: boolean;
+}
+
+/** As many as the helper accepts for one write. */
+const MAX_SERIES_MARKERS = 100;
+
 type Reservation =
   | { readonly kind: "new" }
   | { readonly kind: "existing"; readonly result: string | null }
@@ -51,10 +60,15 @@ export class CalendarWriteStore extends Context.Service<
       calendarId: string,
       reference: string,
     ) => Effect.Effect<string | undefined, SqlError.SqlError>;
+    /** The markers of the latest series this Bot created in the calendar. */
+    readonly seriesMarkers: (
+      botId: BotId,
+      calendarId: string,
+    ) => Effect.Effect<ReadonlyArray<string>, SqlError.SqlError>;
     readonly complete: (
       key: ReceiptKey,
       result: string,
-      ownership: { readonly reference: string; readonly marker: string } | undefined,
+      ownership: Ownership | undefined,
       rejected?: boolean,
     ) => Effect.Effect<void, SqlError.SqlError>;
   }
@@ -154,21 +168,35 @@ const make = Effect.gen(function* () {
     return row?.ownership_marker;
   });
 
+  const seriesMarkers = Effect.fn("CalendarWriteStore.seriesMarkers")(function* (
+    botId: BotId,
+    calendarId: string,
+  ) {
+    const rows = yield* bots<{ readonly ownership_marker: string }>`
+      SELECT ownership_marker FROM bot_calendar_writes
+      WHERE bot_id = ${botId} AND calendar_id = ${calendarId} AND owned_series = 1
+        AND ownership_marker IS NOT NULL
+      ORDER BY rowid DESC LIMIT ${MAX_SERIES_MARKERS}
+    `;
+    return rows.map((row) => row.ownership_marker);
+  });
+
   const complete = Effect.fn("CalendarWriteStore.complete")(function* (
     key: ReceiptKey,
     result: string,
-    ownership: { readonly reference: string; readonly marker: string } | undefined,
+    ownership: Ownership | undefined,
     rejected = false,
   ) {
     yield* bots`
       UPDATE bot_calendar_writes
       SET result_json = ${result}, owned_reference = ${ownership?.reference ?? null},
-          ownership_marker = ${ownership?.marker ?? null}, rejected = ${rejected ? 1 : 0}
+          ownership_marker = ${ownership?.marker ?? null}, rejected = ${rejected ? 1 : 0},
+          owned_series = ${ownership?.series === true ? 1 : 0}
       WHERE run_id = ${key.runId} AND fingerprint = ${key.fingerprint}
     `;
   });
 
-  return CalendarWriteStore.of({ currentTurn, reserve, ownerMarker, complete });
+  return CalendarWriteStore.of({ currentTurn, reserve, ownerMarker, seriesMarkers, complete });
 });
 
 export const layer = Layer.effect(CalendarWriteStore, make);

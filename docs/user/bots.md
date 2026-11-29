@@ -658,21 +658,32 @@ The Bot can then list events from its calendars, at most 92 days and
 routines, but not in the Daily Home check. It sees each event's title,
 calendar, start, end and whether it lasts all day. When a question needs them,
 it also reads the location, link, organizer, guests with their replies (the
-first 50) and notes (the first 2,000 characters). Invitations and notes often
-come from other people, and the Bot's model provider receives them like
-anything else the Bot reads. Without calendars, or while disabled, the Bot runs
-without it.
-
-Longer ranges and event details need the current T3 Calendar Helper. With an
-older helper, a Bot reads at most 14 days and 100 events without details, and
-**Check** in the Calendar (this Mac) dialog asks you to update the helper.
+first 50), notes (the first 2,000 characters) and reminders. Invitations and
+notes often come from other people, and the Bot's model provider receives them
+like anything else the Bot reads. Without calendars, or while disabled, the Bot
+runs without it.
 
 With **Read and write**, a Bot can create, rename, move in time, or delete
-individual events in its calendars that allow changes. Events with guests
-and recurring events are excluded. In a Home turn you start, the Bot can also
-change events you created. A routine set to **Changes allowed** can change or
-delete events that Bot created. No changes routines and Home checks cannot
-write to calendars. A Bot can make up to three calendar changes per turn.
+events in its calendars that allow changes, and set or clear their location,
+notes and up to five reminders. It can create a repeating event (daily, weekly
+on chosen days, monthly or yearly) that ends after a number of events or on a
+date, at most two years out; it asks you for an end if you name none. It
+changes or deletes one event of a series at a time; changing or deleting a
+whole series, or this and future events, stays with you in Calendar. Events with
+guests are excluded. In a Home turn you start, the Bot can also change events
+you created. A routine set to **Changes allowed** can change or delete events
+that Bot created, including any event of a series it created. No changes
+routines and Home checks cannot write to calendars. A Bot can make up to three
+calendar changes per turn; creating a series counts as one.
+
+In Calendar, the notes of an event the Bot created end with a line starting
+"T3 Code calendar write". It marks the event as the Bot's, and the Bot keeps it
+when it writes notes. If you remove it, routines no longer change that event.
+
+This needs the current T3 Calendar Helper. With an older helper, the Bot cannot
+set locations, notes, reminders or repeats, or change one event of a series;
+the oldest helpers also read at most 14 days and 100 events without details.
+**Check** in the Calendar (this Mac) dialog asks you to update the helper.
 
 To revoke writing, turn off **Allow calendar changes** for that Bot or clear
 **Allow changes** for the calendar. If a write times out, check the calendar

@@ -26,7 +26,7 @@ import * as BotTurnContext from "../bots/BotTurnContext.ts";
 import * as McpCallerChanges from "../mcp/McpCallerChanges.ts";
 import * as Settings from "../serverSettings.ts";
 import * as MacCalendarHelper from "./MacCalendarHelper.ts";
-import type { CalendarMutation } from "./CalendarMutation.ts";
+import type { CalendarMutation, CreateEvent } from "./CalendarMutation.ts";
 import * as CalendarWriteStore from "./CalendarWriteStore.ts";
 
 /** Above the helper's own deadlines (30 s, setup 3 min), so its timeout answer still arrives. */
@@ -38,10 +38,13 @@ const MAX_WRITE_WINDOW_MS = 14 * DAY_MS;
 const MAX_READ_WINDOW_MS = 92 * DAY_MS;
 const DEFAULT_EVENT_LIMIT = 50;
 const MAX_EVENT_LIMIT = 250;
-/** A helper below `HELPER_PROTOCOL` reads at most this and ignores `details`. */
+/** A helper below `READ_PROTOCOL` reads at most this and ignores `details`. */
 const LEGACY_READ_WINDOW_MS = 14 * DAY_MS;
 const LEGACY_EVENT_LIMIT = 100;
-const HELPER_PROTOCOL = 2;
+const READ_PROTOCOL = 2;
+/** The newest helper. Older ones ignore write fields and repeats, and refuse occurrences. */
+const HELPER_PROTOCOL = 3;
+const MAX_SERIES_SPAN_MS = 731 * DAY_MS;
 /** Under Claude Code's default 25,000-token cap on one MCP tool result. */
 const MAX_RESULT_BYTES = 80_000;
 
@@ -75,6 +78,7 @@ export const CalendarEventSchema = Schema.Struct({
   attendeesTruncated: Schema.optionalKey(Schema.Boolean),
   notes: Schema.optionalKey(Schema.String),
   notesTruncated: Schema.optionalKey(Schema.Boolean),
+  reminders: Schema.optionalKey(Schema.Array(Schema.Number)),
 });
 export const CalendarWriteResult = Schema.Struct({
   event: Schema.optionalKey(BasicCalendarEvent),
@@ -230,7 +234,12 @@ function calendarBound(value: string): { readonly text: string; readonly at: num
   };
 }
 
-function calendarWriteRefusal(reason: Exclude<HelperFailure["reason"], "failed">) {
+const NOT_OWNED = "Only an event created by this Bot can be changed in this turn.";
+
+function calendarWriteRefusal(
+  reason: Exclude<HelperFailure["reason"], "failed">,
+  protocol: number | undefined,
+) {
   switch (reason) {
     case "event-changed":
     case "event-not-found":
@@ -239,11 +248,18 @@ function calendarWriteRefusal(reason: Exclude<HelperFailure["reason"], "failed">
         "The event has changed or is missing. List events again.",
       );
     case "unsupported-event":
-      return toolError("invalid_request", "Only single events without attendees can be changed.");
+      // An older helper also refuses every occurrence of a series this way.
+      return (protocol ?? 1) < HELPER_PROTOCOL
+        ? toolError(
+            "orchestration_error",
+            "Events with guests cannot be changed, and the T3 Calendar Helper on this Mac is too old to change events in a series. Tell the user to update it.",
+          )
+        : toolError("invalid_request", "Events with guests cannot be changed.");
+    case "event-not-owned":
+      return toolError("capability_denied", NOT_OWNED);
     case "not-authorized":
     case "read-only-calendar":
     case "unknown-calendar":
-    case "event-not-owned":
       return toolError(
         "capability_denied",
         "The helper refused the calendar or event. No change was made.",
@@ -326,6 +342,61 @@ function normalizeWriteRange(range: {
   } catch {
     return undefined;
   }
+}
+
+/** The optional fields to send. On a create an empty text is left out; on an update it clears. */
+function writeFields(
+  input: {
+    readonly location?: string;
+    readonly notes?: string;
+    readonly reminders?: ReadonlyArray<number>;
+  },
+  create: boolean,
+) {
+  const text = (value: string | undefined) => {
+    const trimmed = value?.trim();
+    return trimmed === undefined || (create && trimmed === "") ? undefined : trimmed;
+  };
+  const location = text(input.location);
+  const notes = text(input.notes);
+  return {
+    ...(location === undefined ? {} : { location }),
+    ...(notes === undefined ? {} : { notes }),
+    ...(input.reminders === undefined
+      ? {}
+      : { reminders: [...new Set(input.reminders)].toSorted((a, b) => a - b) }),
+  };
+}
+
+/** The helper's `repeat`, or a message for the model. Every series ends. */
+function seriesRule(
+  repeat: NonNullable<typeof CreateEvent.Type.repeat>,
+  start: number,
+): { readonly rule: Record<string, unknown> } | { readonly error: string } {
+  if ((repeat.count === undefined) === (repeat.until === undefined)) {
+    return {
+      error:
+        "A series needs exactly one end: count or until. If the user named no end, ask them for one.",
+    };
+  }
+  if (repeat.weekdays !== undefined && repeat.frequency !== "weekly") {
+    return { error: "weekdays work only with a weekly series." };
+  }
+  if (repeat.until !== undefined) {
+    const until = LOCAL_DATE.test(repeat.until) ? calendarBound(repeat.until) : undefined;
+    if (
+      until === undefined ||
+      until.at + DAY_MS <= start ||
+      until.at - start > MAX_SERIES_SPAN_MS
+    ) {
+      return {
+        error:
+          "until must be a date (YYYY-MM-DD) from the first event's day to two years after it.",
+      };
+    }
+  }
+  const { weekdays, ...rule } = repeat;
+  return { rule: weekdays === undefined ? rule : { ...rule, weekdays: [...new Set(weekdays)] } };
 }
 
 const make = Effect.gen(function* () {
@@ -596,7 +667,7 @@ const make = Effect.gen(function* () {
       details || end.at - start.at > LEGACY_READ_WINDOW_MS || limit > LEGACY_EVENT_LIMIT;
     // An older helper refuses the longer bounds and ignores `details`; neither states a protocol.
     const outdated = (protocol: number | undefined) =>
-      needsCurrentHelper && (protocol ?? 1) < HELPER_PROTOCOL;
+      needsCurrentHelper && (protocol ?? 1) < READ_PROTOCOL;
     const helperOutdated = toolError(
       "orchestration_error",
       "The T3 Calendar Helper on this Mac is out of date: it reads at most 14 days and 100 events, without details. Tell the user to update it. Until then, stay within those limits.",
@@ -780,18 +851,35 @@ const make = Effect.gen(function* () {
           "The T3 Calendar Helper is unavailable on this Mac.",
         );
       }
+      if ("span" in input && input.span !== undefined && input.span !== "this_event") {
+        return yield* toolError(
+          "invalid_request",
+          "Only one event, or one occurrence of a series, can be changed or deleted. Changing a whole series or this and future events is up to the user in Calendar. No change was made.",
+        );
+      }
       const range = "range" in input ? input.range : undefined;
       const title = "title" in input ? input.title : undefined;
       const time = range === undefined ? undefined : normalizeWriteRange(range);
+      const fields =
+        mutation.kind === "delete" ? {} : writeFields(mutation.input, kind === "create");
+      const hasFields = Object.keys(fields).length > 0;
       if (
         (range !== undefined && time === undefined) ||
-        (kind === "update" && time === undefined && title === undefined)
+        (kind === "update" && time === undefined && title === undefined && !hasFields)
       ) {
         return yield* toolError(
           "invalid_request",
-          "Supply a title or valid start and end bounds in one time zone.",
+          "Supply a title, valid start and end bounds in one time zone, a location, notes or reminders.",
         );
       }
+      const series =
+        mutation.kind === "create" && mutation.input.repeat !== undefined && time !== undefined
+          ? seriesRule(mutation.input.repeat, time.start.at)
+          : undefined;
+      if (series !== undefined && "error" in series) {
+        return yield* toolError("invalid_request", series.error);
+      }
+      const rule = series?.rule;
       const target = mutation.kind === "create" ? undefined : mutation.input.target;
       const anchor = target === undefined ? undefined : calendarBound(target.event_start);
       if (target !== undefined && anchor === undefined) {
@@ -804,13 +892,23 @@ const make = Effect.gen(function* () {
               .ownerMarker(access.botId, calendarId, target.reference)
               .pipe(Effect.mapError(writeUnavailable));
       const canChangeOthers = turn.startedByUser && access.direct === "home";
-      if (target !== undefined && owned === undefined && !canChangeOthers) {
-        return yield* toolError(
-          "capability_denied",
-          "Only an event created by this Bot can be changed in this turn.",
-        );
+      // An occurrence has its own reference, so a Bot's series is proven by the helper instead.
+      const seriesMarkers =
+        target === undefined || owned !== undefined || canChangeOthers
+          ? []
+          : yield* writes
+              .seriesMarkers(access.botId, calendarId)
+              .pipe(Effect.mapError(writeUnavailable));
+      if (
+        target !== undefined &&
+        owned === undefined &&
+        !canChangeOthers &&
+        seriesMarkers.length === 0
+      ) {
+        return yield* toolError("capability_denied", NOT_OWNED);
       }
 
+      const needsCurrentHelper = hasFields || rule !== undefined;
       const fingerprint = yield* digest
         .digest(
           Digest.sha256,
@@ -826,12 +924,35 @@ const make = Effect.gen(function* () {
               target?.reference,
               target?.revision,
               anchor?.at,
+              // Only when used, so a write without them keeps its earlier receipt key.
+              ...(needsCurrentHelper ? [fields, rule ?? null] : []),
             ]),
           ),
         )
         .pipe(Effect.map(Hex.encode), Effect.mapError(writeUnavailable));
       const key = { runId: turn.budgetRunId, fingerprint };
       const marker = kind === "create" ? yield* random.uuidV4() : owned;
+      // An older helper ignores fields and repeats, so it would write without them.
+      if (needsCurrentHelper) {
+        const status = yield* call({ command: "status" }, READ_TIMEOUT).pipe(
+          Effect.mapError(() =>
+            toolError(
+              "orchestration_error",
+              "The calendar helper did not answer. No change was made. Try again later.",
+            ),
+          ),
+        );
+        if (!("status" in status) || (status.protocol ?? 1) < HELPER_PROTOCOL) {
+          return yield* toolError(
+            "orchestration_error",
+            "The T3 Calendar Helper on this Mac is out of date: it cannot set locations, notes, reminders or repeats. No change was made. Tell the user to update it; until then, write events without those.",
+          );
+        }
+      }
+      // An older helper ignores `seriesMarkers`; a marker no event carries makes it refuse.
+      const requiredMarker = canChangeOthers
+        ? undefined
+        : (owned ?? (seriesMarkers.length > 0 ? yield* random.uuidV4() : undefined));
       const reserved = yield* writes
         .reserve({ ...key, botId: access.botId, calendarId })
         .pipe(Effect.mapError(writeUnavailable));
@@ -873,9 +994,12 @@ const make = Effect.gen(function* () {
                     reference: target.reference,
                     revision: target.revision,
                     start: anchor?.text,
-                    requiredMarker: canChangeOthers ? undefined : owned,
+                    requiredMarker,
+                    ...(seriesMarkers.length > 0 ? { seriesMarkers } : {}),
                   },
                 }),
+            ...(hasFields ? { fields } : {}),
+            ...(rule === undefined ? {} : { repeat: rule }),
           },
         },
         READ_TIMEOUT,
@@ -883,7 +1007,7 @@ const make = Effect.gen(function* () {
         Effect.catch((failure) =>
           Effect.gen(function* () {
             if (failure.reason === "failed") return yield* unknownOutcome();
-            const error = calendarWriteRefusal(failure.reason);
+            const error = calendarWriteRefusal(failure.reason, failure.protocol);
             yield* writes
               .complete(key, encodeRequest(error), undefined, true)
               .pipe(Effect.mapError(unknownOutcome));
@@ -908,7 +1032,7 @@ const make = Effect.gen(function* () {
           key,
           encodeRequest(result),
           marker !== undefined && event?.reference !== undefined
-            ? { marker, reference: event.reference }
+            ? { marker, reference: event.reference, series: rule !== undefined }
             : undefined,
         )
         .pipe(Effect.mapError(unknownOutcome));

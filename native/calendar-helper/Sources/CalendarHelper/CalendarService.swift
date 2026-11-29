@@ -46,11 +46,14 @@ struct EventDetails: Encodable {
     let attendeesTruncated: Bool?
     let notes: String?
     let notesTruncated: Bool?
+    /// Minutes before the start of each relative alarm; negative is after the start.
+    let reminders: [Int]?
 
     init(
         location: String? = nil, url: URL? = nil, organizer: EventPerson? = nil,
-        attendees: [EventAttendee] = [], notes: String? = nil
+        attendees: [EventAttendee] = [], notes: String? = nil, reminders: [Int] = []
     ) {
+        self.reminders = reminders.isEmpty ? nil : reminders.sorted()
         self.location = location.flatMap { $0.isEmpty ? nil : $0 }
         self.url = url?.absoluteString
         self.organizer = organizer
@@ -62,18 +65,41 @@ struct EventDetails: Encodable {
     }
 }
 
-/// The note that marks an event this helper created for a Bot. Ownership checks compare the whole
-/// note with `text(_:)`; reads never return the marker.
+/// The line that marks an event this helper created for a Bot, after any notes the Bot wrote.
+/// An event is owned when its notes contain the marker; reads never return it, and written notes
+/// keep the markers the event had and never take one from the input.
 enum OwnershipNote {
+    private static let pattern =
+        #"T3 Code calendar write: ([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})"#
+
     static func text(_ marker: UUID) -> String {
         "T3 Code calendar write: \(marker.uuidString)"
     }
 
     static func removing(from notes: String) -> String {
-        notes.replacingOccurrences(
-            of: #"T3 Code calendar write: [0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"#,
-            with: "", options: .regularExpression
-        )
+        notes.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+    }
+
+    static func markers(in notes: String?) -> [UUID] {
+        guard let notes, let expression = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return expression.matches(in: notes, range: NSRange(notes.startIndex..., in: notes)).compactMap { match in
+            Range(match.range(at: 1), in: notes).flatMap { UUID(uuidString: String(notes[$0])) }
+        }
+    }
+
+    /// A series marker counts only on an occurrence, so a copied single event stays unowned.
+    static func owns(_ target: CalendarMutation.Target, notes: String?, partOfSeries: Bool) -> Bool {
+        let found = Set(markers(in: notes))
+        if let required = target.requiredMarker, found.contains(required) { return true }
+        return partOfSeries && !found.isDisjoint(with: target.seriesMarkers)
+    }
+
+    /// The notes to store: the visible text, then one line per marker. Nil when both are empty.
+    static func notes(_ visible: String, markers: [UUID]) -> String? {
+        let text = removing(from: visible).trimmingCharacters(in: .whitespacesAndNewlines)
+        let lines = markers.map(Self.text).joined(separator: "\n")
+        let joined = [text, lines].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        return joined.isEmpty ? nil : joined
     }
 }
 
@@ -203,9 +229,10 @@ enum CalendarResponse: Encodable {
     case mutation(event: CalendarEvent?)
     case error(code: CalendarError)
 
-    /// Stated in every response so the server can tell this helper from one that predates
-    /// `details`, 92-day ranges and limits above 100, which ignores or refuses them.
-    static let protocolVersion = 2
+    /// Stated in every response so the server can tell this helper from older ones, which ignore
+    /// or refuse what they predate: 2 added `details`, 92-day ranges and limits above 100; 3 added
+    /// write `fields`, `repeat`, reminders in details, occurrence writes and `seriesMarkers`.
+    static let protocolVersion = 3
 
     func json() throws -> Data {
         try JSONEncoder().encode(Versioned(response: self))

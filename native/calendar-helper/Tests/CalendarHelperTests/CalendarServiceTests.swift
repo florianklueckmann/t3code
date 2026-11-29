@@ -207,7 +207,7 @@ final class CalendarServiceTests: XCTestCase {
         let reference = try XCTUnwrap(item["reference"] as? String)
         XCTAssertEqual(Data(base64Encoded: reference)?.count, 32)
         XCTAssertFalse(reference.contains("private-item-id"))
-        XCTAssertEqual(result["protocol"] as? Int, 2)
+        XCTAssertEqual(result["protocol"] as? Int, 3)
     }
 
     @MainActor
@@ -224,7 +224,8 @@ final class CalendarServiceTests: XCTestCase {
                 return EventDetails(
                     location: "Room 4", url: URL(string: "https://example.com/call"),
                     organizer: EventPerson(name: "Ana", email: "ana@example.com"), attendees: guests,
-                    notes: "Agenda\n" + OwnershipNote.text(marker) + String(repeating: "x", count: 2_100)
+                    notes: "Agenda\n" + OwnershipNote.text(marker) + String(repeating: "x", count: 2_100),
+                    reminders: [30, -60, 0]
                 )
             }
             return item
@@ -252,7 +253,8 @@ final class CalendarServiceTests: XCTestCase {
         XCTAssertTrue(notes.hasPrefix("Agenda\nxxx"))
         XCTAssertFalse(notes.contains("T3 Code calendar write"))
         XCTAssertEqual(item["notesTruncated"] as? Bool, true)
-        XCTAssertEqual(detailed["protocol"] as? Int, 2)
+        XCTAssertEqual(item["reminders"] as? [Int], [-60, 0, 30])
+        XCTAssertEqual(detailed["protocol"] as? Int, 3)
     }
 
     @MainActor
@@ -271,8 +273,135 @@ final class CalendarServiceTests: XCTestCase {
         let store = FakeStore()
         for request in [["command": "status"], ["command": "list-calendars"], eventsRequest(["limit": 0])] {
             let response = try await reply(store, request)
-            XCTAssertEqual(response["protocol"] as? Int, 2, "\(request)")
+            XCTAssertEqual(response["protocol"] as? Int, 3, "\(request)")
         }
+    }
+
+    func testSeriesRulesMapToEventKitAndAlwaysEnd() throws {
+        let weekly = try repeatRule([
+            "frequency": "weekly", "interval": 2, "weekdays": ["wednesday", "monday", "monday"], "count": 6,
+        ])
+        let rule = try XCTUnwrap(weekly.rule(in: TimeZone(identifier: "Europe/Berlin")!))
+        XCTAssertEqual(rule.frequency, .weekly)
+        XCTAssertEqual(rule.interval, 2)
+        XCTAssertEqual(rule.daysOfTheWeek?.map(\.dayOfTheWeek), [.monday, .wednesday])
+        XCTAssertEqual(rule.recurrenceEnd?.occurrenceCount, 6)
+
+        let monthly = try repeatRule(["frequency": "monthly", "until": "2027-03-31"])
+        let berlin = TimeZone(identifier: "Europe/Berlin")!
+        let until = try XCTUnwrap(monthly.rule(in: berlin)?.recurrenceEnd?.endDate)
+        XCTAssertEqual(until, date("2027-03-31T21:59:59Z"))
+        XCTAssertEqual(monthly.rule(in: berlin)?.interval, 1)
+        XCTAssertNil(monthly.rule(in: berlin)?.daysOfTheWeek)
+        XCTAssertEqual(try repeatRule(["frequency": "daily", "count": 2]).rule(in: berlin)?.frequency, .daily)
+        XCTAssertEqual(try repeatRule(["frequency": "yearly", "count": 3]).rule(in: berlin)?.frequency, .yearly)
+
+        for invalid: [String: Any] in [
+            ["frequency": "weekly"],
+            ["frequency": "weekly", "count": 3, "until": "2027-03-31"],
+            ["frequency": "monthly", "weekdays": ["monday"], "count": 3],
+            ["frequency": "daily", "interval": 0, "count": 3],
+            ["frequency": "daily", "interval": 100, "count": 3],
+            ["frequency": "daily", "count": 1],
+            ["frequency": "daily", "count": 367],
+            ["frequency": "daily", "until": "2027-02-30"],
+            ["frequency": "daily", "until": "2027-03-31T00:00:00Z"],
+            ["frequency": "hourly", "count": 3],
+        ] {
+            XCTAssertThrowsError(try repeatRule(invalid), "\(invalid)")
+        }
+    }
+
+    func testOnlyANewSeriesIsSavedAsAWholeAndOccurrencesAreWrittenAlone() throws {
+        let target: [String: Any] = ["reference": "ref", "revision": "rev", "start": "2026-03-08T14:00:00Z"]
+        let single = try mutation(["kind": "create", "marker": UUID().uuidString, "title": "One", "range": range])
+        XCTAssertEqual(single.span, .thisEvent)
+        let series = try mutation([
+            "kind": "create", "marker": UUID().uuidString, "title": "Many", "range": range,
+            "repeat": ["frequency": "weekly", "count": 4],
+        ])
+        XCTAssertEqual(series.span, .futureEvents)
+        for kind in ["update", "delete"] {
+            let change = try mutation(["kind": kind, "target": target, "title": "Moved"])
+            XCTAssertEqual(change.span, .thisEvent, kind)
+        }
+        // An update needs something to change; fields alone are enough.
+        XCTAssertThrowsError(try mutation(["kind": "update", "target": target]))
+        let notesOnly = try mutation(["kind": "update", "target": target, "fields": ["notes": ""]])
+        guard case .update(_, _, nil, nil, let fields) = notesOnly else { return XCTFail("\(notesOnly)") }
+        XCTAssertEqual(fields.notes, "")
+    }
+
+    func testRemindersBecomeAlarmsBeforeTheStart() throws {
+        let fields = try decodeFields(["reminders": [30, 0, 30, 40_320]])
+        XCTAssertEqual(fields.alarms?.map(\.relativeOffset), [0, -1_800, -2_419_200])
+        XCTAssertEqual(try decodeFields(["reminders": []]).alarms?.count, 0)
+        XCTAssertNil(try decodeFields([:]).alarms)
+        for invalid: [String: Any] in [
+            ["reminders": [1, 2, 3, 4, 5, 6]], ["reminders": [-5]], ["reminders": [40_321]],
+            ["location": String(repeating: "l", count: 501)], ["notes": String(repeating: "n", count: 2_001)],
+        ] {
+            XCTAssertThrowsError(try decodeFields(invalid), "\(invalid)")
+        }
+    }
+
+    func testWrittenNotesKeepTheEventsMarkersAndNeverTakeOneFromInput() throws {
+        let marker = UUID()
+        let forged = UUID()
+        let created = try XCTUnwrap(OwnershipNote.notes("  Bring slides\n", markers: [marker]))
+        XCTAssertEqual(created, "Bring slides\n\n" + OwnershipNote.text(marker))
+        XCTAssertEqual(OwnershipNote.notes("", markers: [marker]), OwnershipNote.text(marker))
+        XCTAssertEqual(EventDetails(notes: created).notes, "Bring slides")
+
+        // Updating rewrites the visible text and keeps exactly the markers the event had.
+        let rewritten = OwnershipNote.notes(
+            "New agenda " + OwnershipNote.text(forged), markers: OwnershipNote.markers(in: created)
+        )
+        XCTAssertEqual(OwnershipNote.markers(in: rewritten), [marker])
+        XCTAssertEqual(OwnershipNote.notes("", markers: OwnershipNote.markers(in: created)), OwnershipNote.text(marker))
+        // An event without a marker gets none, and clearing its notes leaves none.
+        let unowned = OwnershipNote.notes("Theirs " + OwnershipNote.text(forged), markers: OwnershipNote.markers(in: "Mine"))
+        XCTAssertEqual(unowned, "Theirs")
+        XCTAssertNil(OwnershipNote.notes("", markers: []))
+    }
+
+    func testOwnershipNeedsTheMarkerOrASeriesMarkerOnAnOccurrence() throws {
+        let marker = UUID()
+        let series = UUID()
+        let required = try target(["requiredMarker": marker.uuidString])
+        XCTAssertTrue(OwnershipNote.owns(required, notes: OwnershipNote.text(marker), partOfSeries: false))
+        XCTAssertTrue(OwnershipNote.owns(required, notes: "Agenda\n\n" + OwnershipNote.text(marker), partOfSeries: false))
+        XCTAssertFalse(OwnershipNote.owns(required, notes: OwnershipNote.text(series), partOfSeries: true))
+        XCTAssertFalse(OwnershipNote.owns(required, notes: nil, partOfSeries: false))
+
+        let occurrence = try target(["requiredMarker": UUID().uuidString, "seriesMarkers": [series.uuidString]])
+        XCTAssertTrue(OwnershipNote.owns(occurrence, notes: OwnershipNote.text(series), partOfSeries: true))
+        // A single event that carries a copied series marker is not part of that series.
+        XCTAssertFalse(OwnershipNote.owns(occurrence, notes: OwnershipNote.text(series), partOfSeries: false))
+        XCTAssertFalse(OwnershipNote.owns(occurrence, notes: OwnershipNote.text(UUID()), partOfSeries: true))
+        XCTAssertFalse(try target([:]).checksOwnership)
+    }
+
+    private let range: [String: Any] = [
+        "start": "2026-03-08T14:00:00Z", "end": "2026-03-08T15:00:00Z", "timeZone": "Etc/UTC", "allDay": false,
+    ]
+
+    private func mutation(_ fields: [String: Any]) throws -> CalendarMutation {
+        let body = fields.merging(["calendarId": selected.id]) { current, _ in current }
+        return try JSONDecoder().decode(CalendarMutation.self, from: JSONSerialization.data(withJSONObject: body))
+    }
+
+    private func repeatRule(_ fields: [String: Any]) throws -> CalendarMutation.Repeat {
+        try JSONDecoder().decode(CalendarMutation.Repeat.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
+    private func decodeFields(_ fields: [String: Any]) throws -> CalendarMutation.Fields {
+        try JSONDecoder().decode(CalendarMutation.Fields.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
+    private func target(_ fields: [String: Any]) throws -> CalendarMutation.Target {
+        let body = fields.merging(["reference": "ref", "revision": "rev", "start": "2026-03-08T14:00:00Z"]) { c, _ in c }
+        return try JSONDecoder().decode(CalendarMutation.Target.self, from: JSONSerialization.data(withJSONObject: body))
     }
 
     @MainActor

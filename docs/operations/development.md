@@ -276,13 +276,25 @@ tools. Only Settings runs `setup` and
   The helper resolves update and delete targets within that calendar and checks
   the revision and writability before committing. T3 records the attempt before
   launching the helper. If the helper exits before reporting the outcome, T3
-  leaves the attempt reserved and does not repeat it automatically.
+  leaves the attempt reserved and does not repeat it automatically. Optional
+  `fields` carry `location`, `notes` and `reminders` (minutes before the start);
+  on an update an empty value clears one. A create's `repeat` (`frequency`,
+  `interval`, weekly `weekdays`, and `count` or a local `until` date) saves a
+  series with `.futureEvents`; updates and deletes touch one occurrence with
+  `.thisEvent`. Created events carry the ownership marker as the last line of
+  their notes. Written notes keep the markers the event had and drop any in the
+  input. A target's `requiredMarker` must appear in the notes, or one of its
+  `seriesMarkers` on an occurrence of a series.
 - Errors return `error.code` with `notAuthorized`, `invalidRequest`, `unknownCalendar`,
   `storeUnavailable`, or `timeout`. The helper validates the request before checking authorization.
   Reads require Full Access. An unknown calendar ID fails the entire request.
-- Every response has a top-level `protocol`, now `2`. Helpers built before it ignore `details` and
-  refuse ranges over 14 days or limits over 100, so T3 sends those only expecting `protocol` 2 and
-  tells the model and Settings to update a helper that answers without it.
+- Every response has a top-level `protocol`, now `3`. Helpers built before 2 send none, ignore
+  `details` and refuse ranges over 14 days or limits over 100, so T3 sends those only expecting
+  `protocol` 2. Helpers before 3 ignore `fields` and `repeat` and would write without them, so T3
+  asks `status` first and sends them only to protocol 3. They also ignore `seriesMarkers` and
+  refuse occurrences as `unsupportedEvent`; a series ownership check therefore also sends a
+  `requiredMarker` no event carries, which an older helper refuses. Settings asks to update any
+  helper below 3.
 
 For an end-to-end write test, update both T3 and the installed helper. Use a disposable Bot with
 one writable test calendar and synthetic events. To verify provider sync, check that the event

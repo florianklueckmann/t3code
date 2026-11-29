@@ -308,6 +308,7 @@ const detailed = {
   attendeesTruncated: true,
   notes: "Agenda",
   notesTruncated: true,
+  reminders: [10, 60],
 };
 const currentEvents = (items: ReadonlyArray<object>) =>
   JSON.stringify({ protocol: 2, events: { items } });
@@ -573,7 +574,10 @@ it.effect("inspects the permission and lists calendars only with Full Access", (
       (yield* requests).map((request) => request.command),
       ["status"],
     );
+    // Protocol 2 reads in full but predates write fields, repeats and occurrence writes.
     answers.status = JSON.stringify({ protocol: 2, status: { authorization: "fullAccess" } });
+    assert.isTrue((yield* calendar.inspect).helperOutdated);
+    answers.status = JSON.stringify({ protocol: 3, status: { authorization: "fullAccess" } });
     assert.deepEqual(yield* calendar.inspect, {
       authorization: "fullAccess",
       calendars: [{ ...work, sourceName: "me@example.test", writable: true }],
@@ -651,6 +655,16 @@ const create = {
     calendar_id: work.id,
     title: sampleEvent.title,
     range: { start: sampleEvent.start, end: sampleEvent.end, time_zone: sampleEvent.timeZone },
+  },
+} as const;
+const richCreate = {
+  kind: "create",
+  input: {
+    ...create.input,
+    location: "  Room 4.2 ",
+    notes: "Bring slides",
+    reminders: [30, 0, 30],
+    repeat: { frequency: "weekly", weekdays: ["tuesday", "tuesday"], count: 6 },
   },
 } as const;
 const deleteOwned = {
@@ -775,9 +789,263 @@ it.effect.each([
       answer: () => undefined,
       ...options,
     });
-    assert.equal((yield* refusal(calendar.mutate(caller, create))).code, "capability_denied");
+    for (const mutation of [create, richCreate]) {
+      assert.equal((yield* refusal(calendar.mutate(caller, mutation))).code, "capability_denied");
+    }
     assert.deepEqual(yield* requests, []);
   }),
+);
+
+const statusAnswer = (protocol?: number) =>
+  JSON.stringify({
+    ...(protocol === undefined ? {} : { protocol }),
+    status: { authorization: "fullAccess" },
+  });
+/** A helper at `protocol` that writes every mutation, or answers `refuse` for it. */
+const writingHelper =
+  (protocol: number | undefined, refuse?: string) => (request: Record<string, unknown>) => {
+    if (request.command === "status") return statusAnswer(protocol);
+    const versioned = protocol === undefined ? {} : { protocol };
+    if (refuse !== undefined) return JSON.stringify({ ...versioned, error: { code: refuse } });
+    const kind = (request.mutation as { readonly kind: string }).kind;
+    return JSON.stringify({
+      ...versioned,
+      mutation: kind === "delete" ? {} : { event: sampleEvent },
+    });
+  };
+const mutations = (requests: ReadonlyArray<Record<string, unknown>>) =>
+  requests.flatMap((request) =>
+    request.command === "mutate-event" ? [request.mutation as Record<string, unknown>] : [],
+  );
+const updateOccurrence = (reference: string, fields: object = { title: "Moved" }) =>
+  ({
+    kind: "update",
+    input: { target: { ...deleteOwned.input.target, reference }, ...fields },
+  }) as const;
+const userTurn = { ...turn, startedByUser: true };
+
+it.effect("writes fields and a series once on a current helper, as one change", () =>
+  Effect.gen(function* () {
+    const writes = yield* CalendarWriteStore.CalendarWriteStore;
+    const { calendar, requests } = yield* harness({
+      access: [writableGrant],
+      calendars: [writableWork],
+      writes: { ...writes, currentTurn: () => Effect.succeed(turn) },
+      answer: writingHelper(3),
+    });
+    const created = yield* calendar.mutate(caller, richCreate);
+    assert.deepEqual(created, { deleted: false, event: sampleEvent });
+    assert.deepEqual(yield* calendar.mutate(caller, richCreate), created);
+    const [sent] = mutations(yield* requests);
+    assert.deepEqual(sent?.fields, {
+      location: "Room 4.2",
+      notes: "Bring slides",
+      reminders: [0, 30],
+    });
+    assert.deepEqual(sent?.repeat, { frequency: "weekly", count: 6, weekdays: ["tuesday"] });
+    assert.lengthOf(mutations(yield* requests), 1);
+
+    // Different fields under the same run are another write; the series was one of three.
+    const other = (reminders: ReadonlyArray<number>) =>
+      ({ ...richCreate, input: { ...richCreate.input, reminders } }) as const;
+    yield* calendar.mutate(caller, other([15]));
+    yield* calendar.mutate(caller, other([5]));
+    assert.include((yield* refusal(calendar.mutate(caller, other([1])))).message, "at most three");
+    assert.lengthOf(mutations(yield* requests), 3);
+  }).pipe(Effect.provide(ledger)),
+);
+
+it.effect.each([
+  ["states no protocol", undefined],
+  ["states protocol 2", 2],
+] as const)(
+  "never writes new fields to a helper that %s and writes basic events as before",
+  ([, protocol]) =>
+    Effect.gen(function* () {
+      const writes = yield* CalendarWriteStore.CalendarWriteStore;
+      const { calendar, requests } = yield* harness({
+        access: [writableGrant],
+        calendars: [writableWork],
+        writes: { ...writes, currentTurn: () => Effect.succeed(userTurn) },
+        answer: writingHelper(protocol),
+      });
+      const needsUpdate = [
+        { ...create, input: { ...create.input, location: "Room" } },
+        { ...create, input: { ...create.input, notes: "Agenda" } },
+        { ...create, input: { ...create.input, reminders: [] } },
+        {
+          ...create,
+          input: { ...create.input, repeat: { frequency: "daily", count: 3 } },
+        },
+        updateOccurrence("owner-event", { notes: "" }),
+      ] as const;
+      for (const mutation of needsUpdate) {
+        const error = yield* refusal(calendar.mutate(caller, mutation));
+        assert.equal(error.code, "orchestration_error");
+        assert.include(error.message, "out of date");
+        assert.include(error.message, "No change was made");
+      }
+      assert.deepEqual(mutations(yield* requests), []);
+
+      // Refused before a receipt: all three writes still fit, sent exactly as before.
+      for (const title of ["One", "Two"]) {
+        yield* calendar.mutate(caller, { ...create, input: { ...create.input, title } });
+      }
+      const basic = mutations(yield* requests);
+      assert.lengthOf(basic, 2);
+      assert.deepEqual(Object.keys(basic[0] ?? {}), [
+        "kind",
+        "calendarId",
+        "marker",
+        "title",
+        "range",
+      ]);
+      assert.lengthOf(
+        (yield* requests).filter((request) => request.command === "status"),
+        needsUpdate.length,
+      );
+      yield* calendar.mutate(caller, updateOccurrence("owner-event"));
+      assert.deepEqual(
+        Object.keys((mutations(yield* requests).at(-1)?.target as object | undefined) ?? {}),
+        ["reference", "revision", "start"],
+      );
+    }).pipe(Effect.provide(ledger)),
+);
+
+it.effect.each([
+  ["a series without an end", { repeat: { frequency: "weekly" } }, "exactly one end"],
+  [
+    "a series with two ends",
+    { repeat: { frequency: "daily", count: 3, until: "2026-12-01" } },
+    "exactly one end",
+  ],
+  [
+    "weekdays on a monthly series",
+    { repeat: { frequency: "monthly", weekdays: ["monday"], count: 3 } },
+    "weekly",
+  ],
+  ["an end before the first day", { repeat: { frequency: "daily", until: "2026-11-17" } }, "until"],
+  ["an end over two years out", { repeat: { frequency: "daily", until: "2028-11-19" } }, "until"],
+  [
+    "an end that is no date",
+    { repeat: { frequency: "daily", until: "2026-12-01T00:00:00Z" } },
+    "until",
+  ],
+] as const)("refuses %s without asking the helper", ([, fields, message]) =>
+  Effect.gen(function* () {
+    const { calendar, requests } = yield* harness({
+      access: [writableGrant],
+      calendars: [writableWork],
+      writes: { currentTurn: () => Effect.succeed(turn) },
+      answer: writingHelper(3),
+    });
+    const error = yield* refusal(
+      calendar.mutate(caller, { ...create, input: { ...create.input, ...fields } }),
+    );
+    assert.equal(error.code, "invalid_request");
+    assert.include(error.message, message);
+    assert.deepEqual(yield* requests, []);
+  }),
+);
+
+it.effect("refuses whole-series and future spans and an update without a change, in words", () =>
+  Effect.gen(function* () {
+    const { calendar, requests } = yield* harness({
+      access: [writableGrant],
+      calendars: [writableWork],
+      writes: { currentTurn: () => Effect.succeed(userTurn) },
+      answer: writingHelper(3),
+    });
+    for (const mutation of [
+      updateOccurrence("owner-event", { title: "Moved", span: "all_events" }),
+      updateOccurrence("owner-event", { title: "Moved", span: "future_events" }),
+      { ...deleteOwned, input: { ...deleteOwned.input, span: "all_events" } },
+    ] as const) {
+      const error = yield* refusal(calendar.mutate(caller, mutation));
+      assert.equal(error.code, "invalid_request");
+      assert.include(error.message, "whole series");
+    }
+    const empty = yield* refusal(calendar.mutate(caller, updateOccurrence("owner-event", {})));
+    assert.equal(empty.code, "invalid_request");
+    assert.deepEqual(yield* requests, []);
+  }),
+);
+
+it.effect("clears fields on an update and leaves empty ones out of a create", () =>
+  Effect.gen(function* () {
+    const writes = yield* CalendarWriteStore.CalendarWriteStore;
+    const { calendar, requests } = yield* harness({
+      access: [writableGrant],
+      calendars: [writableWork],
+      writes: { ...writes, currentTurn: () => Effect.succeed(userTurn) },
+      answer: writingHelper(3),
+    });
+    yield* calendar.mutate(
+      caller,
+      updateOccurrence("owner-event", {
+        span: "this_event",
+        location: "",
+        notes: " ",
+        reminders: [],
+      }),
+    );
+    yield* calendar.mutate(caller, {
+      ...create,
+      input: { ...create.input, notes: " ", location: "" },
+    });
+    const [cleared, plain] = mutations(yield* requests);
+    assert.deepEqual(cleared?.fields, { location: "", notes: "", reminders: [] });
+    // A Home turn the user started changes their event without an ownership check.
+    assert.deepEqual(Object.keys((cleared?.target as object | undefined) ?? {}), [
+      "reference",
+      "revision",
+      "start",
+    ]);
+    assert.notProperty(plain ?? {}, "fields");
+  }).pipe(Effect.provide(ledger)),
+);
+
+it.effect("lets an unattended run change only occurrences of its own series", () =>
+  Effect.gen(function* () {
+    const writes = yield* CalendarWriteStore.CalendarWriteStore;
+    let current = turn;
+    let answer = writingHelper(3);
+    const { calendar, requests } = yield* harness({
+      access: [writableGrant],
+      calendars: [writableWork],
+      writes: { ...writes, currentTurn: () => Effect.sync(() => current) },
+      answer: (request) => answer(request),
+    });
+    yield* calendar.mutate(caller, create);
+    yield* calendar.mutate(caller, richCreate);
+    yield* calendar.mutate(caller, updateOccurrence("third-occurrence"));
+    const [single, series, update] = mutations(yield* requests);
+    const target = update?.target as Record<string, unknown>;
+    assert.deepEqual(target.seriesMarkers, [series?.marker]);
+    // A marker no event carries, so a helper that ignores seriesMarkers refuses instead.
+    assert.isString(target.requiredMarker);
+    assert.notInclude([single?.marker, series?.marker], target.requiredMarker);
+
+    current = { ...turn, budgetRunId: RunId.make("next-run") };
+    answer = writingHelper(3, "eventNotOwned");
+    const refused = yield* refusal(calendar.mutate(caller, updateOccurrence("someone-else")));
+    assert.deepEqual(refused, {
+      code: "capability_denied",
+      message: "Only an event created by this Bot can be changed in this turn.",
+    });
+    // An older helper refuses occurrences as unsupported: the model is told to have it updated.
+    for (const [protocol, code, message] of [
+      [2, "orchestration_error", "too old to change events in a series"],
+      [3, "invalid_request", "Events with guests cannot be changed."],
+    ] as const) {
+      answer = writingHelper(protocol, "unsupportedEvent");
+      const error = yield* refusal(
+        calendar.mutate(caller, updateOccurrence(`occurrence-${protocol}`)),
+      );
+      assert.equal(error.code, code);
+      assert.include(error.message, message);
+    }
+  }).pipe(Effect.provide(ledger)),
 );
 
 it.effect(

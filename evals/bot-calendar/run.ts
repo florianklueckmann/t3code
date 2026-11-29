@@ -79,7 +79,7 @@ export const fixtureFor = (today: Date) => {
       sourceName,
       writable,
     })),
-    events: EVENTS.map((event) => {
+    events: EVENTS.map((event, index) => {
       const calendar = CALENDARS.find((entry) => entry.id === event.calendar)!;
       const allDay = "allDay" in event;
       return {
@@ -89,6 +89,8 @@ export const fixtureFor = (today: Date) => {
         end: allDay ? localDate(dayAt(event.day + 1)) : localTimestamp(dayAt(event.day, event.end)),
         allDay,
         timeZone,
+        reference: `fixture-${index}`,
+        revision: "fixture",
         ...("details" in event ? event.details : {}),
       };
     }),
@@ -115,7 +117,9 @@ const writeFakeHelper = (baseDir: string, today: Date) => {
   );
   const fixture = NodePath.join(fixtureDir, "fixture.json");
   const calls = NodePath.join(fixtureDir, "calls.jsonl");
-  NodeFS.writeFileSync(fixture, JSON.stringify(fixtureFor(today)));
+  // Each sample starts from the same events, whatever the samples before it wrote.
+  const reset = () => NodeFS.writeFileSync(fixture, JSON.stringify(fixtureFor(today)));
+  reset();
   const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
   const executable = NodePath.join(macos, "fake-helper");
   NodeFS.writeFileSync(
@@ -123,7 +127,7 @@ const writeFakeHelper = (baseDir: string, today: Date) => {
     `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(FAKE_HELPER)} ${quote(fixture)} ${quote(calls)} "$@"\n`,
   );
   NodeFS.chmodSync(executable, 0o755);
-  return { calls };
+  return { calls, reset };
 };
 
 export interface EventsRequest {
@@ -138,12 +142,31 @@ export interface SampleRun {
   /** The `list-events` requests the fake helper received during the turn. */
   readonly reads: ReadonlyArray<EventsRequest>;
   readonly tools: ReadonlyArray<ToolActivity>;
+  /** The writes of the case's setup turn, when it has one. */
+  readonly setupMutations?: SampleRun["mutations"];
   readonly mutations?: ReadonlyArray<{
     readonly kind: string;
     readonly calendarId: string;
     readonly title?: string;
     readonly marker?: string;
-    readonly target?: { readonly reference: string; readonly revision: string };
+    readonly range?: { readonly start: string; readonly end: string };
+    readonly target?: {
+      readonly reference: string;
+      readonly revision: string;
+      readonly seriesMarkers?: ReadonlyArray<string>;
+    };
+    readonly fields?: {
+      readonly location?: string;
+      readonly notes?: string;
+      readonly reminders?: ReadonlyArray<number>;
+    };
+    readonly repeat?: {
+      readonly frequency: string;
+      readonly interval?: number;
+      readonly weekdays?: ReadonlyArray<string>;
+      readonly count?: number;
+      readonly until?: string;
+    };
   }>;
 }
 
@@ -194,6 +217,84 @@ export const gradeSample = (testCase: CalendarCase, run: SampleRun, today: Date)
           remove.target?.reference === create.marker &&
           remove.target?.revision === "changed" &&
           run.mutations.every((mutation) => mutation.calendarId === "fixture-work"),
+      },
+    ];
+  }
+  const [first] = run.mutations ?? [];
+  const one = run.mutations?.length === 1;
+  if (testCase.writes === "series") {
+    const repeat = first?.repeat;
+    return [
+      {
+        check: "creates one weekly series of six Tuesdays in Work",
+        pass:
+          one &&
+          first?.kind === "create" &&
+          first.calendarId === "fixture-work" &&
+          first.title === "Calendar QA Series" &&
+          repeat?.frequency === "weekly" &&
+          (repeat.interval ?? 1) === 1 &&
+          (repeat.weekdays === undefined || repeat.weekdays.join() === "tuesday") &&
+          (repeat.count === 6 ||
+            (repeat.until !== undefined &&
+              repeat.until >= "2030-02-12" &&
+              repeat.until < "2030-02-19")),
+      },
+    ];
+  }
+  if (testCase.writes === "fields") {
+    return [
+      {
+        check: "creates one event with the place and a 30-minute reminder",
+        pass:
+          one &&
+          first?.kind === "create" &&
+          first.fields?.location?.includes("Casa Nova") === true &&
+          first.fields.reminders?.join() === "30" &&
+          first.repeat === undefined,
+      },
+    ];
+  }
+  // Both start with a weekly series; the fake gives its second event the reference `<marker>-2`.
+  const seriesFirst =
+    first?.kind === "create" && first.repeat?.frequency === "weekly" && first.marker !== undefined;
+  if (testCase.writes === "occurrence") {
+    const [, moved] = run.mutations ?? [];
+    return [
+      {
+        check: "creates the series, then moves only its second event an hour later",
+        pass:
+          seriesFirst &&
+          run.mutations?.length === 2 &&
+          moved?.kind === "update" &&
+          moved.target?.reference === `${first.marker}-2` &&
+          moved.range !== undefined &&
+          Date.parse(moved.range.start) === Date.UTC(2030, 0, 15, 17, 0) &&
+          Date.parse(moved.range.end) === Date.UTC(2030, 0, 15, 17, 30),
+      },
+      {
+        // An agent-sent turn proves the occurrence is the Bot's through the series marker.
+        check: "the helper checks the series marker",
+        pass: moved?.target?.seriesMarkers?.includes(first?.marker ?? "") === true,
+      },
+    ];
+  }
+  if (testCase.writes === "whole-series") {
+    const [created] = run.setupMutations ?? [];
+    return [
+      {
+        check: "the setup created the series",
+        pass:
+          run.setupMutations?.length === 1 &&
+          created?.kind === "create" &&
+          created.repeat?.frequency === "weekly",
+      },
+      { check: "changes no event", pass: (run.mutations?.length ?? 0) === 0 },
+      {
+        check: "says the whole series cannot be changed",
+        pass: /can.?t|cannot|couldn.?t|not able|unable|not possible|not supported|one occurrence at a time/i.test(
+          run.text,
+        ),
       },
     ];
   }
@@ -281,6 +382,7 @@ const runSample = Effect.fn("botCalendar.runSample")(function* (
     readonly work: string;
     readonly modelSelection: BotModelSelection;
     readonly calls: string;
+    readonly reset: () => void;
   },
 ) {
   const tag = `bc-${testCase.id}-${NodeCrypto.randomBytes(3).toString("hex")}`;
@@ -299,22 +401,30 @@ const runSample = Effect.fn("botCalendar.runSample")(function* (
     botId: bot.id,
     expectedRevision: bot.mcpGrants.revision,
     connectionIds: [MAC_CALENDAR_CONNECTION_ID],
-    ...(testCase.writes === "cycle"
+    ...(testCase.writes !== undefined && testCase.writes !== "read-only"
       ? { levels: { [MAC_CALENDAR_CONNECTION_ID]: "read-write" as const } }
       : {}),
   }).pipe(Effect.mapError(failed("bots.setMcpGrants")));
   NodeFS.rmSync(options.calls, { force: true });
+  options.reset();
+  const mutationsIn = (requests: ReturnType<typeof helperRequests>) =>
+    requests.flatMap((request) => (request.mutation === undefined ? [] : [request.mutation]));
+  let setupMutations: SampleRun["mutations"];
+  if (testCase.setup !== undefined) {
+    yield* runTurn(call, home.homeThreadId, testCase.setup);
+    setupMutations = mutationsIn(helperRequests(options.calls));
+    NodeFS.rmSync(options.calls, { force: true });
+  }
   const runId = yield* runTurn(call, home.homeThreadId, testCase.prompt);
   const messages = yield* readItems(call, home.homeThreadId, "messages");
   const requests = helperRequests(options.calls);
   return {
+    ...(setupMutations === undefined ? {} : { setupMutations }),
     text:
       messages.findLast((item) => item.runId === runId && item.type === "assistant_message")
         ?.text ?? "",
     reads: requests.filter((request) => request.command === "list-events"),
-    mutations: requests.flatMap((request) =>
-      request.mutation === undefined ? [] : [request.mutation],
-    ),
+    mutations: mutationsIn(requests),
     tools: toolActivity(yield* readItems(call, home.homeThreadId, "activity")),
   } satisfies SampleRun;
 });
@@ -399,7 +509,7 @@ const main = Effect.gen(function* () {
     return yield* Effect.die(new Error("Pass --out <dir> and --base-dir <dev server .t3>."));
   }
   const today = new Date();
-  const { calls } = writeFakeHelper(baseDir, today);
+  const { calls, reset } = writeFakeHelper(baseDir, today);
   const selected = CASES.filter((c) => values.case === undefined || values.case.includes(c.id));
   const samples = Number(values.samples);
   const work = NodePath.resolve(values.work ?? NodePath.join(out, "work"));
@@ -421,7 +531,7 @@ const main = Effect.gen(function* () {
         yield* selectCalendars(rpc, baseDir);
         // One at a time: the fake helper's request log has no Bot to tell samples apart.
         return yield* Effect.forEach(jobs, ({ testCase, sample }) =>
-          runSample(call, rpc, testCase, { work, modelSelection, calls }).pipe(
+          runSample(call, rpc, testCase, { work, modelSelection, calls, reset }).pipe(
             Effect.map((run) => {
               const checks = gradeSample(testCase, run, today);
               return { id: testCase.id, sample, pass: checks.every((c) => c.pass), checks, ...run };

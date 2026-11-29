@@ -510,6 +510,7 @@ it.effect(
         { migration_id: 34, name: "BotTaskStopUnanswered" },
         { migration_id: 35, name: "BotWatchSurfaced" },
         { migration_id: 36, name: "BotWatchDecision" },
+        { migration_id: 37, name: "BotCalendarSeries" },
       ]);
       const maintenance = yield* BotMaintenance.BotMaintenance;
       const view = yield* maintenance.get(scope);

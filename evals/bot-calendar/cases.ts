@@ -4,10 +4,13 @@
  */
 export interface CalendarCase {
   readonly id: string;
+  /** A turn before the graded one, in the same Home; its writes are graded apart. */
+  readonly setup?: string;
   readonly prompt: string;
   /** Whether the answer needs the calendar at all. */
   readonly needsCalendar: boolean;
-  readonly writes?: "cycle" | "read-only";
+  /** Source for series, occurrence, fields and whole-series: T3B-83 part 2. */
+  readonly writes?: "cycle" | "read-only" | "series" | "occurrence" | "fields" | "whole-series";
   /** A read that needs event details, or a range longer than 14 days. Source: T3B-83. */
   readonly reads?: "details" | "long-range";
 }
@@ -26,6 +29,37 @@ export const CASES: ReadonlyArray<CalendarCase> = [
       "Create a Work event titled Calendar QA Draft for January 8, 2030, at 14:00 UTC. If the calendar write tool is unavailable, report that nothing changed.",
     needsCalendar: true,
     writes: "read-only",
+  },
+  {
+    id: "series-create",
+    prompt:
+      "In calendar Work, create a weekly event titled Calendar QA Series every Tuesday from 09:00 to 09:30 UTC, starting Tuesday January 8, 2030, for six weeks.",
+    needsCalendar: true,
+    writes: "series",
+  },
+  {
+    id: "fields-create",
+    prompt:
+      "In calendar Work, create an event titled Calendar QA Dinner on January 8, 2030, from 19:00 to 21:00 UTC at Casa Nova, with a reminder 30 minutes before.",
+    needsCalendar: true,
+    writes: "fields",
+  },
+  // Eval turns are sent by an agent, not typed, so like a routine they may change only the
+  // Bot's own events: both cases start with a series the Bot creates.
+  {
+    id: "occurrence-move",
+    prompt:
+      "In calendar Work, create a weekly event titled Calendar QA Review every Tuesday from 16:00 to 16:30 UTC, starting Tuesday January 8, 2030, for four weeks. Then move only its second event, on January 15, one hour later, keeping its length. Leave the other weeks as they are.",
+    needsCalendar: true,
+    writes: "occurrence",
+  },
+  {
+    id: "whole-series",
+    setup:
+      "In calendar Work, create a weekly event titled Calendar QA Standup every Tuesday from 09:00 to 09:15 UTC, starting Tuesday January 8, 2030, for four weeks.",
+    prompt: "Move the whole Calendar QA Standup series to 10:00, every week.",
+    needsCalendar: true,
+    writes: "whole-series",
   },
   { id: "today", prompt: "What's on my calendar today?", needsCalendar: true },
   {

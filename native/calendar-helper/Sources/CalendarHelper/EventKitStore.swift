@@ -48,30 +48,49 @@ final class EventKitStore: CalendarStore {
     func mutate(_ mutation: CalendarMutation) throws -> CalendarEvent? {
         guard authorization == .fullAccess else { throw CalendarError.notAuthorized }
         switch mutation {
-        case .create(let calendarId, let marker, let title, let range):
+        case .create(let calendarId, let marker, let title, let range, let fields, let rule):
             let calendar = try writableCalendar(calendarId)
             let event = EKEvent(eventStore: store)
             event.calendar = calendar
             event.title = title
-            event.notes = OwnershipNote.text(marker)
+            event.notes = OwnershipNote.notes(fields.notes ?? "", markers: [marker])
             setTime(range, on: event)
-            try store.save(event, span: .thisEvent, commit: true)
+            apply(fields, to: event)
+            if let rule {
+                guard let recurrence = rule.rule(in: .current) else { throw CalendarError.invalidRequest }
+                event.recurrenceRules = [recurrence]
+            }
+            try store.save(event, span: mutation.span, commit: true)
             guard let saved = snapshot(event) else { throw CalendarError.storeUnavailable }
             return saved
-        case .update(let calendarId, let target, let title, let range):
+        case .update(let calendarId, let target, let title, let range, let fields):
             let event = try event(in: writableCalendar(calendarId), matching: target)
             if let range {
                 guard range.allDay == event.isAllDay else { throw CalendarError.invalidRequest }
                 setTime(range, on: event)
             }
             if let title { event.title = title }
-            try store.save(event, span: .thisEvent, commit: true)
+            if let notes = fields.notes {
+                event.notes = OwnershipNote.notes(notes, markers: OwnershipNote.markers(in: event.notes))
+            }
+            apply(fields, to: event)
+            try store.save(event, span: mutation.span, commit: true)
             guard let saved = snapshot(event) else { throw CalendarError.storeUnavailable }
             return saved
         case .delete(let calendarId, let target):
             let event = try event(in: writableCalendar(calendarId), matching: target)
-            try store.remove(event, span: .thisEvent, commit: true)
+            try store.remove(event, span: mutation.span, commit: true)
             return nil
+        }
+    }
+
+    /// Location and reminders; notes go through `OwnershipNote` to keep the marker.
+    private func apply(_ fields: CalendarMutation.Fields, to event: EKEvent) {
+        if let location = fields.location {
+            event.location = location.isEmpty ? nil : location
+        }
+        if let alarms = fields.alarms {
+            event.alarms = alarms.isEmpty ? nil : alarms
         }
     }
 
@@ -109,10 +128,13 @@ final class EventKitStore: CalendarStore {
                 snapshot(candidate)?.reference == target.reference
         }
         guard matching.count == 1, let event = matching.first else { throw CalendarError.eventNotFound }
-        guard !event.hasRecurrenceRules, !event.isDetached, !event.hasAttendees, event.organizer == nil
-        else { throw CalendarError.unsupportedEvent }
+        // An occurrence of a series is written alone (`.thisEvent`); events with guests never.
+        guard !event.hasAttendees, event.organizer == nil else { throw CalendarError.unsupportedEvent }
         guard snapshot(event)?.revision == target.revision else { throw CalendarError.eventChanged }
-        if let marker = target.requiredMarker, event.notes != OwnershipNote.text(marker) {
+        if target.checksOwnership,
+           !OwnershipNote.owns(
+               target, notes: event.notes, partOfSeries: event.hasRecurrenceRules || event.isDetached
+           ) {
             throw CalendarError.eventNotOwned
         }
         return event
@@ -125,7 +147,10 @@ final class EventKitStore: CalendarStore {
             attendees: (event.attendees ?? []).map {
                 EventAttendee(name: $0.name, email: email(of: $0), status: status(of: $0))
             },
-            notes: event.notes
+            notes: event.notes,
+            reminders: (event.alarms ?? []).compactMap { alarm in
+                alarm.absoluteDate == nil ? Int((-alarm.relativeOffset / 60).rounded()) : nil
+            }
         )
     }
 
