@@ -173,12 +173,14 @@ describe("handoff budget", () => {
       [
         labeled,
         { ...messages[1]!, runOrdinal: 149, runStatus: "interrupted" },
+        { ...messages[0]!, runOrdinal: 150, runStatus: "cancelled" },
         { ...messages[1]!, kind: "command_execution" },
       ],
       "Context",
     );
     assert.include(rendered, `[run 148, user]\n${labeled.text}`);
     assert.include(rendered, "[run 149, assistant, interrupted]\n");
+    assert.include(rendered, "[run 150, user, cancelled]\n");
     assert.include(rendered, "[assistant, command_execution]\n");
     for (const id of [threadId, labeled.runId!, labeled.itemId, labeled.providerThreadId!]) {
       assert.notInclude(rendered, id);
