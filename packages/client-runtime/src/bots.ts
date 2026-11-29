@@ -1526,6 +1526,10 @@ export function botWorktreePoolKeptLabel(pool: BotWorktreePool): string | null {
   return reasons.length === 0 ? null : `Kept: ${reasons.join(" · ")}`;
 }
 
+export function botTaskFailedRunLink(task: BotTaskSummary) {
+  return task.diagnosis?.workThreadDeleted ? undefined : task.diagnosis;
+}
+
 /** Why a diagnostic task started, for its Home card; null for other tasks. */
 export function botTaskDiagnosisLabel(task: BotTaskSummary): string | null {
   return task.diagnosis === undefined

@@ -6,6 +6,7 @@ import {
   botTaskBranchLabel,
   botTaskCardKey,
   botTaskDiagnosisLabel,
+  botTaskFailedRunLink,
   botTaskProjectTitle,
   HiddenBotTaskCards,
   hideBotTaskCard,
@@ -69,7 +70,7 @@ export function BotTaskRow({
   const when = formatInstant(task.completedAt ?? task.occurrenceDueAt ?? task.createdAt);
   const diagnosisLabel = botTaskDiagnosisLabel(task);
   const branchLabel = botTaskBranchLabel(task);
-  const failedRun = task.diagnosis;
+  const failedRun = botTaskFailedRunLink(task);
   const navigateToThread = (threadId: ThreadId) =>
     void navigate({
       to: "/$environmentId/$threadId",

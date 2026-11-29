@@ -214,6 +214,7 @@ const makeThreadWorld = Effect.gen(function* () {
   } | null>(null);
   const receipts = yield* Ref.make(new Set<string>());
   const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+  const domainEventStream = yield* Ref.make(Stream.fromQueue(domainEvents));
   const disposeReturn = yield* Ref.make(false);
   /** Command ids the orchestrator refused; their receipt replays the refusal. */
   const rejected = yield* Ref.make(new Set<string>());
@@ -476,6 +477,7 @@ const makeThreadWorld = Effect.gen(function* () {
         }),
       sendToThread: (input) =>
         Effect.gen(function* () {
+          yield* Ref.update(commands, (all) => [...all, `send ${input.messageId}`]);
           if ((yield* Ref.get(threads)).get(input.threadId)?.archived === true)
             return yield* new ThreadManagementService.ThreadManagementThreadArchivedError({
               threadId: input.threadId,
@@ -487,7 +489,7 @@ const makeThreadWorld = Effect.gen(function* () {
           return {} as never;
         }),
       getShellSnapshot,
-      streamDomainEvents: Stream.fromQueue(domainEvents),
+      streamDomainEvents: Stream.unwrap(Ref.get(domainEventStream)),
       isProviderInstanceEnabledForProject: (input) =>
         Effect.succeed(input.instanceId !== "codex-blocked"),
       getProjectThreadRecords: (input, fields, filter) =>
@@ -638,6 +640,7 @@ const makeThreadWorld = Effect.gen(function* () {
     sends,
     unansweredStops,
     domainEvents,
+    domainEventStream,
   };
 });
 
@@ -1072,7 +1075,8 @@ it.effect(
           }
 
           // Removing the project deletes the work thread; an open card loses only the thread.
-          yield* sql`UPDATE bot_tasks SET status = 'completed' WHERE task_id = ${task.id}`;
+          yield* sql`UPDATE bot_tasks SET status = 'completed', result_run_id = ${runId}
+            WHERE task_id = ${task.id}`;
           const cards = yield* Queue.unbounded<BotTaskSummary | undefined>();
           yield* services.tasks.subscribeList({ homeThreadId: task.homeThreadId }).pipe(
             Stream.runForEach((listed) =>
@@ -1091,6 +1095,7 @@ it.effect(
             deleted_at, payload_json)
             VALUES (${workThreadId}, ${campaign}, 'Prepare.', 'codex', 'full-access', 'default',
               ${iso(START)}, ${iso(START)}, ${iso(START)}, '{}')`;
+          assert.isNull((yield* services.tasks.get(task.id)).workThreadId);
           yield* Queue.offer(world.domainEvents, {
             type: "thread.deleted",
             threadId: workThreadId,
@@ -1102,9 +1107,83 @@ it.effect(
           const gone = yield* services.tasks.getResult({ taskId: task.id });
           assert.isNull(gone.task.workThreadId);
           assert.deepEqual(gone.result, { state: "unavailable", reason: "thread_deleted" });
+          yield* sql`UPDATE bot_tasks SET status = 'failed' WHERE task_id = ${task.id}`;
+          assert.deepEqual((yield* services.tasks.getResult({ taskId: task.id })).result, {
+            state: "not_completed",
+          });
         }),
       );
     }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("keeps listening for thread deletions after a task lookup fails", () =>
+  Effect.gen(function* () {
+    yield* seedProject;
+    const world = yield* makeThreadWorld;
+    const sql = yield* BotDatabase.BotDatabase;
+    const firstDeletion = yield* Deferred.make<OrchestrationV2DomainEvent>();
+    const readyForNextDeletion = yield* Deferred.make<boolean>();
+    yield* Ref.set(
+      world.domainEventStream,
+      Stream.fromEffect(Deferred.await(firstDeletion)).pipe(
+        Stream.concat(
+          Stream.unwrap(
+            Deferred.succeed(readyForNextDeletion, true).pipe(
+              Effect.as(Stream.fromQueue(world.domainEvents)),
+            ),
+          ),
+        ),
+        Stream.ensuring(Deferred.succeed(readyForNextDeletion, false)),
+      ),
+    );
+    yield* withServices(world, () =>
+      Effect.gen(function* () {
+        yield* sql`ALTER TABLE bot_tasks RENAME TO interrupted_bot_tasks`;
+        const survived = yield* Deferred.succeed(firstDeletion, {
+          type: "thread.deleted",
+          threadId: ThreadId.make("deleted-during-lookup-failure"),
+        } as OrchestrationV2DomainEvent).pipe(
+          Effect.andThen(Deferred.await(readyForNextDeletion)),
+          Effect.ensuring(
+            sql`ALTER TABLE interrupted_bot_tasks RENAME TO bot_tasks`.pipe(
+              Effect.asVoid,
+              Effect.orDie,
+            ),
+          ),
+        );
+        assert.isTrue(survived, "the deletion listener exited after a single failed query");
+      }),
+    );
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("uses the general unavailable result for an older task with no result reference", () =>
+  Effect.gen(function* () {
+    yield* seedProject;
+    const world = yield* makeThreadWorld;
+    const sql = yield* BotDatabase.BotDatabase;
+    const main = yield* SqlClient.SqlClient;
+    yield* withServices(world, (services) =>
+      Effect.gen(function* () {
+        yield* attachBot(services);
+        const task = yield* services.tasks.start({
+          botId,
+          projectId: campaign,
+          prompt: "Prepare.",
+        });
+        const workThreadId = task.workThreadId ?? assert.fail("no work thread");
+        yield* sql`UPDATE bot_tasks SET status = 'completed', completed_at = ${iso(START)}
+          WHERE task_id = ${task.id}`;
+        yield* main`INSERT INTO orchestration_v2_projection_threads (thread_id, project_id,
+          title, default_provider, runtime_mode, interaction_mode, created_at, updated_at,
+          deleted_at, payload_json)
+          VALUES (${workThreadId}, ${campaign}, 'Prepare.', 'codex', 'full-access', 'default',
+            ${iso(START)}, ${iso(START)}, ${iso(START)}, '{}')`;
+        const result = yield* services.tasks.getResult({ taskId: task.id });
+        assert.deepEqual(result.result, { state: "unavailable" });
+      }),
+    );
+  }).pipe(Effect.provide(layerDatabase)),
 );
 
 const seedHomeRun = Effect.fn("BotTaskServiceTest.seedHomeRun")(function* (
@@ -1719,6 +1798,17 @@ it.effect("the Bot's own Home is told once of each task it started that ends or 
         yield* services.tasks.reconcile;
         yield* services.updates.deliverOwed;
         assert.lengthOf(yield* updates, 3);
+        const sends = world.commandsMatching(`send bot-task-update:${tasks.done.id}:`);
+        assert.lengthOf(yield* sends, 1);
+        const changes = yield* services.tasks.changes;
+        yield* Queue.offer(world.domainEvents, {
+          type: "thread.deleted",
+          threadId: work(tasks.done),
+        } as OrchestrationV2DomainEvent);
+        const changed = yield* changes.pipe(Stream.runHead);
+        assert.equal(Option.getOrThrow(changed), tasks.done.id);
+        yield* services.updates.deliver(tasks.done.id);
+        assert.lengthOf(yield* sends, 1);
         assert.equal((yield* services.tasks.get(tasks.failed.id)).detail, failure.slice(0, 1000));
         yield* card("waiting");
         yield* services.updates.deliverOwed;
@@ -3147,6 +3237,7 @@ it.effect(
       yield* seedProject;
       const world = yield* makeThreadWorld;
       const sql = yield* BotDatabase.BotDatabase;
+      const main = yield* SqlClient.SqlClient;
       const failed = yield* withServices(world, (services) =>
         Effect.gen(function* () {
           const home = yield* attachBot(services);
@@ -3227,6 +3318,14 @@ it.effect(
           yield* services.tasks.reconcile;
           assert.equal(yield* statusOf(services, failed.diagnosisId), "failed");
           assert.lengthOf((yield* services.tasks.list({ botId })).tasks, 2);
+          yield* main`INSERT INTO orchestration_v2_projection_threads (thread_id, project_id,
+            title, default_provider, runtime_mode, interaction_mode, created_at, updated_at,
+            deleted_at, payload_json)
+            VALUES (${failed.workThreadId}, ${campaign}, 'Session preparation', 'codex',
+              'full-access', 'default', ${iso(START)}, ${iso(START)}, ${iso(START)}, '{}')`;
+          const diagnosis = yield* services.tasks.get(failed.diagnosisId);
+          assert.equal(diagnosis.diagnosis?.title, "Session preparation");
+          assert.isTrue(diagnosis.diagnosis?.workThreadDeleted);
         }),
       );
       assert.lengthOf(yield* world.commandsMatching(`launch ${failed.diagnosisThread}`), 1);

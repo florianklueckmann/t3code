@@ -716,6 +716,7 @@ export const BotTaskSummary = Schema.Struct({
       runId: RunId,
       title: TrimmedNonEmptyString,
       workThreadId: ThreadId,
+      workThreadDeleted: Schema.optional(Schema.Boolean),
     }),
   ),
   /** The branch a task that may write works on, in a worktree of its own. */

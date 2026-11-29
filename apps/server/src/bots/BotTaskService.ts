@@ -584,8 +584,7 @@ const make = Effect.gen(function* () {
       ...(row.diagnoses_task_id === null ||
       row.diagnoses_run_id === null ||
       row.diagnoses_title == null ||
-      row.diagnoses_work_thread_id == null ||
-      facts.deletedThreads.has(row.diagnoses_work_thread_id)
+      row.diagnoses_work_thread_id == null
         ? {}
         : {
             diagnosis: {
@@ -593,6 +592,9 @@ const make = Effect.gen(function* () {
               runId: row.diagnoses_run_id,
               title: row.diagnoses_title,
               workThreadId: row.diagnoses_work_thread_id,
+              ...(facts.deletedThreads.has(row.diagnoses_work_thread_id)
+                ? { workThreadDeleted: true }
+                : {}),
             },
           }),
       ...(row.branch === null ? {} : { branch: row.branch }),
@@ -1455,11 +1457,11 @@ const make = Effect.gen(function* () {
       if (row === undefined) return yield* botError("Bot task not found.")();
       const facts = yield* summaryFacts([row]);
       const task = yield* summaryOf(row, facts);
+      if (task.status !== "completed") return { task, result: { state: "not_completed" } };
+      if (row.result_run_id === null) return { task, result: { state: "unavailable" } };
       if (workThreadDeleted(row, facts))
         return { task, result: { state: "unavailable", reason: "thread_deleted" } };
-      if (task.status !== "completed") return { task, result: { state: "not_completed" } };
-      if (row.result_run_id === null || task.workThreadId === null)
-        return { task, result: { state: "unavailable" } };
+      if (task.workThreadId === null) return { task, result: { state: "unavailable" } };
       const runId = RunId.make(row.result_run_id);
       const result = yield* readSavedResult(
         { projectId: task.projectId, workThreadId: task.workThreadId },
@@ -2415,10 +2417,15 @@ const make = Effect.gen(function* () {
       Stream.runForEach((event) =>
         sql<Pick<BotTaskRow, "task_id" | "work_thread_id">>`
           SELECT task_id, work_thread_id FROM bot_tasks WHERE work_thread_id = ${event.threadId}
-        `.pipe(Effect.flatMap((rows) => Effect.forEach(rows, publish, { discard: true }))),
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Bot task thread deletions stopped updating cards", { cause }),
+        `.pipe(
+          Effect.flatMap((rows) => Effect.forEach(rows, publish, { discard: true })),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Bot task cards failed to refresh after thread deletion", {
+              threadId: event.threadId,
+              cause,
+            }),
+          ),
+        ),
       ),
     ),
   );
