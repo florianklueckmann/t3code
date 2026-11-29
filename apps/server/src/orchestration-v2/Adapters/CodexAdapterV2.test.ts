@@ -10948,14 +10948,26 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const mcpApps = harness.runtime.mcpApps;
         assert.ok(mcpApps, "Codex runtime should expose MCP apps");
 
-        const result = yield* mcpApps.readResource({
-          providerThread: harness.providerThread,
-          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
-          server: "weather",
-          uri: MCP_APP_RESOURCE,
-        });
+        const tracer = yield* Effect.tracer;
+        const spans: string[] = [];
+        const result = yield* mcpApps
+          .readResource({
+            providerThread: harness.providerThread,
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            server: "weather",
+            uri: MCP_APP_RESOURCE,
+          })
+          .pipe(
+            Effect.withTracer({
+              span(options) {
+                spans.push(options.name);
+                return tracer.span(options);
+              },
+            }),
+          );
 
         assert.deepEqual(result, resourceResult);
+        assert.equal(spans.filter((name) => name === "CodexAdapterV2.resolveLoad").length, 1);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -11266,6 +11278,212 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ),
         );
       }),
+  );
+
+  const mcpAppReloadProbe = (scenario: string) => {
+    const nativeThreadId = `native-${scenario}`;
+    const nativeTurnId = `turn-${scenario}`;
+    const prompt = "Keep this turn active";
+    const server = `t3c-${workMail}`;
+    const seal = codexHomeSealReplay(scenario, nativeThreadId);
+    const { step, resumed, configRead, listed, botLoadStatuses } = seal;
+    const preamble = seal.onMeasuredVersion(
+      codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+    );
+    const runtimePolicy = {
+      ...CODEX_TEST_RUNTIME_POLICY,
+      nativeMemory: "disabled",
+      mcpConnections: [privateMail, workMail, MAC_CALENDAR_CONNECTION_ID],
+    } as const;
+    const resource = { contents: [{ uri: MCP_APP_RESOURCE, text: MCP_APP_HTML }] };
+    const reload = (id: number, initial = false) => [
+      ...step(
+        id,
+        "thread/unsubscribe",
+        { threadId: nativeThreadId },
+        { status: initial ? "notLoaded" : "unsubscribed" },
+      ),
+      ...step(id + 1, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
+      ...step(
+        id + 2,
+        "thread/resume",
+        {
+          threadId: nativeThreadId,
+          excludeTurns: true,
+          config: {
+            ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+            "features.memories": false,
+            "memories.use_memories": false,
+            "memories.generate_memories": false,
+            "features.apps": false,
+            "features.plugins": false,
+            "features.remote_plugin": false,
+            "features.skill_mcp_dependency_install": false,
+          },
+        },
+        resumed,
+      ),
+      ...listed(id + 3, nativeThreadId, {
+        ...botLoadStatuses,
+        [`t3c-${privateMail}`]: "connected",
+        [`t3c-${workMail}`]: "connected",
+        [`t3c-${MAC_CALENDAR_CONNECTION_ID}`]: "connected",
+      }),
+    ];
+    const read = (id: number) =>
+      step(
+        id,
+        "mcpServer/resource/read",
+        { threadId: nativeThreadId, server, uri: MCP_APP_RESOURCE },
+        resource,
+      );
+    const setup = (
+      entries: ReadonlyArray<CodexReplay.CodexAppServerReplayEntry>,
+      onRequest?: Parameters<typeof makeCodexReplayHarness>[2],
+    ) =>
+      Effect.gen(function* () {
+        yield* seal.setMcpSession;
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [...preamble.slice(0, 5), ...reload(3, true), ...read(7), ...entries],
+          }),
+          undefined,
+          onRequest,
+        );
+        const { mcpApps } = harness.runtime;
+        assert.ok(mcpApps);
+        const readResource = mcpApps.readResource({
+          providerThread: harness.providerThread,
+          runtimePolicy,
+          server,
+          uri: MCP_APP_RESOURCE,
+        });
+        assert.deepEqual(yield* readResource, resource);
+        return { ...harness, readResource };
+      });
+    return { setup, read, reload, runtimePolicy, resource, prompt, preamble, nativeThreadId };
+  };
+
+  const withMcpAppReloadProbe = <A, E>(
+    run: (
+      delivery: Effect.Success<typeof makeDelivery>,
+    ) => Effect.Effect<
+      A,
+      E,
+      Effect.Services<ReturnType<ReturnType<typeof mcpAppReloadProbe>["setup"]>>
+    >,
+  ) =>
+    Effect.gen(function* () {
+      const delivery = yield* makeDelivery;
+      yield* run(delivery).pipe(
+        Effect.scoped,
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+            delivery.layer,
+          ),
+        ),
+      );
+    });
+
+  it.effect("shares the reload between concurrent MCP App reads after a credential rotation", () =>
+    withMcpAppReloadProbe((delivery) =>
+      Effect.gen(function* () {
+        const probe = mcpAppReloadProbe("mcp-app-concurrent-reload");
+        const methods: string[] = [];
+        const { readResource } = yield* probe.setup(
+          [...probe.reload(8), ...probe.read(12), ...probe.read(13)],
+          (method) =>
+            Effect.sync(() => {
+              methods.push(method);
+            }),
+        );
+        methods.length = 0;
+
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        yield* delivery.set(
+          Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(grantedLoad("token-2")),
+          ),
+        );
+
+        const first = yield* readResource.pipe(Effect.exit, Effect.forkChild);
+        yield* Deferred.await(entered);
+        const second = yield* readResource.pipe(
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* Deferred.succeed(release, undefined);
+        const firstResult = yield* Fiber.join(first);
+        const secondResult = yield* Fiber.join(second);
+
+        assert.deepEqual(
+          methods.filter((method) => method !== "mcpServer/resource/read"),
+          ["thread/unsubscribe", "config/read", "thread/resume", "mcpServerStatus/list"],
+        );
+        assert.deepEqual(firstResult, Exit.succeed(probe.resource));
+        assert.deepEqual(secondResult, Exit.succeed(probe.resource));
+      }),
+    ),
+  );
+
+  it.effect("does not release a thread with an active turn for an MCP App reload", () =>
+    withMcpAppReloadProbe((delivery) =>
+      Effect.gen(function* () {
+        const probe = mcpAppReloadProbe("mcp-app-reload-active-turn");
+        const methods: string[] = [];
+        const turnParams = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: probe.nativeThreadId,
+          codexInput: [{ type: "text", text: probe.prompt }],
+          runtimePolicy: probe.runtimePolicy,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          hasT3Mcp: true,
+          browserToolsAvailable: false,
+          applicationInstructions: McpConnectionDelivery.grantedConnectionsInstructions(
+            grantedLoad("token-1").connections,
+            "codex",
+          )!,
+        });
+        const harness = yield* probe.setup(
+          [
+            {
+              type: "expect_outbound",
+              label: "start the synthetic active turn",
+              frame: { id: 8, method: "turn/start", params: turnParams },
+            },
+            withReplayRequestId(probe.preamble[6]!, 8),
+            ...probe.preamble.slice(7),
+          ],
+          (method) =>
+            Effect.sync(() => {
+              methods.push(method);
+            }),
+        );
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("mcp-app-active-turn"),
+            text: probe.prompt,
+          }),
+          runtimePolicy: probe.runtimePolicy,
+        });
+
+        methods.length = 0;
+        yield* delivery.set(Effect.succeed(grantedLoad("token-2")));
+        const refused = yield* harness.readResource.pipe(Effect.flip);
+        assert.notInclude(methods, "thread/unsubscribe");
+        assert.include(refused.message, "changed while a turn is still running");
+      }),
+    ),
   );
 
   it.effect("captures an MCP app's resource and holds the turn open until it lands", () =>

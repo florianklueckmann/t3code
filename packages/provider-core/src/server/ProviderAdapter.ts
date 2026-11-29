@@ -299,6 +299,7 @@ const mcpConnectionsRefusalText = {
   claudePlatform: "on Claude they are only verified on macOS",
   piPlatform: "on Pi they are only verified on macOS",
   children: "this conversation has agents still running with its earlier connections",
+  turn: "they changed while a turn is still running with the earlier ones",
   load: "the conversation's MCP setup could not be confirmed",
   unavailable: "this server cannot read its MCP connections",
 } as const;
@@ -316,6 +317,7 @@ export class ProviderAdapterMcpConnectionsRefusedError extends Schema.TaggedErro
       "version",
       "platform",
       "children",
+      "turn",
       "load",
       "unavailable",
       "connection",
