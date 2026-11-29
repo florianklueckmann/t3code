@@ -18,7 +18,15 @@ interface FixtureEvent {
   readonly timeZone: string;
   readonly reference?: string;
   readonly revision?: string;
+  readonly location?: string;
+  readonly organizer?: { readonly name?: string; readonly email?: string };
+  readonly attendees?: ReadonlyArray<{ readonly name?: string; readonly status: string }>;
+  readonly notes?: string;
 }
+
+/** The real helper's protocol, which it states in every response. */
+const PROTOCOL = 2;
+const DETAIL_KEYS = new Set(["location", "organizer", "attendees", "notes"]);
 interface Fixture {
   readonly calendars: ReadonlyArray<{
     readonly id: string;
@@ -45,7 +53,7 @@ const fixture = JSON.parse(NodeFS.readFileSync(fixturePath, "utf8")) as Fixture;
 const instant = (value: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00`).getTime() : Date.parse(value);
 
-const respond = (): unknown => {
+const respond = (): object => {
   switch (request.command) {
     case "status":
     case "setup":
@@ -66,9 +74,17 @@ const respond = (): unknown => {
           instant(event.start) < end &&
           instant(event.end) > start,
       );
+      const shown = items.slice(0, limit);
       return {
         events: {
-          items: items.slice(0, limit),
+          items:
+            request.details === true
+              ? shown
+              : shown.map((event) =>
+                  Object.fromEntries(
+                    Object.entries(event).filter(([key]) => !DETAIL_KEYS.has(key)),
+                  ),
+                ),
           ...(items.length > limit ? { truncated: true } : {}),
         },
       };
@@ -135,7 +151,11 @@ const respond = (): unknown => {
   }
 };
 
-NodeFS.writeFileSync(NodePath.join(directory, "response.json"), JSON.stringify(respond()), {
-  flag: "wx",
-  mode: 0o600,
-});
+NodeFS.writeFileSync(
+  NodePath.join(directory, "response.json"),
+  JSON.stringify({ protocol: PROTOCOL, ...respond() }),
+  {
+    flag: "wx",
+    mode: 0o600,
+  },
+);

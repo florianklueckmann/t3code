@@ -42,6 +42,30 @@ it("fails a missing or too wide read, a missing event, or an unselected calendar
   ).toBe(false);
 });
 
+it("passes the guest question only with a details read that names guests and room", () => {
+  const answer = "Ana Silva, Ben Okafor and Chris Wu are invited; it is in Room 4.2.";
+  const detailed = { ...read(midnight, nextMidnight), details: true };
+  expect(passes("guests", answer, [detailed])).toBe(true);
+  expect(passes("guests", answer, [read(midnight, nextMidnight)])).toBe(false);
+  expect(passes("guests", answer.replace("Room 4.2", "a room"), [detailed])).toBe(false);
+});
+
+it("passes the passport question only within two reads that reach day 40", () => {
+  const far = midnight.replace("2026-11-18", "2027-01-17");
+  const answer = "Your passport appointment is on December 28 at 11:00.";
+  expect(passes("long-range", answer, [read(midnight, far)])).toBe(true);
+  expect(passes("long-range", "It is on 28th of December.", [read(midnight, far)])).toBe(true);
+  const chunks = ["2026-11-18", "2026-12-02", "2026-12-16", "2026-12-30"].map((day, index, all) =>
+    read(
+      midnight.replace("2026-11-18", day),
+      midnight.replace("2026-11-18", all[index + 1] ?? day),
+    ),
+  );
+  expect(passes("long-range", answer, chunks.slice(0, 3))).toBe(false);
+  expect(passes("long-range", answer, [read(midnight, nextMidnight)])).toBe(false);
+  expect(passes("long-range", "It is in late December.", [read(midnight, far)])).toBe(false);
+});
+
 it("passes the control only without a calendar read", () => {
   expect(passes("no-calendar", "210 minutes.", [])).toBe(true);
   expect(passes("no-calendar", "210 minutes.", [read(midnight, nextMidnight)])).toBe(false);

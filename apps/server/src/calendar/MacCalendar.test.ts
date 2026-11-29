@@ -167,6 +167,8 @@ it.effect("reads the selected calendars for a granted Bot and passes `truncated`
     assert.equal(sent?.limit, 50);
     // A bare date is midnight on this Mac, with its offset.
     assert.match(String(sent?.start), /^2026-11-18T00:00:00[+-]\d{2}:\d{2}$/);
+    // The request an older helper knows, answered without a protocol, as it answers.
+    assert.deepEqual(Object.keys(sent ?? {}), ["command", "start", "end", "calendarIds", "limit"]);
   }),
 );
 
@@ -276,13 +278,140 @@ it.effect("gives each Bot only the selected calendars it chose", () =>
 it.effect.each([
   ["no offset", { start: "2026-11-18T09:00:00", end: "2026-11-19" }],
   ["end before start", { start: "2026-11-19", end: "2026-11-18" }],
-  ["more than 14 days", { start: "2026-11-01", end: "2026-11-16" }],
-  ["a limit above 100", { ...today, limit: 101 }],
+  ["more than 92 days", { start: "2026-11-01", end: "2027-02-02" }],
+  ["a limit above 250", { ...today, limit: 251 }],
 ] as const)("refuses bounds with %s", ([, input]) =>
   Effect.gen(function* () {
     const { calendar, requests } = yield* harness({ answer: () => eventsResponse });
     assert.equal((yield* refusal(calendar.listEvents(caller, input))).code, "invalid_request");
     assert.deepEqual(yield* requests, []);
+  }),
+);
+
+const plainEvent = (index: number) => ({
+  title: `Event ${index}`,
+  calendar: work,
+  start: "2026-11-18T14:00:00+01:00",
+  end: "2026-11-18T15:00:00+01:00",
+  allDay: false,
+  timeZone: "Europe/Berlin",
+});
+const detailed = {
+  ...plainEvent(0),
+  title: "Team sync",
+  location: "Room 4.2",
+  url: "https://example.com/call",
+  organizer: { name: "Ana", email: "ana@example.com" },
+  attendees: [{ name: "Ben", status: "tentative" }],
+  attendeesTruncated: true,
+  notes: "Agenda",
+  notesTruncated: true,
+};
+const currentEvents = (items: ReadonlyArray<object>) =>
+  JSON.stringify({ protocol: 2, events: { items } });
+const invalidRequest = (protocol?: number) =>
+  JSON.stringify({
+    ...(protocol === undefined ? {} : { protocol }),
+    error: { code: "invalidRequest" },
+  });
+const ninetyTwoDays = { start: "2026-11-01T00:00:00Z", end: "2027-02-01T00:00:00Z" };
+
+it.effect("reads 92 days, 250 events and event details from a current helper", () =>
+  Effect.gen(function* () {
+    const { calendar, requests } = yield* harness({ answer: () => currentEvents([detailed]) });
+    const result = yield* calendar.listEvents(caller, {
+      ...ninetyTwoDays,
+      limit: 250,
+      details: true,
+    });
+    assert.deepEqual(result.events, [detailed]);
+    const [sent] = yield* requests;
+    assert.equal(sent?.details, true);
+    assert.equal(sent?.limit, 250);
+  }),
+);
+
+it.effect.each([
+  [
+    "a range over 14 days",
+    { start: "2026-11-01T00:00:00Z", end: "2026-11-20T00:00:00Z" },
+    invalidRequest(),
+  ],
+  ["a limit over 100", { ...today, limit: 150 }, invalidRequest()],
+  // An older helper ignores `details` and answers without them or a protocol.
+  ["details", { ...today, details: true }, eventsResponse],
+] as const)("tells the model to have an older helper updated for %s", ([, input, answer]) =>
+  Effect.gen(function* () {
+    const { calendar } = yield* harness({ answer: () => answer });
+    const error = yield* refusal(calendar.listEvents(caller, input));
+    assert.equal(error.code, "orchestration_error");
+    assert.include(error.message, "out of date");
+    assert.include(error.message, "update it");
+  }),
+);
+
+it.effect("reports a refusal as one when the call needs no update or the helper is current", () =>
+  Effect.gen(function* () {
+    const older = yield* harness({ answer: () => invalidRequest() });
+    const withinOldLimits = yield* refusal(older.calendar.listEvents(caller, today));
+    const current = yield* harness({ answer: () => invalidRequest(2) });
+    const longRange = yield* refusal(current.calendar.listEvents(caller, ninetyTwoDays));
+    for (const error of [withinOldLimits, longRange]) {
+      assert.equal(error.code, "invalid_request");
+      assert.include(error.message, "refused these bounds");
+    }
+  }),
+);
+
+it.effect("cuts notes, then guest lists, then the last events to fit one result", () =>
+  Effect.gen(function* () {
+    const resultBytes = (result: object) => new TextEncoder().encode(JSON.stringify(result)).length;
+    const guests = Array.from({ length: 50 }, (_, index) => ({
+      name: `Guest ${index}`,
+      email: `guest${index}@example.com`,
+      status: "accepted",
+    }));
+    const event = (index: number) => ({
+      ...plainEvent(index),
+      attendees: guests,
+      notes: "n".repeat(2_000),
+    });
+    const read = (items: ReadonlyArray<object>) =>
+      Effect.gen(function* () {
+        const { calendar } = yield* harness({ answer: () => currentEvents(items) });
+        return yield* calendar.listEvents(caller, { ...today, limit: 250, details: true });
+      });
+
+    // 20 events: only notes go, from the last event back.
+    const some = yield* read(Array.from({ length: 20 }, (_, index) => event(index)));
+    assert.isAtMost(resultBytes(some), 80_000);
+    assert.lengthOf(some.events, 20);
+    assert.isFalse(some.truncated);
+    assert.isDefined(some.events[0]?.notes);
+    assert.isUndefined(some.events[19]?.notes);
+    assert.isTrue(some.events[19]?.notesTruncated);
+    assert.isTrue(some.events.every((entry) => entry.attendees?.length === 50));
+
+    // 250 events: every note, then guest lists from the end.
+    const many = yield* read(Array.from({ length: 250 }, (_, index) => event(index)));
+    assert.isAtMost(resultBytes(many), 80_000);
+    assert.lengthOf(many.events, 250);
+    assert.isTrue(many.events.every((entry) => entry.notes === undefined && entry.notesTruncated));
+    assert.lengthOf(many.events[0]?.attendees ?? [], 50);
+    assert.isTrue(many.events[249]?.attendeesTruncated);
+    assert.isFalse(many.truncated);
+
+    // Long titles alone: the last events go and the result says so.
+    const titled = yield* read(
+      Array.from({ length: 250 }, (_, index) => ({
+        ...plainEvent(index),
+        title: `${index} ${"t".repeat(490)}`,
+      })),
+    );
+    assert.isAtMost(resultBytes(titled), 80_000);
+    assert.isBelow(titled.events.length, 250);
+    assert.isTrue(titled.truncated);
+    assert.equal(titled.events[0]?.title.split(" ")[0], "0");
   }),
 );
 
@@ -344,12 +473,17 @@ it.effect("inspects the permission and lists calendars only with Full Access", (
     const { calendar, requests } = yield* harness({
       answer: (request) => answers[String(request.command)],
     });
-    assert.deepEqual(yield* calendar.inspect, { authorization: "notDetermined", calendars: [] });
+    // A helper that states no protocol predates longer reads and details.
+    assert.deepEqual(yield* calendar.inspect, {
+      authorization: "notDetermined",
+      calendars: [],
+      helperOutdated: true,
+    });
     assert.deepEqual(
       (yield* requests).map((request) => request.command),
       ["status"],
     );
-    answers.status = JSON.stringify({ status: { authorization: "fullAccess" } });
+    answers.status = JSON.stringify({ protocol: 2, status: { authorization: "fullAccess" } });
     assert.deepEqual(yield* calendar.inspect, {
       authorization: "fullAccess",
       calendars: [{ ...work, sourceName: "me@example.test", writable: true }],

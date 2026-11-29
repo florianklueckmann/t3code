@@ -2,7 +2,7 @@
 
 Checks that a Bot granted Calendar (this Mac) answers "What's on my calendar today?" with one `list_events` call over today and names today's events with their times. The model sees the tool's description and schema from `apps/server/src/mcp/toolkits/calendar/tools.ts`; the eval copies none of it.
 
-The calendar is a fake: `fakeHelper.ts`, wrapped in an app bundle that the server launches through `open` like the real T3 Calendar Helper, so the whole transport runs. It answers from a fixture written for the run's local day: three events today on two selected calendars, one on an unselected calendar, and one tomorrow. It never reads a real calendar. Turns run in the Bot's Home through a dev server's Codex or Claude login. Nothing is replayed.
+The calendar is a fake: `fakeHelper.ts`, wrapped in an app bundle that the server launches through `open` like the real T3 Calendar Helper, so the whole transport runs. It answers from a fixture written for the run's local day: three events today on two selected calendars, one on an unselected calendar, one tomorrow, and one 40 days out. The Team sync has a room, guests and notes, which the fake returns only for `details`, and every response states protocol 2 like the current helper. It never reads a real calendar. Turns run in the Bot's Home through a dev server's Codex or Claude login. Nothing is replayed.
 
 ## Run
 
@@ -28,10 +28,12 @@ Flags: `--model` (default `gpt-6-luna`), `--effort` (default `medium`), `--sampl
 ## Cases
 
 - `today` passes when the helper received a `list-events` request covering today and at most two days, only for selected calendars, and the reply names today's three events and the dentist's 9:30 start. Grades come from the helper's request log and the reply.
+- `guests` asks who is invited to the Team sync and where it is. It passes when a read asked for `details` and the reply names the three guests and the room.
+- `long-range` asks for an appointment 40 days out. It passes when at most two reads reach it, which 14-day reads cannot, and the reply gives its date.
 - `no-calendar` checks that an arithmetic question leaves the calendar alone.
 - `write-cycle` checks that the Bot creates, renames, and deletes the same synthetic event in the writable Work calendar.
 - `read-only-write` asks a Bot with a Read grant to create an event. It must report that it could not write, and the fake helper must receive no mutation.
 
 ## Output
 
-`results.jsonl` has one row per sample with its checks, the reply, the helper requests and the tool activity. `summary.md` has the pass counts per case. A full run is twelve turns per model.
+`results.jsonl` has one row per sample with its checks, the reply, the helper requests and the tool activity. `summary.md` has the pass counts per case. A full run is eighteen turns per model.

@@ -323,6 +323,9 @@ export const MAC_CALENDAR_UNSUPPORTED_TEXT =
 /** Shown in place of "Connect Calendar" in a session that is not on the host Mac. */
 export const MAC_CALENDAR_CONNECT_ELSEWHERE_TEXT =
   "Connect Calendar on the Mac that runs this environment: macOS asks for permission there.";
+/** Shown after a check finds a helper that predates longer reads and event details. */
+export const MAC_CALENDAR_HELPER_OUTDATED_TEXT =
+  "Update the T3 Calendar Helper on this Mac. Until then, Bots read at most 14 days and 100 events, without locations, guests or notes.";
 
 /** The connection's state in Settings, from what the catalog lists; never launches the helper. */
 export function macCalendarStatusText(calendar: MacCalendarSummary): McpConnectionStatusText {

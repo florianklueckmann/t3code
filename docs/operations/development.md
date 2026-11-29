@@ -258,12 +258,15 @@ tools. Only Settings runs `setup` and
   and `writable` flag. It lists every calendar, and `sourceName` can be the account's email address.
   Keep this response in the setup flow and expose only the granted event results to models.
 - `list-events` requires RFC 3339 `start` and `end` timestamps with offsets and a nonempty
-  `calendarIds` array. The window may span at most 14 × 24 × 60 × 60 elapsed seconds, including
+  `calendarIds` array. The window may span at most 92 × 24 × 60 × 60 elapsed seconds, including
   across daylight saving changes. The optional integer `limit`
-  defaults to 50 and accepts 1 through 100. The response contains `events.items` in start-time
+  defaults to 50 and accepts 1 through 250. The response contains `events.items` in start-time
   order and includes `events.truncated: true` when the limit leaves out matching events. Each item
   has `title`, `calendar` (`id` and `title`), `start`, `end`, `allDay`, the host's IANA
-  `timeZone`, an opaque `reference`, and a `revision`. Timed events use RFC 3339 timestamps with the host's
+  `timeZone`, an opaque `reference`, and a `revision`. With `"details": true`, items also carry
+  any `location`, `url`, `organizer` (`name`, `email`), `attendees` (`name`, `email`, `status`;
+  the first 50, with `attendeesTruncated: true` beyond) and `notes` (the first 2,000 characters,
+  with `notesTruncated: true` beyond, never the ownership marker). Timed events use RFC 3339 timestamps with the host's
   offset at each boundary. All-day events use local dates with an exclusive end. For an event on
   November 18, those dates are `2026-11-18` and `2026-11-19`. Treat the reference as temporary.
   It can change when an event moves or the calendar syncs. Sync can also change the revision
@@ -277,6 +280,9 @@ tools. Only Settings runs `setup` and
 - Errors return `error.code` with `notAuthorized`, `invalidRequest`, `unknownCalendar`,
   `storeUnavailable`, or `timeout`. The helper validates the request before checking authorization.
   Reads require Full Access. An unknown calendar ID fails the entire request.
+- Every response has a top-level `protocol`, now `2`. Helpers built before it ignore `details` and
+  refuse ranges over 14 days or limits over 100, so T3 sends those only expecting `protocol` 2 and
+  tells the model and Settings to update a helper that answers without it.
 
 For an end-to-end write test, update both T3 and the installed helper. Use a disposable Bot with
 one writable test calendar and synthetic events. To verify provider sync, check that the event

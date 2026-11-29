@@ -523,6 +523,8 @@ export const MacCalendarInspectResult = Schema.Struct({
       writable: Schema.optionalKey(Schema.Boolean),
     }),
   ),
+  /** The helper predates longer reads and event details, so Bots get the old limits. */
+  helperOutdated: Schema.optionalKey(Schema.Boolean),
 });
 export type MacCalendarInspectResult = typeof MacCalendarInspectResult.Type;
 

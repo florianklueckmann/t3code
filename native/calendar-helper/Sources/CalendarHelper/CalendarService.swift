@@ -22,6 +22,61 @@ struct CalendarDetails: Encodable {
     let writable: Bool
 }
 
+struct EventPerson: Encodable, Equatable {
+    let name: String?
+    let email: String?
+}
+
+struct EventAttendee: Encodable, Equatable {
+    let name: String?
+    let email: String?
+    /// EKParticipantStatus: unknown, pending, accepted, declined, tentative, delegated, completed, inProcess.
+    let status: String
+}
+
+/// What `details: true` adds to an event, cut to the limits below. Absent fields are empty.
+struct EventDetails: Encodable {
+    static let maxAttendees = 50
+    static let maxNotesCharacters = 2_000
+
+    let location: String?
+    let url: String?
+    let organizer: EventPerson?
+    let attendees: [EventAttendee]?
+    let attendeesTruncated: Bool?
+    let notes: String?
+    let notesTruncated: Bool?
+
+    init(
+        location: String? = nil, url: URL? = nil, organizer: EventPerson? = nil,
+        attendees: [EventAttendee] = [], notes: String? = nil
+    ) {
+        self.location = location.flatMap { $0.isEmpty ? nil : $0 }
+        self.url = url?.absoluteString
+        self.organizer = organizer
+        self.attendees = attendees.isEmpty ? nil : Array(attendees.prefix(Self.maxAttendees))
+        attendeesTruncated = attendees.count > Self.maxAttendees ? true : nil
+        let visible = notes.map(OwnershipNote.removing)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.notes = visible.flatMap { $0.isEmpty ? nil : String($0.prefix(Self.maxNotesCharacters)) }
+        notesTruncated = (visible?.count ?? 0) > Self.maxNotesCharacters ? true : nil
+    }
+}
+
+/// The note that marks an event this helper created for a Bot. Ownership checks compare the whole
+/// note with `text(_:)`; reads never return the marker.
+enum OwnershipNote {
+    static func text(_ marker: UUID) -> String {
+        "T3 Code calendar write: \(marker.uuidString)"
+    }
+
+    static func removing(from notes: String) -> String {
+        notes.replacingOccurrences(
+            of: #"T3 Code calendar write: [0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"#,
+            with: "", options: .regularExpression
+        )
+    }
+}
+
 struct CalendarEvent: Encodable {
     let title: String
     let calendar: CalendarSummary
@@ -31,6 +86,9 @@ struct CalendarEvent: Encodable {
     let reference: String
     let revision: String
     let timeZone: TimeZone
+    /// Set by the store when the query asks for details; read only for the events returned.
+    var loadDetails: (() -> EventDetails)?
+    var details: EventDetails?
 
     init(
         title: String, calendar: CalendarSummary, start: Date, end: Date, allDay: Bool,
@@ -78,6 +136,7 @@ struct CalendarEvent: Encodable {
         try container.encode(reference, forKey: .reference)
         try container.encode(revision, forKey: .revision)
         try container.encode(timeZone.identifier, forKey: .timeZone)
+        try details?.encode(to: encoder)
     }
 }
 
@@ -86,20 +145,22 @@ struct EventQuery {
     let end: Date
     let calendarIDs: Set<String>
     let limit: Int
+    let details: Bool
 
-    init(start: String?, end: String?, calendarIDs: [String]?, limit: Int?) throws {
+    init(start: String?, end: String?, calendarIDs: [String]?, limit: Int?, details: Bool? = nil) throws {
         let limit = limit ?? 50
         guard let start, let end,
               let first = Self.parseBound(start), let last = Self.parseBound(end),
-              first < last, last.timeIntervalSince(first) <= 14 * 24 * 60 * 60,
+              first < last, last.timeIntervalSince(first) <= 92 * 24 * 60 * 60,
               let calendarIDs, !calendarIDs.isEmpty, calendarIDs.allSatisfy({ !$0.isEmpty }),
-              (1...100).contains(limit) else {
+              (1...250).contains(limit) else {
             throw CalendarError.invalidRequest
         }
         self.start = first
         self.end = last
         self.calendarIDs = Set(calendarIDs)
         self.limit = limit
+        self.details = details ?? false
     }
 
     func contains(_ event: CalendarEvent) -> Bool {
@@ -142,8 +203,24 @@ enum CalendarResponse: Encodable {
     case mutation(event: CalendarEvent?)
     case error(code: CalendarError)
 
+    /// Stated in every response so the server can tell this helper from one that predates
+    /// `details`, 92-day ranges and limits above 100, which ignores or refuses them.
+    static let protocolVersion = 2
+
     func json() throws -> Data {
-        try JSONEncoder().encode(self)
+        try JSONEncoder().encode(Versioned(response: self))
+    }
+
+    private struct Versioned: Encodable {
+        let response: CalendarResponse
+
+        private enum CodingKeys: String, CodingKey { case `protocol` }
+
+        func encode(to encoder: Encoder) throws {
+            try response.encode(to: encoder)
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(CalendarResponse.protocolVersion, forKey: .protocol)
+        }
     }
 }
 
@@ -165,6 +242,7 @@ enum CalendarRequest: Decodable {
         let end: String?
         let calendarIds: [String]?
         let limit: Int?
+        let details: Bool?
         let mutation: CalendarMutation?
     }
 
@@ -180,7 +258,7 @@ enum CalendarRequest: Decodable {
         case .listEvents:
             self = .listEvents(try EventQuery(
                 start: payload.start, end: payload.end, calendarIDs: payload.calendarIds,
-                limit: payload.limit
+                limit: payload.limit, details: payload.details
             ))
         }
     }
@@ -219,9 +297,13 @@ struct CalendarService {
                 let events = try store.events(in: query).filter(query.contains).sorted {
                     ($0.start, $0.reference) < ($1.start, $1.reference)
                 }
-                return .events(
-                    items: Array(events.prefix(query.limit)), truncated: events.count > query.limit ? true : nil
-                )
+                let shown = events.prefix(query.limit).map { event in
+                    guard query.details else { return event }
+                    var detailed = event
+                    detailed.details = event.loadDetails?() ?? EventDetails()
+                    return detailed
+                }
+                return .events(items: shown, truncated: events.count > query.limit ? true : nil)
             }
         } catch let error as CalendarError {
             return .error(code: error)

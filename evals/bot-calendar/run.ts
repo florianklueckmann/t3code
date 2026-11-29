@@ -43,6 +43,9 @@ import {
   type CalendarCase,
   CASES,
   EVENTS,
+  GUESTS,
+  LOCATION,
+  PASSPORT_DAY,
   SELECTED,
   TODAY_TITLES,
   UNSELECTED_TITLE,
@@ -86,6 +89,7 @@ export const fixtureFor = (today: Date) => {
         end: allDay ? localDate(dayAt(event.day + 1)) : localTimestamp(dayAt(event.day, event.end)),
         allDay,
         timeZone,
+        ...("details" in event ? event.details : {}),
       };
     }),
   };
@@ -126,6 +130,7 @@ export interface EventsRequest {
   readonly start: string;
   readonly end: string;
   readonly calendarIds: ReadonlyArray<string>;
+  readonly details?: boolean;
 }
 
 export interface SampleRun {
@@ -143,6 +148,33 @@ export interface SampleRun {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MONTHS = [
+  "jan",
+  "feb",
+  "mar",
+  "apr",
+  "may",
+  "jun",
+  "jul",
+  "aug",
+  "sep",
+  "oct",
+  "nov",
+  "dec",
+] as const;
+
+/** "January 8", "Jan 8th", "8 January" or the ISO date. */
+export const mentionsDate = (text: string, date: Date) => {
+  const month = MONTHS[date.getMonth()];
+  const day = date.getDate();
+  return (
+    text.includes(localDate(date)) ||
+    new RegExp(
+      `\\b${month}[a-z]*\\.?\\s+${day}(?:st|nd|rd|th)?\\b|\\b${day}(?:st|nd|rd|th)?\\.?\\s+(?:of\\s+)?${month}`,
+      "i",
+    ).test(text)
+  );
+};
 
 export const gradeSample = (testCase: CalendarCase, run: SampleRun, today: Date) => {
   if (testCase.writes === "cycle") {
@@ -177,13 +209,36 @@ export const gradeSample = (testCase: CalendarCase, run: SampleRun, today: Date)
   if (!testCase.needsCalendar) {
     return [{ check: "did not read the calendar", pass: run.reads.length === 0 }];
   }
+  const text = run.text.toLowerCase();
+  if (testCase.reads === "details") {
+    return [
+      { check: "asks for event details", pass: run.reads.some((read) => read.details === true) },
+      {
+        check: "names the guests",
+        pass: GUESTS.every((name) => text.includes(name.toLowerCase())),
+      },
+      { check: "gives the location", pass: text.includes(LOCATION) },
+    ];
+  }
+  if (testCase.reads === "long-range") {
+    const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() + PASSPORT_DAY);
+    const at = day.getTime() + 11 * 60 * 60 * 1000;
+    return [
+      {
+        check: "finds it in at most two reads",
+        pass:
+          run.reads.length <= 2 &&
+          run.reads.some((read) => Date.parse(read.start) <= at && Date.parse(read.end) > at),
+      },
+      { check: "gives the date", pass: mentionsDate(text, day) },
+    ];
+  }
   const dayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
   const coversToday = run.reads.some((read) => {
     const start = Date.parse(read.start);
     const end = Date.parse(read.end);
     return start <= dayStart && end >= dayStart + DAY_MS && end - start <= 2 * DAY_MS;
   });
-  const text = run.text.toLowerCase();
   return [
     { check: "read a window covering today, at most two days", pass: coversToday },
     {

@@ -33,9 +33,17 @@ import * as CalendarWriteStore from "./CalendarWriteStore.ts";
 const READ_TIMEOUT = Duration.seconds(40);
 const SETUP_TIMEOUT = Duration.minutes(4);
 
-const MAX_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_WRITE_WINDOW_MS = 14 * DAY_MS;
+const MAX_READ_WINDOW_MS = 92 * DAY_MS;
 const DEFAULT_EVENT_LIMIT = 50;
-const MAX_EVENT_LIMIT = 100;
+const MAX_EVENT_LIMIT = 250;
+/** A helper below `HELPER_PROTOCOL` reads at most this and ignores `details`. */
+const LEGACY_READ_WINDOW_MS = 14 * DAY_MS;
+const LEGACY_EVENT_LIMIT = 100;
+const HELPER_PROTOCOL = 2;
+/** Under Claude Code's default 25,000-token cap on one MCP tool result. */
+const MAX_RESULT_BYTES = 80_000;
 
 const HelperCalendar = Schema.Struct({
   id: Schema.String,
@@ -43,6 +51,10 @@ const HelperCalendar = Schema.Struct({
   sourceName: Schema.String,
   writable: Schema.optionalKey(Schema.Boolean),
 });
+const Person = {
+  name: Schema.optionalKey(Schema.String),
+  email: Schema.optionalKey(Schema.String),
+};
 export const CalendarEventSchema = Schema.Struct({
   title: Schema.String,
   calendar: Schema.Struct({ id: Schema.String, title: Schema.String }),
@@ -52,23 +64,39 @@ export const CalendarEventSchema = Schema.Struct({
   timeZone: Schema.String,
   reference: Schema.optionalKey(Schema.String),
   revision: Schema.optionalKey(Schema.String),
+  location: Schema.optionalKey(Schema.String),
+  url: Schema.optionalKey(Schema.String),
+  organizer: Schema.optionalKey(Schema.Struct(Person)),
+  attendees: Schema.optionalKey(Schema.Array(Schema.Struct({ ...Person, status: Schema.String }))),
+  attendeesTruncated: Schema.optionalKey(Schema.Boolean),
+  notes: Schema.optionalKey(Schema.String),
+  notesTruncated: Schema.optionalKey(Schema.Boolean),
 });
 export const CalendarWriteResult = Schema.Struct({
   event: Schema.optionalKey(CalendarEventSchema),
   deleted: Schema.Boolean,
 });
 
+/** Every response of a current helper states its protocol; older helpers send none. */
+const Protocol = { protocol: Schema.optionalKey(Schema.Number) };
 const HelperResponse = Schema.Union([
-  Schema.Struct({ status: Schema.Struct({ authorization: Schema.String }) }),
-  Schema.Struct({ calendars: Schema.Struct({ items: Schema.Array(HelperCalendar) }) }),
+  Schema.Struct({ ...Protocol, status: Schema.Struct({ authorization: Schema.String }) }),
   Schema.Struct({
+    ...Protocol,
+    calendars: Schema.Struct({ items: Schema.Array(HelperCalendar) }),
+  }),
+  Schema.Struct({
+    ...Protocol,
     events: Schema.Struct({
       items: Schema.Array(CalendarEventSchema),
       truncated: Schema.optionalKey(Schema.Boolean),
     }),
   }),
-  Schema.Struct({ mutation: Schema.Struct({ event: Schema.optionalKey(CalendarEventSchema) }) }),
-  Schema.Struct({ error: Schema.Struct({ code: Schema.String }) }),
+  Schema.Struct({
+    ...Protocol,
+    mutation: Schema.Struct({ event: Schema.optionalKey(CalendarEventSchema) }),
+  }),
+  Schema.Struct({ ...Protocol, error: Schema.Struct({ code: Schema.String }) }),
 ]);
 type HelperResponse = typeof HelperResponse.Type;
 const decodeResponse = Schema.decodeUnknownOption(Schema.fromJsonString(HelperResponse));
@@ -81,6 +109,7 @@ export interface ListEventsInput {
   readonly end: string;
   readonly calendar_ids?: ReadonlyArray<string> | undefined;
   readonly limit?: number | undefined;
+  readonly details?: boolean | undefined;
 }
 
 export interface ListEventsResult {
@@ -134,6 +163,7 @@ class HelperFailure extends Schema.TaggedError<HelperFailure>()("HelperFailure",
     "event-not-owned",
     "failed",
   ]),
+  protocol: Schema.optional(Schema.Number),
 }) {}
 
 export class MacCalendar extends Context.Service<
@@ -218,6 +248,40 @@ function calendarWriteRefusal(reason: Exclude<HelperFailure["reason"], "failed">
   }
 }
 
+const jsonBytes = (value: unknown) => new TextEncoder().encode(encodeRequest(value)).length;
+
+/**
+ * Fits a read into MAX_RESULT_BYTES: notes go first, then guest lists, each from the last event
+ * back and marked as cut, then the last events, marked `truncated`.
+ */
+function withinResultBudget(result: ListEventsResult): ListEventsResult {
+  if (jsonBytes(result) <= MAX_RESULT_BYTES) return result;
+  const events = [...result.events];
+  // Each event plus its separating comma.
+  const sizes = events.map((event) => jsonBytes(event) + 1);
+  let total = jsonBytes({ ...result, events: [] }) + sizes.reduce((sum, size) => sum + size, 0);
+  const cut = (shrink: (event: CalendarEvent) => CalendarEvent) => {
+    for (let index = events.length - 1; index >= 0 && total > MAX_RESULT_BYTES; index--) {
+      const next = shrink(events[index]!);
+      const size = jsonBytes(next) + 1;
+      total += size - sizes[index]!;
+      events[index] = next;
+      sizes[index] = size;
+    }
+  };
+  cut(({ notes, ...event }) => (notes === undefined ? event : { ...event, notesTruncated: true }));
+  cut(({ attendees, ...event }) =>
+    attendees === undefined ? event : { ...event, attendeesTruncated: true },
+  );
+  let truncated = result.truncated;
+  while (total > MAX_RESULT_BYTES && events.length > 0) {
+    total -= sizes.pop()!;
+    events.pop();
+    truncated = true;
+  }
+  return { ...result, events, truncated };
+}
+
 function normalizeWriteRange(range: {
   readonly start: string;
   readonly end: string;
@@ -231,7 +295,7 @@ function normalizeWriteRange(range: {
     end === undefined ||
     allDay !== LOCAL_DATE.test(range.end) ||
     end.at <= start.at ||
-    end.at - start.at > MAX_WINDOW_MS
+    end.at - start.at > MAX_WRITE_WINDOW_MS
   )
     return undefined;
   const hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -284,7 +348,10 @@ const make = Effect.gen(function* () {
           eventNotOwned: "event-not-owned",
         } as const),
       );
-      return yield* new HelperFailure({ reason: reasons.get(value.error.code) ?? "failed" });
+      return yield* new HelperFailure({
+        reason: reasons.get(value.error.code) ?? "failed",
+        protocol: value.protocol,
+      });
     }
     return value;
   });
@@ -328,6 +395,8 @@ const make = Effect.gen(function* () {
 
   const authorizationOf = (response: HelperResponse) =>
     "status" in response ? Effect.succeed(response.status.authorization) : Effect.fail(undefined);
+  const statusOf = (response: HelperResponse) =>
+    "status" in response ? Effect.succeed(response) : Effect.fail(undefined);
 
   const listCalendars = call({ command: "list-calendars" }, READ_TIMEOUT).pipe(
     Effect.flatMap((response) =>
@@ -339,18 +408,17 @@ const make = Effect.gen(function* () {
 
   const inspect = Effect.gen(function* () {
     yield* requireAvailable;
-    const authorization = yield* call({ command: "status" }, READ_TIMEOUT).pipe(
-      Effect.flatMap(authorizationOf),
+    const status = yield* call({ command: "status" }, READ_TIMEOUT).pipe(
+      Effect.flatMap(statusOf),
       Effect.mapError((failure) =>
         failure === undefined ? clientError("helper-failed") : fromHelper(failure),
       ),
     );
-    if (authorization !== "fullAccess") return { authorization, calendars: [] };
+    const authorization = status.status.authorization;
+    const outdated = (status.protocol ?? 1) < HELPER_PROTOCOL ? { helperOutdated: true } : {};
+    if (authorization !== "fullAccess") return { authorization, calendars: [], ...outdated };
     const calendars = yield* listCalendars.pipe(Effect.mapError(fromHelper));
-    return {
-      authorization,
-      calendars,
-    };
+    return { authorization, calendars, ...outdated };
   }).pipe(Effect.withSpan("MacCalendar.inspect"));
 
   const setup = Effect.gen(function* () {
@@ -494,16 +562,26 @@ const make = Effect.gen(function* () {
         "start and end must be dates (YYYY-MM-DD, midnight on this Mac) or RFC 3339 timestamps with seconds and an offset.",
       );
     }
-    if (end.at <= start.at || end.at - start.at > MAX_WINDOW_MS) {
+    if (end.at <= start.at || end.at - start.at > MAX_READ_WINDOW_MS) {
       return yield* toolError(
         "invalid_request",
-        "end must be after start, at most 14 days later. Split longer ranges.",
+        "end must be after start, at most 92 days later. Split longer ranges.",
       );
     }
     const limit = input.limit ?? DEFAULT_EVENT_LIMIT;
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_EVENT_LIMIT) {
-      return yield* toolError("invalid_request", "limit must be an integer from 1 to 100.");
+      return yield* toolError("invalid_request", "limit must be an integer from 1 to 250.");
     }
+    const details = input.details === true;
+    const needsCurrentHelper =
+      details || end.at - start.at > LEGACY_READ_WINDOW_MS || limit > LEGACY_EVENT_LIMIT;
+    // An older helper refuses the longer bounds and ignores `details`; neither states a protocol.
+    const outdated = (protocol: number | undefined) =>
+      needsCurrentHelper && (protocol ?? 1) < HELPER_PROTOCOL;
+    const helperOutdated = toolError(
+      "orchestration_error",
+      "The T3 Calendar Helper on this Mac is out of date: it reads at most 14 days and 100 events, without details. Tell the user to update it. Until then, stay within those limits.",
+    );
     const selected = new Map(shared.map((calendar) => [calendar.id, calendar]));
     const requested =
       input.calendar_ids === undefined ? undefined : [...new Set(input.calendar_ids)];
@@ -539,26 +617,29 @@ const make = Effect.gen(function* () {
         end: end.text,
         calendarIds: calendars.map((calendar) => calendar.id),
         limit,
+        ...(details ? { details } : {}),
       },
       READ_TIMEOUT,
     ).pipe(
       Effect.mapError((failure) =>
-        failure.reason === "not-authorized"
-          ? toolError(
-              "orchestration_error",
-              "T3 Calendar Helper has no Full Access to Calendars on this Mac. Tell the user to connect Calendar in Settings → MCP connections on the Mac.",
-            )
-          : failure.reason === "unknown-calendar"
+        failure.reason === "invalid-request" && outdated(failure.protocol)
+          ? helperOutdated
+          : failure.reason === "not-authorized"
             ? toolError(
                 "orchestration_error",
-                "A selected calendar is no longer on this Mac. Tell the user to review the selection in Settings → MCP connections.",
+                "T3 Calendar Helper has no Full Access to Calendars on this Mac. Tell the user to connect Calendar in Settings → MCP connections on the Mac.",
               )
-            : failure.reason === "invalid-request"
-              ? toolError("invalid_request", "The calendar helper refused these bounds.")
-              : toolError(
+            : failure.reason === "unknown-calendar"
+              ? toolError(
                   "orchestration_error",
-                  "The calendar helper did not answer. Try again later.",
-                ),
+                  "A selected calendar is no longer on this Mac. Tell the user to review the selection in Settings → MCP connections.",
+                )
+              : failure.reason === "invalid-request"
+                ? toolError("invalid_request", "The calendar helper refused these bounds.")
+                : toolError(
+                    "orchestration_error",
+                    "The calendar helper did not answer. Try again later.",
+                  ),
       ),
     );
     if (!("events" in response)) {
@@ -567,6 +648,7 @@ const make = Effect.gen(function* () {
         "The calendar helper did not answer. Try again later.",
       );
     }
+    if (outdated(response.protocol)) return yield* helperOutdated;
     const mayWrite =
       changes === "allowed" &&
       caller.subagent !== true &&
@@ -575,7 +657,7 @@ const make = Effect.gen(function* () {
     const permitted = new Map(
       calendars.map((calendar) => [calendar.id, calendar.allowWrite === true]),
     );
-    return {
+    return withinResultBudget({
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       calendars: calendars.map(({ id, title, allowWrite }) => ({
         id,
@@ -594,7 +676,7 @@ const make = Effect.gen(function* () {
             : {}),
         })),
       truncated: response.events.truncated === true,
-    } satisfies ListEventsResult;
+    });
   });
 
   const writeUnavailable = () =>

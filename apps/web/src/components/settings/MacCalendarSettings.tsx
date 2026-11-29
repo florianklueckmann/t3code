@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   MAC_CALENDAR_CONNECT_ELSEWHERE_TEXT,
+  MAC_CALENDAR_HELPER_OUTDATED_TEXT,
   MAC_CALENDAR_UNSUPPORTED_TEXT,
   macCalendarAuthorizationText,
   macCalendarStatusText,
@@ -249,6 +250,9 @@ function MacCalendarDialog({
                 )}
               </div>
             )}
+            {inspected?.helperOutdated === true ? (
+              <p className="text-muted-foreground">{MAC_CALENDAR_HELPER_OUTDATED_TEXT}</p>
+            ) : null}
             {needsPrompt && !onHost ? (
               <p className="text-muted-foreground">{MAC_CALENDAR_CONNECT_ELSEWHERE_TEXT}</p>
             ) : null}
