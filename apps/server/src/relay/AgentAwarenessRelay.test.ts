@@ -1553,6 +1553,37 @@ describe("AgentAwarenessRelay", () => {
       }),
   );
 
+  it.effect("publishes a watch's blocking request before its task row reconciles", () =>
+    Effect.gen(function* () {
+      const botTasks: TestTask[] = [
+        {
+          taskId: BotTaskId.make("bot-task:watch-request"),
+          projectId: PROJECT_ID,
+          workThreadId: THREAD_ID,
+          status: "running",
+          resultRunId: null,
+          completedAt: null,
+          byHand: false,
+          watchPending: true,
+        },
+      ];
+      const { relay, currentShell, publications } = yield* makeTestRelay({ botTasks });
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(
+        currentShell,
+        shell({
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("watch-request"),
+            kind: "user_input",
+            createdAt: DateTime.makeUnsafe(NOW),
+          },
+        }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.at(-1)?.state?.phase, "waiting_for_input");
+    }).pipe(Effect.scoped),
+  );
+
   it.effect.each([
     { byHand: false, watch: false, quiet: false, needsYou: false, alerts: 0, held: 1 },
     { byHand: true, watch: false, quiet: false, needsYou: false, alerts: 1, held: 0 },

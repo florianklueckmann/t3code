@@ -671,7 +671,12 @@ export const make = Effect.gen(function* () {
         task.projectId !== thread.value.projectId
       )
         return state;
-      if (task.watchPending) return null;
+      if (
+        task.watchPending &&
+        state.phase !== "waiting_for_input" &&
+        state.phase !== "waiting_for_approval"
+      )
+        return null;
       if (
         (task.status === "cancelled" || task.status === "skipped" || task.quiet) &&
         task.resultRunId === thread.value.latestRunId

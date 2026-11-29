@@ -2409,6 +2409,69 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
   }).pipe(Effect.provide(layerDatabase)),
 );
 
+const startUnattendedWatch = Effect.fnUntraced(function* (services: Services) {
+  const { task: routine } = yield* services.routines.upsert({
+    ...routineInput({ type: "fixed_time", timeOfDay: "18:00" }),
+    bot: { botId, watch: true },
+  });
+  const { threadId } = yield* services.routines.runNow({ id: routine.id }, { requestedIn: null });
+  return threadId ?? assert.fail("no work thread");
+});
+
+it.effect("lets an agent discover an active watch run to cancel by task ID", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(START);
+    yield* seedProject;
+    const world = yield* makeThreadWorld;
+    yield* withServices(world, (services) =>
+      Effect.gen(function* () {
+        yield* attachBot(services);
+        const workThreadId = yield* startUnattendedWatch(services);
+        yield* world.update(workThreadId, { status: "running" });
+        yield* services.tasks.reconcile;
+        const { tasks: ownTasks } = yield* services.tasks.list({ workThreadId });
+        const task = ownTasks[0] ?? assert.fail("no watch task");
+        assert.equal(task.status, "running");
+
+        // t3_bot list_tasks forwards these filters. Its cancel_task takes the discovered ID.
+        const { tasks } = yield* services.tasks.list({ botId, projectId: campaign }, "agent");
+        assert.include(
+          tasks.map((entry) => entry.id),
+          task.id,
+        );
+      }),
+    );
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("keeps a watch task visible after the user answers its blocking request", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(START);
+    yield* seedProject;
+    const world = yield* makeThreadWorld;
+    yield* withServices(world, (services) =>
+      Effect.gen(function* () {
+        yield* attachBot(services);
+        const workThreadId = yield* startUnattendedWatch(services);
+        yield* world.update(workThreadId, { status: "running", blockingRequest: true });
+        yield* services.tasks.reconcile;
+        const { tasks: waiting } = yield* services.tasks.list({ botId });
+        const task = waiting[0] ?? assert.fail("the waiting watch is missing");
+        assert.equal(task.status, "waiting");
+
+        yield* world.update(workThreadId, { blockingRequest: false });
+        yield* services.tasks.reconcile;
+        assert.equal((yield* services.tasks.get(task.id)).status, "running");
+        const { tasks: resumed } = yield* services.tasks.list({ botId });
+        assert.include(
+          resumed.map((entry) => entry.id),
+          task.id,
+        );
+      }),
+    );
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
 it.effect("runs a dated preparation once and publishes its result to the home conversation", () =>
   Effect.gen(function* () {
     vi.stubEnv("TZ", "UTC");
@@ -2901,9 +2964,9 @@ it.effect.each([
     }).pipe(Effect.provide(layerDatabase)),
 );
 
-it.effect(
-  "a stop the provider does not answer shows on the task until a second cancel forces it",
-  () =>
+it.effect.each(["direct", "watch"] as const)(
+  "a stop the provider does not answer shows on the $0 task until a second cancel forces it",
+  (kind) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(START);
       yield* seedProject;
@@ -2911,11 +2974,16 @@ it.effect(
       yield* withServices(world, (services) =>
         Effect.gen(function* () {
           yield* attachBot(services);
-          const task = yield* services.tasks.start({
-            botId,
-            projectId: campaign,
-            prompt: "Summarize the last session.",
-          });
+          const task =
+            kind === "watch"
+              ? ((yield* services.tasks.list({
+                  workThreadId: yield* startUnattendedWatch(services),
+                })).tasks[0] ?? assert.fail("no watch task"))
+              : yield* services.tasks.start({
+                  botId,
+                  projectId: campaign,
+                  prompt: "Summarize the last session.",
+                });
           const workThreadId = task.workThreadId ?? assert.fail("no work thread");
           yield* world.update(workThreadId, { status: "running" });
           yield* Ref.set(world.unansweredStops, true);
@@ -2927,6 +2995,8 @@ it.effect(
             status: "running",
             detail: STOP_UNANSWERED,
           });
+          const { tasks } = yield* services.tasks.list({ botId });
+          assert.equal(tasks.find((entry) => entry.id === task.id)?.detail, STOP_UNANSWERED);
           assert.lengthOf(yield* world.commandsMatching(`thread.stop ${workThreadId}`), 1);
 
           yield* services.tasks.cancel({ taskId: task.id });

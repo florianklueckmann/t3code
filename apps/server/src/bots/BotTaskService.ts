@@ -185,13 +185,6 @@ const SHARING_BUSY_STATUSES: ReadonlySet<OrchestrationV2ThreadShell["status"]> =
 const writesFiles = (row: Pick<BotTaskRow, "origin" | "allow_changes" | "watch">) =>
   !isNoChangesTask(row) && row.watch !== 1;
 
-/**
- * An unattended watch run still at work shows nothing until its outcome. One that waits on the
- * user shows, since nobody else can unblock it.
- */
-const watchPending = (row: Pick<BotTaskRow, "watch" | "by_hand" | "status">) =>
-  row.watch === 1 && row.by_hand === 0 && (row.status === "accepted" || row.status === "running");
-
 /** Stable per task, so a retried dispatch names the same branch. */
 export const taskBranchName = (row: Pick<BotTaskRow, "task_id" | "title">) => {
   const slug = row.title
@@ -336,7 +329,10 @@ export class BotTaskService extends Context.Service<
       workThreadId?: ThreadId,
     ) => Effect.Effect<ReadonlyArray<BotTaskAwareness>, BotError>;
     readonly getResult: (input: BotTaskResultInput) => Effect.Effect<BotTaskResult, BotError>;
-    readonly list: (input: BotTaskListInput) => Effect.Effect<BotTaskListResult, BotError>;
+    readonly list: (
+      input: BotTaskListInput,
+      audience?: "cards" | "agent",
+    ) => Effect.Effect<BotTaskListResult, BotError>;
     readonly subscribeList: (input: BotTaskListInput) => Stream.Stream<BotTaskListResult, BotError>;
     readonly cancel: (
       input: BotCancelTaskInput,
@@ -620,6 +616,9 @@ const make = Effect.gen(function* () {
 
   const toSummary = (row: BotTaskSummaryRow) =>
     summaryFacts([row]).pipe(Effect.flatMap((facts) => summaryOf(row, facts)));
+
+  const pendingWatch = sql`(t.watch = 1 AND t.by_hand = 0 AND t.status IN ('accepted', 'running')
+    AND t.watch_surfaced = 0 AND t.stop_unanswered_run_id IS NULL)`;
 
   const summaryRows = sql`
     SELECT t.*, f.title AS diagnoses_title, f.work_thread_id AS diagnoses_work_thread_id
@@ -1349,17 +1348,16 @@ const make = Effect.gen(function* () {
         | "home_thread_id"
         | "work_thread_id"
         | "by_hand"
-        | "watch"
         | "quiet"
         | "status"
         | "result_run_id"
         | "completed_at"
-      > & { readonly acceptance_state: string | null }
+      > & { readonly acceptance_state: string | null; readonly watch_pending: number }
     >`
-      SELECT task_id, bot_id, project_id, home_thread_id, work_thread_id, by_hand, watch, quiet,
-        status, result_run_id, completed_at,
+      SELECT task_id, bot_id, project_id, home_thread_id, work_thread_id, by_hand, quiet,
+        ${pendingWatch} AS watch_pending, status, result_run_id, completed_at,
         json_extract(acceptance_json, '$.state') AS acceptance_state
-      FROM bot_tasks WHERE work_thread_id IS NOT NULL
+      FROM bot_tasks t WHERE work_thread_id IS NOT NULL
         AND ${
           workThreadId === undefined
             ? sql`(completed_at IS NULL OR completed_at >= ${cutoff})`
@@ -1377,7 +1375,7 @@ const make = Effect.gen(function* () {
               homeThreadId: ThreadId.make(row.home_thread_id),
               byHand: row.by_hand === 1,
               quiet: row.quiet === 1,
-              watchPending: watchPending(row),
+              watchPending: row.watch_pending === 1,
               needsYou: row.acceptance_state === "needs_you",
               workThreadId: ThreadId.make(row.work_thread_id),
               status: row.status as BotTaskStatus,
@@ -1494,27 +1492,27 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const list: BotTaskService["Service"]["list"] = Effect.fn("BotTaskService.list")(
-    function* (input) {
-      const rows = yield* sql<BotTaskSummaryRow>`
+  const list: BotTaskService["Service"]["list"] = Effect.fn("BotTaskService.list")(function* (
+    input,
+    audience = "cards",
+  ) {
+    const rows = yield* sql<BotTaskSummaryRow>`
         ${summaryRows}
         WHERE (${input.botId ?? null} IS NULL OR t.bot_id = ${input.botId ?? null})
           AND (${input.projectId ?? null} IS NULL OR t.project_id = ${input.projectId ?? null})
           AND (${input.homeThreadId ?? null} IS NULL OR t.home_thread_id = ${input.homeThreadId ?? null})
           AND ${
-            // A quiet or pending watch run is no card anywhere (see `watchPending`); its own
-            // thread still resolves to its task.
-            input.workThreadId === undefined
-              ? sql`t.quiet = 0
-                AND NOT (t.watch = 1 AND t.by_hand = 0 AND t.status IN ('accepted', 'running'))`
-              : sql`t.work_thread_id = ${input.workThreadId}`
+            input.workThreadId !== undefined
+              ? sql`t.work_thread_id = ${input.workThreadId}`
+              : audience === "agent"
+                ? sql`t.quiet = 0`
+                : sql`t.quiet = 0 AND NOT ${pendingWatch}`
           }
         ORDER BY t.created_at DESC, t.task_id DESC
         LIMIT ${LIST_LIMIT}
       `.pipe(Effect.mapError(storageError));
-      return { tasks: yield* toSummaries(rows) };
-    },
-  );
+    return { tasks: yield* toSummaries(rows) };
+  });
 
   const subscribeList: BotTaskService["Service"]["subscribeList"] = (input) =>
     Stream.unwrap(
@@ -1998,7 +1996,8 @@ const make = Effect.gen(function* () {
             : null;
         if (unanswered !== row.stop_unanswered_run_id) {
           yield* sql`
-            UPDATE bot_tasks SET stop_unanswered_run_id = ${unanswered}, updated_at = ${yield* nowIso}
+            UPDATE bot_tasks SET stop_unanswered_run_id = ${unanswered},
+              watch_surfaced = watch_surfaced OR (watch = 1 AND ${unanswered} IS NOT NULL), updated_at = ${yield* nowIso}
             WHERE task_id = ${row.task_id} AND completed_at IS NULL
           `.pipe(Effect.mapError(storageError));
           yield* publish(row);
@@ -2024,6 +2023,7 @@ const make = Effect.gen(function* () {
             const ended = yield* sql`
               UPDATE bot_tasks
               SET status = ${status},
+                  watch_surfaced = watch_surfaced OR (watch = 1 AND ${status} = 'waiting'),
                   detail = CASE WHEN ${status === "completed" ? 1 : 0} = 1 THEN NULL
                     ELSE COALESCE(${status === "failed" ? (shell?.lastError?.slice(0, 1000) ?? null) : null}, detail) END,
                   result_run_id = ${terminal ? (shell?.latestRunId ?? null) : row.result_run_id},

@@ -65,10 +65,13 @@ const read = Effect.fn("mcp.bot.read")(function* (input: BotToolInput) {
   }
   if (input.action === "list_tasks") {
     const tasks = yield* BotTaskService.BotTaskService;
-    const listed = tasks.list({
-      ...(input.botId === undefined ? {} : { botId: input.botId }),
-      ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
-    });
+    const listed = tasks.list(
+      {
+        ...(input.botId === undefined ? {} : { botId: input.botId }),
+        ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+      },
+      "agent",
+    );
     return { tasks: (yield* listed.pipe(Effect.mapError(botFailure))).tasks.map(agentTask) };
   }
   if (input.action === "list") {

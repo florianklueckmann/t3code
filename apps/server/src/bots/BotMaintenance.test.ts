@@ -429,6 +429,7 @@ it.effect(
     Effect.gen(function* () {
       yield* seed;
       const bots = yield* BotDatabase.BotDatabase;
+      yield* bots`ALTER TABLE bot_tasks DROP COLUMN watch_surfaced`;
       yield* bots`ALTER TABLE bot_tasks DROP COLUMN stop_unanswered_run_id`;
       yield* bots`DROP INDEX idx_bot_tasks_open_direct`;
       yield* bots`ALTER TABLE bots DROP COLUMN task_limit`;
@@ -481,7 +482,7 @@ it.effect(
         readonly migration_id: number;
         readonly name: string;
       }>`SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
-      assert.deepEqual(history.slice(-24), [
+      assert.deepEqual(history.slice(10), [
         { migration_id: 11, name: "BotMaintenance" },
         { migration_id: 12, name: "BotMaintenanceReceipts" },
         { migration_id: 13, name: "BotMaintenanceNightly" },
@@ -506,6 +507,7 @@ it.effect(
         { migration_id: 32, name: "BotWorktreeSlots" },
         { migration_id: 33, name: "DeletedBotHomes" },
         { migration_id: 34, name: "BotTaskStopUnanswered" },
+        { migration_id: 35, name: "BotWatchSurfaced" },
       ]);
       const maintenance = yield* BotMaintenance.BotMaintenance;
       const view = yield* maintenance.get(scope);
