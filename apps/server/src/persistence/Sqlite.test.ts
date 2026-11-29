@@ -216,6 +216,7 @@ it.effect.each(
             [33, "DeletedBotHomes"],
             [34, "BotTaskStopUnanswered"],
             [35, "BotWatchSurfaced"],
+            [36, "BotWatchDecision"],
           ],
         );
         return { ...current, botHistory };

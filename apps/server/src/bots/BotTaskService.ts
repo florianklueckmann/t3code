@@ -124,6 +124,8 @@ interface BotTaskRow {
   readonly watch: number;
   /** 1 once a watch run ended with nothing new: no card, no unread mark, no alert. */
   readonly quiet: number;
+  /** A finished watch run's BotWatch.recordedDecision; null for other tasks and unfinished runs. */
+  readonly watch_decision: string | null;
   /** The branch of a writing task's own worktree; null for one in the project folder. */
   readonly branch: string | null;
   /** The branch the task named to start from; null starts from the default branch. */
@@ -1011,6 +1013,7 @@ const make = Effect.gen(function* () {
     by_hand: 0,
     watch: input.occurrence?.watch === true ? 1 : 0,
     quiet: 0,
+    watch_decision: null,
     branch: null,
     base_branch: null,
     worktree_state: null,
@@ -1485,9 +1488,14 @@ const make = Effect.gen(function* () {
           : row.acceptance_json !== null
             ? Acceptance.readResultReport(result.text)
             : result;
+      const shown =
+        row.watch_decision === "update" && text !== ""
+          ? `${BotWatch.UPDATE_HEADING}\n\n${text}`
+          : text;
       return {
         task,
-        result: text === "" ? { state: "empty", runId } : { state: "available", runId, text },
+        result:
+          text === "" ? { state: "empty", runId } : { state: "available", runId, text: shown },
       };
     },
   );
@@ -1894,12 +1902,22 @@ const make = Effect.gen(function* () {
       },
       runId,
     );
-    const posts = yield* sql<{ readonly occasion_key: string }>`
-      SELECT occasion_key FROM bot_watch_posts WHERE scheduled_task_id = ${row.scheduled_task_id}
+    const posts = yield* sql<{
+      readonly occasion_key: string;
+      readonly items_json: string;
+      readonly posted_at: string;
+    }>`
+      SELECT occasion_key, items_json, posted_at FROM bot_watch_posts
+      WHERE scheduled_task_id = ${row.scheduled_task_id} ORDER BY posted_at, task_id
     `.pipe(Effect.mapError(storageError));
     return BotWatch.decideWatch(
       result.state === "available" ? BotWatch.readWatchReport(result.text).report : null,
-      posts.map((post) => post.occasion_key),
+      posts.map((post) => ({
+        occasionKey: post.occasion_key,
+        items: BotWatch.decodeItems(post.items_json),
+        postedAt: post.posted_at,
+      })),
+      yield* nowIso,
     );
   });
 
@@ -2029,6 +2047,7 @@ const make = Effect.gen(function* () {
                   result_run_id = ${terminal ? (shell?.latestRunId ?? null) : row.result_run_id},
                   completed_at = ${terminal ? now : null},
                   quiet = ${watch?._tag === "quiet" && row.by_hand === 0 ? 1 : 0},
+                  watch_decision = ${watch === null ? null : BotWatch.recordedDecision(watch)},
                   acceptance_json = ${acceptance === null ? null : encodeAcceptance(acceptance)},
                   stop_unanswered_run_id = CASE WHEN ${terminal ? 1 : 0} = 1 THEN NULL
                     ELSE stop_unanswered_run_id END,

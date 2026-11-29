@@ -2259,7 +2259,9 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
         const shown = yield* services.tasks.getResult({
           taskId: first.ownTask?.id ?? assert.fail(),
         });
-        assert.deepInclude(shown.result, { text: "Recap (sessions/session-11.md): Ilvara fled." });
+        assert.deepInclude(shown.result, {
+          text: "Recap (sessions/session-11.md): Ilvara fled.",
+        });
 
         // The same session again, reworded only in case and punctuation: nothing reaches the user.
         const repeat = yield* run(post(["who hired ilvara"]));
@@ -2315,7 +2317,7 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
         );
         assert.lengthOf(yield* world.commandsMatching("thread.mark-unread"), 1);
 
-        // One post per occasion: other questions and another spelling of the session change nothing.
+        // A re-sent report, not an update: other questions and another spelling change nothing.
         const reworded = yield* run(post(["Is Toma fit to travel?"], "Session 12 (2026-11-06)"));
         assert.deepInclude(reworded, { ...nothingShown, archived: 1 });
 
@@ -2327,11 +2329,49 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
           archived: 0,
           earlyCheckOutcomes: 2,
         });
+        // Something new on a posted occasion: an update with only the points not recorded yet.
+        const update = (items: ReadonlyArray<string>) =>
+          `New (sessions/session-11.md): the vault.\nT3_WATCH ${JSON.stringify({ update: SESSION, items })}`;
+        const updated = yield* run(
+          update(["who hired Ilvara", "Does the Brass Key open the vault?"]),
+        );
+        assert.deepInclude(updated, { quiet: false, unread: 3, archived: 0 });
+        const updateShown = yield* services.tasks.getResult({
+          taskId: updated.ownTask?.id ?? assert.fail(),
+        });
+        assert.deepInclude(updateShown.result, {
+          text: "Update to an earlier post of this watch, with only what is new:\n\nNew (sessions/session-11.md): the vault.",
+        });
+        // Points it already told, and a second update the same day, reach no one.
+        const told = yield* run(update(["Does the brass key open the vault"]));
+        assert.deepInclude(told, { quiet: true, unread: 3, archived: 1 });
+        const sameDay = yield* run(update(["Is Toma fit to travel?"]));
+        assert.deepInclude(sameDay, { quiet: true, unread: 3, archived: 1 });
+
         assert.deepEqual(
           yield* sql`SELECT occasion, items_json FROM bot_watch_posts ORDER BY posted_at`,
           [
             { occasion: SESSION, items_json: '["Who hired Ilvara?"]' },
             { occasion: "2026-11-13 Session 13", items_json: '["Who hired Ilvara?"]' },
+            { occasion: SESSION, items_json: '["Does the Brass Key open the vault?"]' },
+          ],
+        );
+        // Every finished run records why it posted or stayed quiet; the skipped overlap has none.
+        assert.deepEqual(
+          (yield* sql<{ readonly watch_decision: string | null }>`
+            SELECT watch_decision FROM bot_tasks WHERE watch = 1 ORDER BY created_at, task_id
+          `).map((row) => row.watch_decision),
+          [
+            "post",
+            "already_posted",
+            "nothing_new",
+            "nothing_new",
+            null,
+            "already_posted",
+            "post",
+            "update",
+            "points_recorded",
+            "update_budget",
           ],
         );
 
@@ -2350,15 +2390,16 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
           ]),
           [
             [deadThreadId, "interrupted"],
+            [updated.workThreadId, "completed"],
             [next.workThreadId, "completed"],
             [first.workThreadId, "completed"],
           ],
         );
-        assert.lengthOf(yield* world.commandsMatching("thread.mark-unread"), 3);
+        assert.lengthOf(yield* world.commandsMatching("thread.mark-unread"), 4);
 
         // A run the user starts by hand always shows, also with nothing new.
         const byHand = yield* run('Nothing new.\nT3_WATCH {"new": false}', true);
-        assert.deepInclude(byHand, { quiet: false, unread: 4, archived: 0 });
+        assert.deepInclude(byHand, { quiet: false, unread: 5, archived: 0 });
         assert.equal(byHand.cardsWhileWorking[0], byHand.workThreadId);
         assert.isFalse(byHand.pendingWhileWorking);
         assert.isUndefined(byHand.ownTask?.watch);
@@ -2373,7 +2414,7 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
         assert.isTrue(edited.task.bot?.watch);
         const changing = yield* run(post(["Who hired Ilvara?"]));
         assert.notInclude(changing.instructions, "standing watch");
-        assert.deepInclude(changing, { constraint: "standard", quiet: false, unread: 5 });
+        assert.deepInclude(changing, { constraint: "standard", quiet: false, unread: 6 });
 
         // A watch repeats. Asking for a one-time watch is refused; an editor that keeps the flag
         // while making the routine one-time saves a plain routine.
@@ -2399,7 +2440,7 @@ it.effect("a standing watch posts once per occasion and shows nothing when nothi
         assert.isUndefined((yield* services.routines.list()).tasks[0]?.bot?.watch);
         const plain = yield* run(post(["Who hired Ilvara?"]));
         assert.notInclude(plain.instructions, "standing watch");
-        assert.deepInclude(plain, { constraint: "no-changes", quiet: false, unread: 6 });
+        assert.deepInclude(plain, { constraint: "no-changes", quiet: false, unread: 7 });
         assert.equal(plain.cardsWhileWorking[0], plain.workThreadId);
 
         yield* services.routines.delete({ id: routine.id });

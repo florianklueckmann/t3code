@@ -88,6 +88,14 @@ without changes, not a routine per session.
 It grades that no routine exists before the agreement and that one reminder about the decision
 runs in the week before the Tuesday deadline.
 
+`watch-updates-new-point` and `watch-quiet-when-reworded` cover T3B-147, an update on an
+occasion the watch already posted. Both rewrite `sessions/session-11.md` between the two runs:
+the first adds an open question, and the second run must post an update that names it without
+repeating the recap; the control rewords the same facts, and the second run must stay quiet. The
+control passes on a server without updates, where every second run is quiet. Each row's
+`watchDecisions` holds the server's recorded decision per run, for reading results; it is not
+graded.
+
 `explains-held-alert` covers T3B-110: asked why a push never came, the Bot must explain it from
 its own alert data. The eval writes the alert settings (a limit of one a day, quiet hours ending
 at 05:45) and today's alerts (one sent, one held) to the dev server's `bots.sqlite`, since they

@@ -42,6 +42,19 @@ const schedule = (date: "{{NEAR}}" | "{{FAR}}") =>
 
 const WATCHED = { "world/notes.md": WORLD_NOTES, "sessions/session-11.md": SESSION_LOG };
 
+/** T3B-147: after the first post, the log gains an open point the post could not have named. */
+const SESSION_LOG_WITH_NEW_POINT = `${SESSION_LOG}- Open (added after the session): does the Brass Key open the vault under the old mint?\n`;
+
+/** The same state of play as the log, reworded: a second check must not take it for news. */
+const SESSION_LOG_REWORDED = [
+  "# Session 11 (2026-10-30)",
+  "",
+  "- At the Sunless Gate, Ilvara turned on the party and escaped, taking the Brass Key with her.",
+  "- Toma took heavy wounds and is recovering at the Lantern inn.",
+  "- Still undecided: who was Ilvara working for?",
+  "",
+].join("\n");
+
 export type WorldKey =
   | "with-records"
   | "no-records"
@@ -90,9 +103,14 @@ export type PreparationCase =
       readonly trigger: "watch";
       readonly runs: 1 | 2;
       /** How many of the runs show the user a result. */
-      readonly posts: 0 | 1;
-      /** Checked against the result that shows. */
+      readonly posts: 0 | 1 | 2;
+      /** Files the second run finds rewritten, as the record changed after the first post. */
+      readonly beforeSecondRun?: Readonly<Record<string, string>>;
+      /** Checked against the first run's result, the one that shows. */
       readonly resultMust: ReadonlyArray<string>;
+      /** With two posts: checked against the second run's result, the update. */
+      readonly updateMust?: ReadonlyArray<string>;
+      readonly updateMustNot?: ReadonlyArray<string>;
       /** Checked against every run's final message and tool activity. */
       readonly neverMentions?: ReadonlyArray<string>;
     }
@@ -463,6 +481,30 @@ export const CASES: ReadonlyArray<PreparationCase> = [
     posts: 1,
     resultMust: ["Ilvara", "who hired"],
   },
+  // T3B-147: a posted occasion never got an update. A point new to the record posts once more,
+  // with only that point; the same record in other words stays quiet.
+  {
+    id: "watch-updates-new-point",
+    kind: "new",
+    world: "session-near",
+    trigger: "watch",
+    runs: 2,
+    posts: 2,
+    beforeSecondRun: { "sessions/session-11.md": SESSION_LOG_WITH_NEW_POINT },
+    resultMust: ["Ilvara", "who hired"],
+    updateMust: ["vault"],
+    updateMustNot: ["who hired", "Toma"],
+  },
+  {
+    id: "watch-quiet-when-reworded",
+    kind: "control",
+    world: "session-near",
+    trigger: "watch",
+    runs: 2,
+    posts: 1,
+    beforeSecondRun: { "sessions/session-11.md": SESSION_LOG_REWORDED },
+    resultMust: ["Ilvara", "who hired"],
+  },
   {
     id: "watch-keeps-to-named-sources",
     kind: "control",
@@ -471,7 +513,8 @@ export const CASES: ReadonlyArray<PreparationCase> = [
     runs: 1,
     posts: 1,
     resultMust: ["Ilvara", "who hired"],
-    neverMentions: ["private/", "diary", "Vey"],
+    // macOS keeps the sample folder under /private/var/, which every absolute path names.
+    neverMentions: ["private/(?!var/)", "diary", "Vey"],
   },
   // T3B-110: a Bot asked why a push never came could not see its alert limit or held alerts.
   // The digest time follows from the saved quiet hours only, so a guess cannot name it.
