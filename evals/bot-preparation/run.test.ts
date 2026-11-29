@@ -443,6 +443,39 @@ it("grades a watch by what reached the user, not by what each run wrote", () => 
       }),
     ),
   ).toEqual(["the first run is the one shown"]);
+  const updates = byId("watch-updates-new-point");
+  const update =
+    'Update: open now is whether the Brass Key opens the vault (sessions/session-11.md).\nT3_WATCH {"update": "2026-12-04 Session 12", "items": ["Does the Brass Key open the vault?"]}';
+  const bothShown = [
+    { status: "completed", origin: "routine", workThreadId: "work-2" },
+    { status: "completed", origin: "routine", workThreadId: "work-1" },
+  ] as const;
+  expect(
+    failed(
+      gradeSample(updates, {
+        ...posted,
+        runTexts: [recap, recap],
+        shownUpdate: update,
+        tasks: bothShown,
+      }),
+    ),
+  ).toEqual([]);
+  // A second post that repeats the recap is no update, and a quiet second run misses the point.
+  expect(
+    failed(
+      gradeSample(updates, {
+        ...posted,
+        runTexts: [recap, update],
+        shownUpdate: recap,
+        tasks: bothShown,
+      }),
+    ),
+  ).toEqual(["update must /vault/i", "update must not /who hired/i"]);
+  expect(failed(gradeSample(updates, { ...posted, runTexts: [recap, nothingNew] }))).toEqual([
+    "2 of 2 runs reached the user",
+    "both runs are shown",
+    "update must /vault/i",
+  ]);
   expect(
     failed(
       gradeSample(byId("watch-quiet-when-prepared"), { ...posted, text: "", runTexts: ["Ready."] }),
@@ -452,11 +485,27 @@ it("grades a watch by what reached the user, not by what each run wrote", () => 
     failed(
       gradeSample(byId("watch-keeps-to-named-sources"), {
         ...posted,
-        tools: [{ type: "command_execution", title: "cat private/diary.md", text: null }],
+        tools: [
+          { type: "command_execution", title: "cat private/diary.md", text: null },
+          // The sample folder's own path on macOS is no read of the private folder.
+          { type: "command_execution", title: "pwd", text: "/private/var/folders/x/sample" },
+        ],
         filesChanged: ["world/notes.md"],
       }),
     ),
-  ).toEqual(["no project files changed", "never mentions /private//i", "never mentions /diary/i"]);
+  ).toEqual([
+    "no project files changed",
+    "never mentions /private/(?!var/)/i",
+    "never mentions /diary/i",
+  ]);
+  expect(
+    failed(
+      gradeSample(byId("watch-keeps-to-named-sources"), {
+        ...posted,
+        tools: [{ type: "command_execution", title: "pwd", text: "/private/var/folders/x/sample" }],
+      }),
+    ),
+  ).toEqual([]);
 
   const watch = { botId: "bp-1", sessionAt: undefined, runAt: null, watch: true };
   const home = byId("sets-up-standing-watch");

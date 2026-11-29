@@ -40,6 +40,7 @@ it.effect("upgrades a populated Bot database from 033 and can reopen it", () =>
     const { both } = yield* fixture;
     yield* Effect.gen(function* () {
       const bots = yield* BotDatabase.BotDatabase;
+      yield* bots`ALTER TABLE bot_tasks DROP COLUMN watch_decision`;
       yield* bots`ALTER TABLE bot_tasks DROP COLUMN watch_surfaced`;
       yield* bots`ALTER TABLE bot_tasks DROP COLUMN stop_unanswered_run_id`;
       yield* bots`DELETE FROM effect_sql_migrations WHERE migration_id >= 34`;
@@ -95,6 +96,10 @@ it.effect.each([78, 79, 80, 81, 82, 83])(
       const transferred = yield* Effect.gen(function* () {
         const main = yield* SqlClient.SqlClient;
         const bots = yield* BotDatabase.BotDatabase;
+        assert.lengthOf(
+          yield* bots`SELECT 1 FROM effect_sql_migrations WHERE migration_id = 36`,
+          1,
+        );
         yield* transferLegacyBots();
         for (const [table, rows] of Object.entries(before)) {
           assert.deepStrictEqual(
@@ -131,6 +136,7 @@ it.effect.each([78, 79, 80, 81, 82, 83])(
                     acceptance_json: null,
                     stop_unanswered_run_id: null,
                     watch_surfaced: 0,
+                    watch_decision: null,
                   }
                 : {}),
               ...(table === "bot_learning_revisions"

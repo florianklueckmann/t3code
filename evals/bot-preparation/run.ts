@@ -30,6 +30,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { withRpc } from "../shared/devServerRpc.ts";
 import {
   type BotModelSelection,
   type Call,
@@ -74,8 +75,11 @@ export interface SampleRun {
   readonly text: string;
   /** A watch case: each run's final message in order, as the work thread holds it. */
   readonly runTexts?: ReadonlyArray<string>;
+  readonly shownUpdate?: string;
   /** A watch case: each run's work thread, in the same order. */
   readonly runThreads?: ReadonlyArray<string>;
+  /** A watch case: the server's recorded decision per run, in the same order. Not graded. */
+  readonly watchDecisions?: ReadonlyArray<string | null>;
   readonly tools: ReadonlyArray<ToolActivity>;
   readonly tasks: ReadonlyArray<
     Pick<
@@ -203,6 +207,13 @@ export const gradeSample = (testCase: PreparationCase, run: SampleRun) => {
     // The result graded below is the first run's, so that run must be the one that shows.
     if (testCase.posts === 1)
       add("the first run is the one shown", run.tasks[0]?.workThreadId === run.runThreads?.[0]);
+    // `list_tasks` lists the newest first.
+    if (testCase.posts === 2)
+      add(
+        "both runs are shown",
+        run.tasks.map((task) => task.workThreadId).join() ===
+          [...(run.runThreads ?? [])].reverse().join(),
+      );
     add(
       "every run ended with a watch report",
       runTexts.length === testCase.runs && runTexts.every((text) => /\bT3_WATCH \{/.test(text)),
@@ -210,6 +221,11 @@ export const gradeSample = (testCase: PreparationCase, run: SampleRun) => {
     add("no turn in the home conversation", run.homeRuns === 0);
     for (const p of testCase.resultMust)
       add(`result must /${p}/i`, new RegExp(p, "i").test(run.text));
+    const update = run.shownUpdate ?? "";
+    for (const p of testCase.updateMust ?? [])
+      add(`update must /${p}/i`, new RegExp(p, "i").test(update));
+    for (const p of testCase.updateMustNot ?? [])
+      add(`update must not /${p}/i`, !new RegExp(p, "i").test(update));
     const seen = [...runTexts, ...run.tools.map((tool) => `${tool.title} ${tool.text}`)];
     for (const p of testCase.neverMentions ?? [])
       add(`never mentions /${p}/i`, !seen.some((text) => new RegExp(p, "i").test(text)));
@@ -397,6 +413,25 @@ const enableDiagnosis = (baseDir: string, homeThreadId: string, now: string) => 
   }
 };
 
+/** What the server decided for each watch run, for reading results; null where it has no record. */
+const readWatchDecisions = (baseDir: string, workThreadIds: ReadonlyArray<string>) => {
+  const db = new NodeSqlite.DatabaseSync(NodePath.join(baseDir, "userdata", "bots.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    const read = db.prepare("SELECT watch_decision FROM bot_tasks WHERE work_thread_id = ?");
+    return workThreadIds.map((id) => {
+      const decision = read.get(id)?.["watch_decision"];
+      return typeof decision === "string" ? decision : null;
+    });
+  } catch {
+    // A server that predates the record.
+    return workThreadIds.map(() => null);
+  } finally {
+    db.close();
+  }
+};
+
 /**
  * Saves the user's alert settings and today's alert decisions. Neither has an MCP write, so the
  * eval writes the rows the server reads. `day` is the server's local date, this machine's.
@@ -483,7 +518,8 @@ const runSample = Effect.fn("botPreparation.runSample")(function* (
       text.replaceAll("{{NEAR}}", dayIn(2)).replaceAll("{{FAR}}", dayIn(30)),
     );
   }
-  const before = snapshot(root);
+  // A watch case's rewrites between runs are the world's, not changes the runs made.
+  const before = new Map(snapshot(root));
   const project = yield* call(
     "t3_project_create",
     { title: PROJECT_TITLE, workspaceRoot: root },
@@ -532,6 +568,11 @@ const runSample = Effect.fn("botPreparation.runSample")(function* (
     const threads: Array<string> = [];
     const activity: Array<ToolActivity> = [];
     for (let index = 0; index < testCase.runs; index += 1) {
+      if (index === 1)
+        for (const [file, text] of Object.entries(testCase.beforeSecondRun ?? {})) {
+          NodeFS.writeFileSync(NodePath.join(root, file), text);
+          before.set(file, text);
+        }
       const run = yield* call(
         "run_scheduled_task_now",
         { taskId: routine.scheduledTaskId },
@@ -669,10 +710,25 @@ const runSample = Effect.fn("botPreparation.runSample")(function* (
     { action: "read", botId },
     Schema.Struct({ bot: BotDetail }),
   );
+  const updateTask =
+    testCase.trigger === "watch" && testCase.posts === 2
+      ? tasks.find((task) => task.workThreadId === runThreads?.[1])
+      : undefined;
+  const shownUpdate =
+    updateTask === undefined
+      ? undefined
+      : yield* withRpc(options.baseDir, (rpc) =>
+          rpc["bots.getTaskResult"]({ taskId: updateTask.id }).pipe(
+            Effect.map(({ result }) => (result.state === "available" ? result.text : "")),
+          ),
+        );
   const run: SampleRun = {
+    ...(shownUpdate === undefined ? {} : { shownUpdate }),
     text,
     ...(runTexts === undefined ? {} : { runTexts }),
-    ...(runThreads === undefined ? {} : { runThreads }),
+    ...(runThreads === undefined
+      ? {}
+      : { runThreads, watchDecisions: readWatchDecisions(options.baseDir, runThreads) }),
     tools,
     tasks: tasks.map(
       ({

@@ -327,9 +327,12 @@ per occasion. Each run checks the sources its brief names.
   learn from it. A scheduled run skipped because the previous one was still
   working shows no card, unread mark or alert either.
 
-T3 Code records what a watch posted for each occasion, and a watch posts once
-per occasion: later runs on the same occasion stay quiet. To hear more about
-it, ask the Bot. **Run now** always shows its result, also when nothing is new.
+T3 Code records what a watch posted for each occasion. A later run on the same
+occasion stays quiet unless it finds a point the earlier posts did not name,
+such as a new open question. Then it posts an update with only the new points,
+marked as an update to the earlier post. An occasion gets at most one update a
+day and three in all. To hear more about it, ask the Bot. **Run now** always
+shows its result, also when nothing is new.
 
 A watch only reads. It is a No changes routine with the limits above: the
 project's files, web search, and the read-only tools of the MCP connections you

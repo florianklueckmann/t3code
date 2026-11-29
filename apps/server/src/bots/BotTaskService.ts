@@ -83,8 +83,7 @@ import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import { isDirectHomeInput, isUserHomeInput, latestDirectHomeInput } from "./homeReturn.ts";
 
 const LIST_LIMIT = 50;
-/** Posts kept per watch; occasions older than these are long past. */
-const WATCH_POSTS_KEPT = 50;
+const WATCH_OCCASIONS_KEPT = 50;
 export const BOT_TASK_NOTIFY_COMMAND_PREFIX = "bot-task-notify:";
 const HOME_REMOVED = "Stopped because the Bot's Home was removed.";
 
@@ -124,6 +123,8 @@ interface BotTaskRow {
   readonly watch: number;
   /** 1 once a watch run ended with nothing new: no card, no unread mark, no alert. */
   readonly quiet: number;
+  /** A finished watch run's BotWatch.recordedDecision; null for other tasks and unfinished runs. */
+  readonly watch_decision: string | null;
   /** The branch of a writing task's own worktree; null for one in the project folder. */
   readonly branch: string | null;
   /** The branch the task named to start from; null starts from the default branch. */
@@ -1011,6 +1012,7 @@ const make = Effect.gen(function* () {
     by_hand: 0,
     watch: input.occurrence?.watch === true ? 1 : 0,
     quiet: 0,
+    watch_decision: null,
     branch: null,
     base_branch: null,
     worktree_state: null,
@@ -1473,6 +1475,16 @@ const make = Effect.gen(function* () {
         return { task, result: { state: "unavailable", reason: "thread_deleted" } };
       if (task.workThreadId === null) return { task, result: { state: "unavailable" } };
       const runId = RunId.make(row.result_run_id);
+      if (row.watch_decision === "update") {
+        const [post] = yield* sql<{ readonly items_json: string }>`
+          SELECT items_json FROM bot_watch_posts WHERE task_id = ${row.task_id}
+        `.pipe(Effect.mapError(storageError));
+        if (!post) return { task, result: { state: "unavailable" } };
+        const text = [BotWatch.UPDATE_HEADING, "", ...BotWatch.decodeItems(post.items_json)].join(
+          "\n",
+        );
+        return { task, result: { state: "available", runId, text } };
+      }
       const result = yield* readSavedResult(
         { projectId: task.projectId, workThreadId: task.workThreadId },
         runId,
@@ -1894,12 +1906,22 @@ const make = Effect.gen(function* () {
       },
       runId,
     );
-    const posts = yield* sql<{ readonly occasion_key: string }>`
-      SELECT occasion_key FROM bot_watch_posts WHERE scheduled_task_id = ${row.scheduled_task_id}
+    const posts = yield* sql<{
+      readonly occasion_key: string;
+      readonly items_json: string;
+      readonly posted_at: string;
+    }>`
+      SELECT occasion_key, items_json, posted_at FROM bot_watch_posts
+      WHERE scheduled_task_id = ${row.scheduled_task_id} ORDER BY posted_at, task_id
     `.pipe(Effect.mapError(storageError));
     return BotWatch.decideWatch(
       result.state === "available" ? BotWatch.readWatchReport(result.text).report : null,
-      posts.map((post) => post.occasion_key),
+      posts.map((post) => ({
+        occasionKey: post.occasion_key,
+        items: BotWatch.decodeItems(post.items_json),
+        postedAt: post.posted_at,
+      })),
+      yield* nowIso,
     );
   });
 
@@ -2029,6 +2051,7 @@ const make = Effect.gen(function* () {
                   result_run_id = ${terminal ? (shell?.latestRunId ?? null) : row.result_run_id},
                   completed_at = ${terminal ? now : null},
                   quiet = ${watch?._tag === "quiet" && row.by_hand === 0 ? 1 : 0},
+                  watch_decision = ${watch === null ? null : BotWatch.recordedDecision(watch)},
                   acceptance_json = ${acceptance === null ? null : encodeAcceptance(acceptance)},
                   stop_unanswered_run_id = CASE WHEN ${terminal ? 1 : 0} = 1 THEN NULL
                     ELSE stop_unanswered_run_id END,
@@ -2046,9 +2069,9 @@ const make = Effect.gen(function* () {
             `;
             yield* sql`
               DELETE FROM bot_watch_posts WHERE scheduled_task_id = ${row.scheduled_task_id}
-                AND task_id NOT IN (
-                  SELECT task_id FROM bot_watch_posts WHERE scheduled_task_id = ${row.scheduled_task_id}
-                  ORDER BY posted_at DESC, task_id DESC LIMIT ${WATCH_POSTS_KEPT})
+                AND occasion_key NOT IN (
+                  SELECT occasion_key FROM bot_watch_posts WHERE scheduled_task_id = ${row.scheduled_task_id}
+                  GROUP BY occasion_key ORDER BY MAX(posted_at) DESC, occasion_key DESC LIMIT ${WATCH_OCCASIONS_KEPT})
             `;
           }),
         )
