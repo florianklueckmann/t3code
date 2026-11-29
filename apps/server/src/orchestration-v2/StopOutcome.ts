@@ -26,7 +26,10 @@ export type InterruptRequest = Extract<
   { readonly type: "run_interrupt_request" }
 >;
 type StopFields = Partial<
-  Pick<InterruptRequest, "attributedStop" | "backgroundStoppedAt" | "targetedItemIds">
+  Pick<
+    InterruptRequest,
+    "attributedStop" | "backgroundStoppedAt" | "targetedItemIds" | "unresponsiveAt"
+  >
 >;
 type RequestUpdate = Omit<
   Extract<OrchestrationV2DomainEvent, { readonly type: "turn-item.updated" }>,
@@ -93,7 +96,7 @@ export const fenceFields = (
   commandId: CommandId,
   reached: OrchestrationV2StopReach,
   now: DateTime.Utc,
-): StopFields & Pick<Partial<InterruptRequest>, "unresponsiveAt"> => ({
+): StopFields => ({
   ...attribution(commandId, reached),
   ...(reached === "nothing" ? {} : { unresponsiveAt: now }),
 });
@@ -101,6 +104,7 @@ export const fenceFields = (
 /**
  * What a Stop that interrupts a run writes on its request besides the request itself: the Bot
  * task's claim, what an earlier request of the run recorded, and the background items it targets.
+ * A Stop the run already left unanswered stays unanswered, so the thread keeps offering Force stop.
  */
 export function interruptRequestFields(
   commandId: CommandId,
@@ -120,6 +124,7 @@ export function interruptRequestFields(
     ...(earlier?.backgroundStoppedAt === undefined
       ? {}
       : { backgroundStoppedAt: earlier.backgroundStoppedAt }),
+    ...(earlier?.unresponsiveAt === undefined ? {} : { unresponsiveAt: earlier.unresponsiveAt }),
     ...(targeted.size === 0 ? {} : { targetedItemIds: [...targeted] }),
   };
 }

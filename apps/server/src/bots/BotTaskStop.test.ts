@@ -882,6 +882,35 @@ it.effect.each(["natural completion", "Force stop"] as const)(
     }),
 );
 
+it.effect.each(["retry exhaustion", "explicit timeout"] as const)(
+  "a distinct second Stop keeps Force stop available after %s",
+  (failure) =>
+    Effect.gen(function* () {
+      const { threadId, dispatchStop, botKey } = yield* reviewThread(
+        failure === "explicit timeout"
+          ? "distinct-second-stop:explicit-timeout"
+          : "distinct-second-stop",
+      );
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-turn.start"],
+        reason: "fixture has already projected the run",
+      });
+      yield* dispatchStop(botKey);
+      for (const delay of failure === "explicit timeout" ? [0] : [0, 100, 200, 400, 800]) {
+        yield* TestClock.adjust(delay);
+        yield* worker.drain();
+      }
+      assert.isDefined((yield* readTaskStatus(threadId)).stop?.unresponsiveAt);
+      yield* dispatchStop("user-stop:distinct-after-exhaustion");
+      const { status, stop } = yield* readTaskStatus(threadId);
+      assert.equal(status, "running");
+      assert.isDefined(stop?.unresponsiveAt, "a second Stop removed the Force stop option");
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each(["accepted", "rejected"] as const)(
   "a previously %s timeout receipt preserves the final transport error",
   (receiptStatus) =>
