@@ -162,6 +162,7 @@ export interface EventSinkV2Shape {
   /** Commits only if the full provider row equals expected; some writers do not advance updatedAt. */
   readonly writeIfProviderThreadUnchanged: (input: {
     readonly expected: OrchestrationV2ProviderThread;
+    readonly onlyWhileSelectedBy?: ThreadId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   }) => Effect.Effect<
     {
@@ -697,6 +698,10 @@ const layerBase: Layer.Layer<
           SELECT payload_json
           FROM orchestration_v2_projection_provider_threads
           WHERE provider_thread_id = ${input.expected.id}
+            AND (${input.onlyWhileSelectedBy ?? null} IS NULL OR provider_thread_id = (
+              SELECT active_provider_thread_id FROM orchestration_v2_projection_threads
+              WHERE thread_id = ${input.onlyWhileSelectedBy ?? null}
+            ))
           LIMIT 1
         `,
         expectedJson,

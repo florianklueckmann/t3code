@@ -515,6 +515,9 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     turn: ProviderAdapter.ProviderAdapterV2SteerInput,
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> = () => Effect.void,
   extraAdapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]> = [],
+  wrapProjectionStore?: NonNullable<
+    Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2]
+  >["wrapProjectionStore"],
 ) {
   const driver = ProviderDriverKind.make(nativeGoals === undefined ? "codex" : "opencode");
   const cwd = yield* checkpointWorkspace(name);
@@ -652,7 +655,10 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   const layer = ProviderReplayHarness.layerWithRegistry(
     { name },
     ProviderAdapterRegistry.layerFromAdapters([adapter, ...extraAdapters]),
-    { runEffectWorker: false },
+    {
+      runEffectWorker: false,
+      ...(wrapProjectionStore === undefined ? {} : { wrapProjectionStore }),
+    },
   );
   const startFirstTurn = Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2688,6 +2694,172 @@ it.effect.each(
         );
       }).pipe(Effect.provide(layer));
     }),
+);
+
+it.effect.each([{ check: "terminal selection", session: "alive" }] as const)(
+  "cross-provider restart Stop: $check (original session $session)",
+  ({ check }) =>
+    Effect.gen(function* () {
+      const settlementRead = yield* Deferred.make<void>();
+      const { started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        `handoff-stop-${check.replaceAll(" ", "-")}`,
+        true,
+        true,
+        Effect.void,
+        true,
+        undefined,
+        undefined,
+        [claudeAdapter],
+        (store) => ({
+          ...store,
+          getThreadRecords: (threadId, records, scope) =>
+            store
+              .getThreadRecords(threadId, records, scope)
+              .pipe(
+                Effect.tap(() =>
+                  scope?.providerTurnThreadIds === undefined
+                    ? Effect.void
+                    : Deferred.succeed(settlementRead, undefined),
+                ),
+              ),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = yield* startFirstTurn;
+        const first = started[0]!;
+        const oldThread = first.providerThread;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("restart-to-claude"),
+          threadId,
+          messageId: MessageId.make("message:restart-to-claude"),
+          text: "restart on Claude",
+          attachments: [],
+          modelSelection: claudeSelection,
+          dispatchMode: { type: "restart_active", targetRunId: first.runId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const handedOff = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(handedOff.runs[0]?.status, "starting");
+        assert.notEqual(handedOff.runs[0]?.providerThreadId, oldThread.id);
+        assert.equal(handedOff.thread.activeProviderThreadId, handedOff.runs[0]?.providerThreadId);
+
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop"),
+          threadId,
+        });
+        yield* worker.drain();
+        yield* Deferred.await(settlementRead);
+        yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
+        const stopped = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(stopped.runs[0]?.status, "interrupted");
+        assert.equal(
+          stopped.thread.activeProviderThreadId,
+          handedOff.thread.activeProviderThreadId,
+        );
+        assert.equal(started.length, 1);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect("Stop terminal settlement preserves a provider selected after its guard read", () =>
+  Effect.gen(function* () {
+    const competingWriteCommitted = yield* Deferred.make<void>();
+    let writeCompetingSnapshot: Effect.Effect<void> | undefined;
+    const { started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "stop-terminal-settlement-selection-race",
+      true,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      undefined,
+      [],
+      (store) => ({
+        ...store,
+        getThreadRecords: (threadId, records, scope) =>
+          store.getThreadRecords(threadId, records, scope).pipe(
+            Effect.tap(() => {
+              if (
+                scope?.providerTurnThreadIds === undefined ||
+                writeCompetingSnapshot === undefined
+              ) {
+                return Effect.void;
+              }
+              const write = writeCompetingSnapshot;
+              writeCompetingSnapshot = undefined;
+              return write.pipe(
+                Effect.andThen(Deferred.succeed(competingWriteCommitted, undefined)),
+              );
+            }),
+          ),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const commands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const threadId = yield* startFirstTurn;
+      const first = started[0]!;
+      const otherThreadId = ProviderThreadId.make("provider-thread:competing-snapshot");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("restart"),
+        threadId,
+        messageId: MessageId.make("message:restart"),
+        text: "restart",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "restart_active", targetRunId: first.runId },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("stop"),
+        threadId,
+      });
+      const stopped = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(stopped.runs[0]?.status, "interrupted");
+      assert.equal(stopped.thread.activeProviderThreadId, first.providerThread.id);
+      assert.equal(stopped.providerThreads[0]?.status, "active");
+
+      writeCompetingSnapshot = Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("competing-provider-thread-update"),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...first.providerThread,
+                id: otherThreadId,
+                status: "idle",
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(threadId)).thread.activeProviderThreadId,
+          otherThreadId,
+        );
+      }).pipe(Effect.orDie);
+
+      yield* worker.drain();
+      yield* Deferred.await(competingWriteCommitted);
+      yield* commands.withLock(threadId, Effect.void);
+      const settled = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(settled.thread.activeProviderThreadId, otherThreadId);
+    }).pipe(Effect.provide(layer));
+  }),
 );
 
 // regression: #32891 a restart that arrives after the turn ended is lost
