@@ -131,10 +131,7 @@ final class EventKitStore: CalendarStore {
         // An occurrence of a series is written alone (`.thisEvent`); events with guests never.
         guard !event.hasAttendees, event.organizer == nil else { throw CalendarError.unsupportedEvent }
         guard snapshot(event)?.revision == target.revision else { throw CalendarError.eventChanged }
-        if target.checksOwnership,
-           !OwnershipNote.owns(
-               target, notes: event.notes, partOfSeries: event.hasRecurrenceRules || event.isDetached
-           ) {
+        if target.requiredMarker != nil, !OwnershipNote.owns(target, notes: event.notes) {
             throw CalendarError.eventNotOwned
         }
         return event

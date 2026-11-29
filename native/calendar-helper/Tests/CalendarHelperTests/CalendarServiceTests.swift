@@ -103,6 +103,9 @@ final class CalendarServiceTests: XCTestCase {
         result = try await reply(store, ["command": "mutate-event", "mutation": create])
         XCTAssertNotNil(result["mutation"])
         XCTAssertEqual(store.mutations, 1)
+        result = try await reply(store, ["command": "write-event", "mutation": create])
+        XCTAssertNotNil(result["mutation"])
+        XCTAssertEqual(store.mutations, 2)
     }
 
     @MainActor
@@ -332,6 +335,58 @@ final class CalendarServiceTests: XCTestCase {
         XCTAssertEqual(fields.notes, "")
     }
 
+    @MainActor
+    func testCreateRejectsAnUntilOutsideTheAllowedDateRangeBeforeCallingStore() async throws {
+        let store = FakeStore()
+        for until in ["2025-01-01", "2030-01-01"] {
+            let response = try await reply(store, [
+                "command": "write-event",
+                "mutation": [
+                    "kind": "create", "calendarId": selected.id, "marker": UUID().uuidString,
+                    "title": "Fixture", "range": range,
+                    "repeat": ["frequency": "daily", "until": until],
+                ],
+            ])
+            XCTAssertEqual(code(response), "invalidRequest", until)
+        }
+        XCTAssertEqual(store.mutations, 0)
+
+        // The same local dates the server allows, including the day before a spring-forward start.
+        let berlin = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        let utc = try XCTUnwrap(TimeZone(identifier: "Etc/UTC"))
+        for (until, first, zone, allowed) in [
+            ("2026-03-08", "2026-03-08T14:00:00Z", utc, true),
+            ("2028-03-08", "2026-03-08T14:00:00Z", utc, true),
+            ("2028-03-09", "2026-03-08T14:00:00Z", utc, false),
+            ("2026-03-07", "2026-03-08T14:00:00Z", utc, false),
+            ("2026-03-29", "2026-03-29T22:30:00Z", berlin, false),
+            ("2026-03-30", "2026-03-29T22:30:00Z", berlin, true),
+        ] {
+            let rule = try repeatRule(["frequency": "daily", "until": until])
+            XCTAssertEqual(rule.endsInTime(after: date(first), in: zone), allowed, "\(until) after \(first)")
+        }
+    }
+
+    func testUntilIncludesLateStartsOnTheFinalDay() throws {
+        let berlin = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        let repeatRule = try repeatRule(["frequency": "daily", "until": "2026-10-25"])
+        let end = try XCTUnwrap(repeatRule.rule(in: berlin)?.recurrenceEnd?.endDate)
+        // EventKit keeps the end in whole seconds, so a start is cut to whole seconds as well.
+        let late = try JSONDecoder().decode(CalendarMutation.TimeRange.self, from: JSONSerialization.data(withJSONObject: [
+            "start": "2026-10-25T23:59:59.5+01:00", "end": "2026-10-26T00:30:00+01:00",
+            "timeZone": "Europe/Berlin", "allDay": false,
+        ]))
+        XCTAssertGreaterThanOrEqual(end, late.start)
+        XCTAssertLessThan(end, date("2026-10-25T23:00:00Z"))
+    }
+
+    func testUntilUsesTheEndOfTheLocalDayWhenDSTSkipsMidnight() throws {
+        let santiago = try XCTUnwrap(TimeZone(identifier: "America/Santiago"))
+        let day = try XCTUnwrap(CalendarMutation.Repeat.lastDay("2026-09-06", in: santiago))
+        XCTAssertEqual(day.start, date("2026-09-06T04:00:00Z"))
+        XCTAssertEqual(day.end, date("2026-09-07T03:00:00Z"))
+    }
+
     func testRemindersBecomeAlarmsBeforeTheStart() throws {
         let fields = try decodeFields(["reminders": [30, 0, 30, 40_320]])
         XCTAssertEqual(fields.alarms?.map(\.relativeOffset), [0, -1_800, -2_419_200])
@@ -365,21 +420,34 @@ final class CalendarServiceTests: XCTestCase {
         XCTAssertNil(OwnershipNote.notes("", markers: []))
     }
 
-    func testOwnershipNeedsTheMarkerOrASeriesMarkerOnAnOccurrence() throws {
-        let marker = UUID()
-        let series = UUID()
-        let required = try target(["requiredMarker": marker.uuidString])
-        XCTAssertTrue(OwnershipNote.owns(required, notes: OwnershipNote.text(marker), partOfSeries: false))
-        XCTAssertTrue(OwnershipNote.owns(required, notes: "Agenda\n\n" + OwnershipNote.text(marker), partOfSeries: false))
-        XCTAssertFalse(OwnershipNote.owns(required, notes: OwnershipNote.text(series), partOfSeries: true))
-        XCTAssertFalse(OwnershipNote.owns(required, notes: nil, partOfSeries: false))
+    func testSanitizingInputDoesNotJoinTextIntoAnOwnershipMarker() throws {
+        let existing = UUID()
+        let inserted = UUID()
+        let input = "T3 Code cal\(OwnershipNote.text(UUID()))endar write: \(inserted.uuidString)"
+        XCTAssertEqual(OwnershipNote.markers(in: OwnershipNote.notes(input, markers: [existing])), [existing])
+        XCTAssertTrue(OwnershipNote.markers(in: OwnershipNote.notes(input, markers: [])).isEmpty)
+    }
 
-        let occurrence = try target(["requiredMarker": UUID().uuidString, "seriesMarkers": [series.uuidString]])
-        XCTAssertTrue(OwnershipNote.owns(occurrence, notes: OwnershipNote.text(series), partOfSeries: true))
-        // A single event that carries a copied series marker is not part of that series.
-        XCTAssertFalse(OwnershipNote.owns(occurrence, notes: OwnershipNote.text(series), partOfSeries: false))
-        XCTAssertFalse(OwnershipNote.owns(occurrence, notes: OwnershipNote.text(UUID()), partOfSeries: true))
-        XCTAssertFalse(try target([:]).checksOwnership)
+    func testOwnershipNeedsTheRequiredMarker() throws {
+        let marker = UUID()
+        let required = try target(["requiredMarker": marker.uuidString])
+        XCTAssertTrue(OwnershipNote.owns(required, notes: OwnershipNote.text(marker)))
+        XCTAssertTrue(OwnershipNote.owns(required, notes: "Agenda\n\n" + OwnershipNote.text(marker)))
+        XCTAssertFalse(OwnershipNote.owns(required, notes: OwnershipNote.text(UUID())))
+        XCTAssertFalse(OwnershipNote.owns(required, notes: nil))
+        XCTAssertNil(try target([:]).requiredMarker)
+    }
+
+    func testCopiedSeriesNotesDoNotAuthorizeASeparateSeries() throws {
+        let marker = UUID()
+        let notes = OwnershipNote.notes("Fixture agenda", markers: [marker])
+        // The server names the marker only for the reference it saved; a series marker is no key.
+        let duplicate = try target([
+            "reference": "duplicated-occurrence", "requiredMarker": UUID().uuidString,
+            "seriesMarkers": [marker.uuidString],
+        ])
+        XCTAssertFalse(OwnershipNote.owns(duplicate, notes: notes))
+        XCTAssertFalse(OwnershipNote.owns(try target(["seriesMarkers": [marker.uuidString]]), notes: notes))
     }
 
     private let range: [String: Any] = [

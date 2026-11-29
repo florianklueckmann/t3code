@@ -93,7 +93,7 @@ const CreateEventTool = Tool.make("create_event", {
 const UpdateEventTool = Tool.make("update_event", {
   ...writeOptions,
   description:
-    "Change one event on a writable calendar, or one occurrence of a series. Use the calendar id, reference, revision and original start from list_events. To move it, supply both start and end plus the IANA time zone. Omitted fields stay; an empty location, notes or reminders clears them. A whole series or this and future events cannot be changed: tell the user. In an unattended run only change events created by this Bot. If the event changed, read it again before acting.",
+    "Change one event on a writable calendar, or one occurrence of a series. Use the calendar id, reference, revision and original start from list_events. To move it, supply both start and end plus the IANA time zone. Omitted fields stay; an empty location, notes or reminders clears them. A whole series or this and future events cannot be changed: tell the user. In an unattended run only change events created by this Bot; of its series, only the event create_event returned. If the event changed, read it again before acting.",
   parameters: UpdateEvent,
 })
   .annotate(Tool.Title, "Update a calendar event")
@@ -106,7 +106,7 @@ const UpdateEventTool = Tool.make("update_event", {
 const DeleteEventTool = Tool.make("delete_event", {
   ...writeOptions,
   description:
-    "Delete one event, or one occurrence of a series, on a writable calendar when asked. Use the calendar id, reference, revision and start from list_events. A whole series cannot be deleted. In an unattended run only delete events created by this Bot. If the event changed, read it again before acting.",
+    "Delete one event, or one occurrence of a series, on a writable calendar when asked. Use the calendar id, reference, revision and start from list_events. A whole series cannot be deleted. In an unattended run only delete events created by this Bot; of its series, only the event create_event returned. If the event changed, read it again before acting.",
   parameters: DeleteEvent,
 })
   .annotate(Tool.Title, "Delete a calendar event")

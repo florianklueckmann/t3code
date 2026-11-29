@@ -24,7 +24,8 @@ enum CalendarMutation: Decodable {
                 guard calendar.startOfDay(for: start) == start,
                       calendar.startOfDay(for: end) == end else { throw CalendarError.invalidRequest }
             }
-            self.start = start
+            // Whole seconds, so a series' last day includes a start in its final second.
+            self.start = Date(timeIntervalSinceReferenceDate: start.timeIntervalSinceReferenceDate.rounded(.down))
             self.end = end
             self.allDay = allDay
             self.timeZone = zone
@@ -36,25 +37,19 @@ enum CalendarMutation: Decodable {
         let revision: String
         let start: Date
         let requiredMarker: UUID?
-        /// Markers of series the Bot created: any occurrence whose notes carry one counts as owned.
-        let seriesMarkers: [UUID]
 
-        private enum CodingKeys: String, CodingKey { case reference, revision, start, requiredMarker, seriesMarkers }
+        private enum CodingKeys: String, CodingKey { case reference, revision, start, requiredMarker }
 
         init(from decoder: Decoder) throws {
             let input = try decoder.container(keyedBy: CodingKeys.self)
             reference = try input.decode(String.self, forKey: .reference)
             revision = try input.decode(String.self, forKey: .revision)
             requiredMarker = try input.decodeIfPresent(UUID.self, forKey: .requiredMarker)
-            seriesMarkers = try input.decodeIfPresent([UUID].self, forKey: .seriesMarkers) ?? []
             guard !reference.isEmpty, reference.count <= 128, !revision.isEmpty, revision.count <= 128,
-                  seriesMarkers.count <= 100,
                   let start = EventQuery.parseBound(try input.decode(String.self, forKey: .start))
             else { throw CalendarError.invalidRequest }
             self.start = start
         }
-
-        var checksOwnership: Bool { requiredMarker != nil || !seriesMarkers.isEmpty }
     }
 
     /// Optional event fields. For an update, nil leaves a field as it is and "" or [] clears it.
@@ -136,8 +131,9 @@ enum CalendarMutation: Decodable {
             switch end {
             case .count(let count): recurrenceEnd = EKRecurrenceEnd(occurrenceCount: count)
             case .until(let day):
+                // Inclusive and kept in whole seconds, so the day's last second; starts are whole too.
                 guard let last = Self.lastDay(day, in: timeZone) else { return nil }
-                recurrenceEnd = EKRecurrenceEnd(end: last)
+                recurrenceEnd = EKRecurrenceEnd(end: last.end.addingTimeInterval(-1))
             }
             let frequency: EKRecurrenceFrequency = switch self.frequency {
             case .daily: .daily
@@ -155,20 +151,30 @@ enum CalendarMutation: Decodable {
             )
         }
 
-        /// The last second of a local day, so an event that starts that day still occurs.
-        static func lastDay(_ value: String, in timeZone: TimeZone) -> Date? {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.calendar = Calendar(identifier: .gregorian)
-            formatter.timeZone = timeZone
-            formatter.dateFormat = "yyyy-MM-dd"
-            formatter.isLenient = false
+        /// The whole local day named by a date, also on a day whose midnight a clock change skips.
+        static func lastDay(_ value: String, in timeZone: TimeZone) -> DateInterval? {
+            let parts = value.split(separator: "-").compactMap { Int($0) }
             guard value.range(of: #"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z"#, options: .regularExpression) != nil,
-                  let start = formatter.date(from: value), formatter.string(from: start) == value
-            else { return nil }
+                  parts.count == 3 else { return nil }
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = timeZone
-            return calendar.date(byAdding: .day, value: 1, to: start)?.addingTimeInterval(-1)
+            guard let noon = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12)),
+                  calendar.dateComponents([.year, .month, .day], from: noon)
+                      == DateComponents(year: parts[0], month: parts[1], day: parts[2])
+            else { return nil }
+            return calendar.dateInterval(of: .day, for: noon)
+        }
+
+        /// `until` falls from the first event's local day to the same day two years later,
+        /// compared as dates exactly as the server compares them.
+        func endsInTime(after first: Date, in timeZone: TimeZone) -> Bool {
+            guard case .until(let day) = end else { return true }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let start = calendar.dateComponents([.year, .month, .day], from: first)
+            guard let year = start.year, let month = start.month, let date = start.day else { return false }
+            let text = { (year: Int) in String(format: "%04d-%02d-%02d", year, month, date) }
+            return text(year) <= day && day <= text(year + 2)
         }
     }
 
@@ -198,10 +204,14 @@ enum CalendarMutation: Decodable {
         switch try input.decode(Kind.self, forKey: .kind) {
         case .create:
             guard let title else { throw CalendarError.invalidRequest }
+            let range = try input.decode(TimeRange.self, forKey: .range)
+            let rule = try input.decodeIfPresent(Repeat.self, forKey: .repeat)
+            guard rule?.endsInTime(after: range.start, in: .current) ?? true else {
+                throw CalendarError.invalidRequest
+            }
             self = .create(
                 calendarId: calendarId, marker: try input.decode(UUID.self, forKey: .marker),
-                title: title, range: try input.decode(TimeRange.self, forKey: .range), fields: fields,
-                repeat: try input.decodeIfPresent(Repeat.self, forKey: .repeat)
+                title: title, range: range, fields: fields, repeat: rule
             )
         case .update:
             let range = try input.decodeIfPresent(TimeRange.self, forKey: .range)

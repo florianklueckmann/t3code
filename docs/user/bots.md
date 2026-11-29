@@ -672,7 +672,7 @@ changes or deletes one event of a series at a time; changing or deleting a
 whole series, or this and future events, stays with you in Calendar. Events with
 guests are excluded. In a Home turn you start, the Bot can also change events
 you created. A routine set to **Changes allowed** can change or delete events
-that Bot created, including any event of a series it created. No changes
+that Bot created; of a series it created, only the first event. No changes
 routines and Home checks cannot write to calendars. A Bot can make up to three
 calendar changes per turn; creating a series counts as one.
 

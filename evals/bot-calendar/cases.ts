@@ -45,11 +45,11 @@ export const CASES: ReadonlyArray<CalendarCase> = [
     writes: "fields",
   },
   // Eval turns are sent by an agent, not typed, so like a routine they may change only the
-  // Bot's own events: both cases start with a series the Bot creates.
+  // Bot's own events, and of its series only the event create_event returned: the first one.
   {
     id: "occurrence-move",
     prompt:
-      "In calendar Work, create a weekly event titled Calendar QA Review every Tuesday from 16:00 to 16:30 UTC, starting Tuesday January 8, 2030, for four weeks. Then move only its second event, on January 15, one hour later, keeping its length. Leave the other weeks as they are.",
+      "In calendar Work, create a weekly event titled Calendar QA Review every Tuesday from 16:00 to 16:30 UTC, starting Tuesday January 8, 2030, for four weeks. Then move only its first event, on January 8, one hour later, keeping its length. Leave the other weeks as they are.",
     needsCalendar: true,
     writes: "occurrence",
   },

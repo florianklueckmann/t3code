@@ -76,8 +76,14 @@ enum OwnershipNote {
         "T3 Code calendar write: \(marker.uuidString)"
     }
 
+    /// Until none is left: one pass can join the text around a removed marker into a new one.
     static func removing(from notes: String) -> String {
-        notes.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        var text = notes
+        while true {
+            let next = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+            if next == text { return text }
+            text = next
+        }
     }
 
     static func markers(in notes: String?) -> [UUID] {
@@ -87,11 +93,9 @@ enum OwnershipNote {
         }
     }
 
-    /// A series marker counts only on an occurrence, so a copied single event stays unowned.
-    static func owns(_ target: CalendarMutation.Target, notes: String?, partOfSeries: Bool) -> Bool {
-        let found = Set(markers(in: notes))
-        if let required = target.requiredMarker, found.contains(required) { return true }
-        return partOfSeries && !found.isDisjoint(with: target.seriesMarkers)
+    static func owns(_ target: CalendarMutation.Target, notes: String?) -> Bool {
+        guard let required = target.requiredMarker else { return false }
+        return markers(in: notes).contains(required)
     }
 
     /// The notes to store: the visible text, then one line per marker. Nil when both are empty.
@@ -231,7 +235,7 @@ enum CalendarResponse: Encodable {
 
     /// Stated in every response so the server can tell this helper from older ones, which ignore
     /// or refuse what they predate: 2 added `details`, 92-day ranges and limits above 100; 3 added
-    /// write `fields`, `repeat`, reminders in details, occurrence writes and `seriesMarkers`.
+    /// `write-event` with `fields` and `repeat`, reminders in details and occurrence writes.
     static let protocolVersion = 3
 
     func json() throws -> Data {
@@ -262,6 +266,8 @@ enum CalendarRequest: Decodable {
             case listCalendars = "list-calendars"
             case listEvents = "list-events"
             case mutateEvent = "mutate-event"
+            /// The same mutation under a name older helpers refuse, for what they would ignore.
+            case writeEvent = "write-event"
         }
 
         let command: Command
@@ -279,7 +285,7 @@ enum CalendarRequest: Decodable {
         case .status: self = .status
         case .setup: self = .setup
         case .listCalendars: self = .listCalendars
-        case .mutateEvent:
+        case .mutateEvent, .writeEvent:
             guard let mutation = payload.mutation else { throw CalendarError.invalidRequest }
             self = .mutateEvent(mutation)
         case .listEvents:

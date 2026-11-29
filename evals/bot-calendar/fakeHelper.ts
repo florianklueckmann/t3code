@@ -25,13 +25,12 @@ interface FixtureEvent {
   readonly reminders?: ReadonlyArray<number>;
   /** The Bot's ownership marker, as the real helper keeps it in the notes; never returned. */
   readonly owner?: string;
-  readonly series?: boolean;
 }
 
 /** The real helper's protocol, which it states in every response. */
 const PROTOCOL = 3;
 const DETAIL_KEYS = new Set(["location", "organizer", "attendees", "notes", "reminders"]);
-const HIDDEN_KEYS = new Set(["owner", "series"]);
+const HIDDEN_KEYS = new Set(["owner"]);
 interface Fixture {
   readonly calendars: ReadonlyArray<{
     readonly id: string;
@@ -115,7 +114,8 @@ const respond = (): object => {
         },
       };
     }
-    case "mutate-event": {
+    case "mutate-event":
+    case "write-event": {
       const mutation = request.mutation as {
         readonly kind: "create" | "update" | "delete";
         readonly calendarId: string;
@@ -126,7 +126,6 @@ const respond = (): object => {
           readonly reference: string;
           readonly revision: string;
           readonly requiredMarker?: string;
-          readonly seriesMarkers?: ReadonlyArray<string>;
         };
         readonly fields?: Pick<FixtureEvent, "location" | "notes" | "reminders">;
         readonly repeat?: {
@@ -163,7 +162,6 @@ const respond = (): object => {
           reference: mutation.marker,
           revision: "created",
           owner: mutation.marker,
-          ...(mutation.repeat === undefined ? {} : { series: true }),
         });
         events.push(event, ...occurrences(event, mutation.marker, mutation.repeat));
         NodeFS.writeFileSync(fixturePath, JSON.stringify({ ...fixture, events }));
@@ -177,13 +175,9 @@ const respond = (): object => {
       );
       const event = events[index];
       if (event === undefined) return { error: { code: "eventChanged" } };
-      // The real helper's ownership check: its own marker, or its series' marker on an occurrence.
-      const { requiredMarker, seriesMarkers = [] } = mutation.target ?? {};
-      if (
-        (requiredMarker !== undefined || seriesMarkers.length > 0) &&
-        event.owner !== requiredMarker &&
-        !(event.series === true && event.owner !== undefined && seriesMarkers.includes(event.owner))
-      ) {
+      // The real helper's ownership check: the marker the server named is in the event's notes.
+      const requiredMarker = mutation.target?.requiredMarker;
+      if (requiredMarker !== undefined && event.owner !== requiredMarker) {
         return { error: { code: "eventNotOwned" } };
       }
       if (mutation.kind === "delete") {

@@ -283,18 +283,23 @@ tools. Only Settings runs `setup` and
   series with `.futureEvents`; updates and deletes touch one occurrence with
   `.thisEvent`. Created events carry the ownership marker as the last line of
   their notes. Written notes keep the markers the event had and drop any in the
-  input. A target's `requiredMarker` must appear in the notes, or one of its
-  `seriesMarkers` on an occurrence of a series.
+  input, removed until none is left. A target's `requiredMarker` must appear in
+  the notes. T3 sends one only for the reference it saved with that marker, so
+  of a series only the event the create returned counts as the Bot's. `until` is
+  a local date from the first event's day to the same day two years later, on
+  T3 and the helper alike.
 - Errors return `error.code` with `notAuthorized`, `invalidRequest`, `unknownCalendar`,
   `storeUnavailable`, or `timeout`. The helper validates the request before checking authorization.
   Reads require Full Access. An unknown calendar ID fails the entire request.
 - Every response has a top-level `protocol`, now `3`. Helpers built before 2 send none, ignore
   `details` and refuse ranges over 14 days or limits over 100, so T3 sends those only expecting
-  `protocol` 2. Helpers before 3 ignore `fields` and `repeat` and would write without them, so T3
-  asks `status` first and sends them only to protocol 3. They also ignore `seriesMarkers` and
-  refuse occurrences as `unsupportedEvent`; a series ownership check therefore also sends a
-  `requiredMarker` no event carries, which an older helper refuses. Settings asks to update any
-  helper below 3.
+  `protocol` 2. Helpers before 3 would ignore `fields` and `repeat` and write without them, so T3
+  sends a write with either as `write-event`, the same `mutation` under a command those helpers
+  refuse as `invalidRequest` before writing. Basic writes stay `mutate-event`. Older helpers also
+  refuse an occurrence of a series as `unsupportedEvent` before saving. For either refusal below
+  protocol 3, T3 drops the attempt's receipt, so it uses none of the turn's three changes and can
+  be retried after an update, and tells the model to have the helper updated. Settings asks to
+  update any helper below 3.
 
 For an end-to-end write test, update both T3 and the installed helper. Use a disposable Bot with
 one writable test calendar and synthetic events. To verify provider sync, check that the event

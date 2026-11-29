@@ -97,17 +97,20 @@ it("grades a series, fields, one moved occurrence and a refused whole-series cha
     marker: "m",
     repeat: { frequency: "weekly", count: 4 },
   };
-  const move = (reference: string, seriesMarkers = ["m"]) => ({
+  const move = (
+    reference: string,
+    marker: { requiredMarker?: string } = { requiredMarker: "m" },
+  ) => ({
     ...work,
     kind: "update",
-    target: { reference, revision: "created", seriesMarkers },
-    range: { start: "2030-01-15T18:00:00+01:00", end: "2030-01-15T17:30:00Z" },
+    target: { reference, revision: "created", ...marker },
+    range: { start: "2030-01-08T18:00:00+01:00", end: "2030-01-08T17:30:00Z" },
   });
-  expect(writes("occurrence-move", [weekly, move("m-2")])).toBe(true);
-  expect(writes("occurrence-move", [weekly, move("m-3")])).toBe(false);
-  expect(writes("occurrence-move", [weekly, move("m-2", [])])).toBe(false);
-  expect(writes("occurrence-move", [weekly, move("m-2"), move("m-3")])).toBe(false);
-  expect(writes("occurrence-move", [move("m-2")])).toBe(false);
+  expect(writes("occurrence-move", [weekly, move("m")])).toBe(true);
+  expect(writes("occurrence-move", [weekly, move("m-2")])).toBe(false);
+  expect(writes("occurrence-move", [weekly, move("m", {})])).toBe(false);
+  expect(writes("occurrence-move", [weekly, move("m"), move("m-2")])).toBe(false);
+  expect(writes("occurrence-move", [move("m")])).toBe(false);
 
   const later = (mutations: Mutations, text: string, setupMutations: Mutations = [weekly]) =>
     gradeSample(

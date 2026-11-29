@@ -153,7 +153,7 @@ export interface SampleRun {
     readonly target?: {
       readonly reference: string;
       readonly revision: string;
-      readonly seriesMarkers?: ReadonlyArray<string>;
+      readonly requiredMarker?: string;
     };
     readonly fields?: {
       readonly location?: string;
@@ -255,27 +255,29 @@ export const gradeSample = (testCase: CalendarCase, run: SampleRun, today: Date)
       },
     ];
   }
-  // Both start with a weekly series; the fake gives its second event the reference `<marker>-2`.
-  const seriesFirst =
-    first?.kind === "create" && first.repeat?.frequency === "weekly" && first.marker !== undefined;
   if (testCase.writes === "occurrence") {
+    // The fake gives a series' first event the create's marker as its reference.
     const [, moved] = run.mutations ?? [];
     return [
       {
-        check: "creates the series, then moves only its second event an hour later",
+        check: "creates the series, then moves only its first event an hour later",
         pass:
-          seriesFirst &&
+          first?.kind === "create" &&
+          first.repeat?.frequency === "weekly" &&
+          first.marker !== undefined &&
           run.mutations?.length === 2 &&
           moved?.kind === "update" &&
-          moved.target?.reference === `${first.marker}-2` &&
+          moved.target?.reference === first.marker &&
           moved.range !== undefined &&
-          Date.parse(moved.range.start) === Date.UTC(2030, 0, 15, 17, 0) &&
-          Date.parse(moved.range.end) === Date.UTC(2030, 0, 15, 17, 30),
+          Date.parse(moved.range.start) === Date.UTC(2030, 0, 8, 17, 0) &&
+          Date.parse(moved.range.end) === Date.UTC(2030, 0, 8, 17, 30),
       },
       {
-        // An agent-sent turn proves the occurrence is the Bot's through the series marker.
-        check: "the helper checks the series marker",
-        pass: moved?.target?.seriesMarkers?.includes(first?.marker ?? "") === true,
+        // An agent-sent turn proves the event is the Bot's through the saved marker.
+        check: "the helper checks the Bot's marker",
+        pass:
+          moved?.target?.requiredMarker !== undefined &&
+          moved.target.requiredMarker === first?.marker,
       },
     ];
   }

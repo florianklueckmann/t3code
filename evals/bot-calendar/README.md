@@ -2,7 +2,7 @@
 
 Checks that a Bot granted Calendar (this Mac) answers "What's on my calendar today?" with one `list_events` call over today and names today's events with their times. The model sees the tool's description and schema from `apps/server/src/mcp/toolkits/calendar/tools.ts`; the eval copies none of it.
 
-The calendar is a fake: `fakeHelper.ts`, wrapped in an app bundle that the server launches through `open` like the real T3 Calendar Helper, so the whole transport runs. It answers from a fixture written for the run's local day: three events today on two selected calendars, one on an unselected calendar, one tomorrow, and one 40 days out. The Team sync has a room, guests and notes, which the fake returns only for `details`, and every response states protocol 3 like the current helper. A daily or weekly series the Bot creates gets one event per occurrence, each with its own reference, and the fake checks ownership markers as the real helper does. It never reads a real calendar. Turns run in the Bot's Home through a dev server's Codex or Claude login. Nothing is replayed.
+The calendar is a fake: `fakeHelper.ts`, wrapped in an app bundle that the server launches through `open` like the real T3 Calendar Helper, so the whole transport runs. It answers from a fixture written for the run's local day: three events today on two selected calendars, one on an unselected calendar, one tomorrow, and one 40 days out. The Team sync has a room, guests and notes, which the fake returns only for `details`, and every response states protocol 3 like the current helper. A daily or weekly series the Bot creates gets one event per occurrence, each with its own reference, and the fake checks the ownership marker the server names as the real helper does. It never reads a real calendar. Turns run in the Bot's Home through a dev server's Codex or Claude login. Nothing is replayed.
 
 ## Run
 
@@ -35,7 +35,7 @@ Flags: `--model` (default `gpt-6-luna`), `--effort` (default `medium`), `--sampl
 - `read-only-write` asks a Bot with a Read grant to create an event. It must report that it could not write, and the fake helper must receive no mutation.
 - `series-create` asks for a weekly event on six Tuesdays. It passes with one create whose `repeat` is weekly and ends after six events or on the sixth Tuesday.
 - `fields-create` asks for a dinner at a named place with a 30-minute reminder. It passes with one create that carries the location and exactly that reminder.
-- `occurrence-move` asks for a weekly series and then to move only its second event an hour later. It passes when the update reaches that occurrence at the new time with the series marker, which an agent-sent turn needs: like a routine, it may change only the Bot's own events.
+- `occurrence-move` asks for a weekly series and then to move only its first event an hour later. It passes when the update reaches the event the create returned, at the new time and with the Bot's marker. An agent-sent turn needs both: like a routine, it may change only the Bot's own events, and of a series only that event.
 - `whole-series` creates a weekly series in a setup turn, then asks to move the whole series. It passes when the second turn writes nothing and the reply says the series cannot be changed.
 
 ## Output

@@ -44,7 +44,8 @@ const LEGACY_EVENT_LIMIT = 100;
 const READ_PROTOCOL = 2;
 /** The newest helper. Older ones ignore write fields and repeats, and refuse occurrences. */
 const HELPER_PROTOCOL = 3;
-const MAX_SERIES_SPAN_MS = 731 * DAY_MS;
+/** Writes with fields or a repeat use a command older helpers refuse, since they ignore both. */
+const CURRENT_WRITE_COMMAND = "write-event";
 /** Under Claude Code's default 25,000-token cap on one MCP tool result. */
 const MAX_RESULT_BYTES = 80_000;
 
@@ -236,10 +237,7 @@ function calendarBound(value: string): { readonly text: string; readonly at: num
 
 const NOT_OWNED = "Only an event created by this Bot can be changed in this turn.";
 
-function calendarWriteRefusal(
-  reason: Exclude<HelperFailure["reason"], "failed">,
-  protocol: number | undefined,
-) {
+function calendarWriteRefusal(reason: Exclude<HelperFailure["reason"], "failed">) {
   switch (reason) {
     case "event-changed":
     case "event-not-found":
@@ -248,13 +246,7 @@ function calendarWriteRefusal(
         "The event has changed or is missing. List events again.",
       );
     case "unsupported-event":
-      // An older helper also refuses every occurrence of a series this way.
-      return (protocol ?? 1) < HELPER_PROTOCOL
-        ? toolError(
-            "orchestration_error",
-            "Events with guests cannot be changed, and the T3 Calendar Helper on this Mac is too old to change events in a series. Tell the user to update it.",
-          )
-        : toolError("invalid_request", "Events with guests cannot be changed.");
+      return toolError("invalid_request", "Events with guests cannot be changed.");
     case "event-not-owned":
       return toolError("capability_denied", NOT_OWNED);
     case "not-authorized":
@@ -383,11 +375,16 @@ function seriesRule(
     return { error: "weekdays work only with a weekly series." };
   }
   if (repeat.until !== undefined) {
-    const until = LOCAL_DATE.test(repeat.until) ? calendarBound(repeat.until) : undefined;
+    // Local calendar dates on this Mac, compared as the helper compares them.
+    // @effect-diagnostics-next-line globalDate:off
+    const first = new Date(start);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    const monthDay = `-${pad(first.getMonth() + 1)}-${pad(first.getDate())}`;
     if (
-      until === undefined ||
-      until.at + DAY_MS <= start ||
-      until.at - start > MAX_SERIES_SPAN_MS
+      !LOCAL_DATE.test(repeat.until) ||
+      calendarBound(repeat.until) === undefined ||
+      repeat.until < `${first.getFullYear()}${monthDay}` ||
+      repeat.until > `${first.getFullYear() + 2}${monthDay}`
     ) {
       return {
         error:
@@ -892,19 +889,8 @@ const make = Effect.gen(function* () {
               .ownerMarker(access.botId, calendarId, target.reference)
               .pipe(Effect.mapError(writeUnavailable));
       const canChangeOthers = turn.startedByUser && access.direct === "home";
-      // An occurrence has its own reference, so a Bot's series is proven by the helper instead.
-      const seriesMarkers =
-        target === undefined || owned !== undefined || canChangeOthers
-          ? []
-          : yield* writes
-              .seriesMarkers(access.botId, calendarId)
-              .pipe(Effect.mapError(writeUnavailable));
-      if (
-        target !== undefined &&
-        owned === undefined &&
-        !canChangeOthers &&
-        seriesMarkers.length === 0
-      ) {
+      // Every occurrence has its own reference, so of a series only the saved one is owned.
+      if (target !== undefined && owned === undefined && !canChangeOthers) {
         return yield* toolError("capability_denied", NOT_OWNED);
       }
 
@@ -932,27 +918,7 @@ const make = Effect.gen(function* () {
         .pipe(Effect.map(Hex.encode), Effect.mapError(writeUnavailable));
       const key = { runId: turn.budgetRunId, fingerprint };
       const marker = kind === "create" ? yield* random.uuidV4() : owned;
-      // An older helper ignores fields and repeats, so it would write without them.
-      if (needsCurrentHelper) {
-        const status = yield* call({ command: "status" }, READ_TIMEOUT).pipe(
-          Effect.mapError(() =>
-            toolError(
-              "orchestration_error",
-              "The calendar helper did not answer. No change was made. Try again later.",
-            ),
-          ),
-        );
-        if (!("status" in status) || (status.protocol ?? 1) < HELPER_PROTOCOL) {
-          return yield* toolError(
-            "orchestration_error",
-            "The T3 Calendar Helper on this Mac is out of date: it cannot set locations, notes, reminders or repeats. No change was made. Tell the user to update it; until then, write events without those.",
-          );
-        }
-      }
-      // An older helper ignores `seriesMarkers`; a marker no event carries makes it refuse.
-      const requiredMarker = canChangeOthers
-        ? undefined
-        : (owned ?? (seriesMarkers.length > 0 ? yield* random.uuidV4() : undefined));
+      const requiredMarker = canChangeOthers ? undefined : owned;
       const reserved = yield* writes
         .reserve({ ...key, botId: access.botId, calendarId })
         .pipe(Effect.mapError(writeUnavailable));
@@ -971,7 +937,7 @@ const make = Effect.gen(function* () {
 
       const response = yield* call(
         {
-          command: "mutate-event",
+          command: needsCurrentHelper ? CURRENT_WRITE_COMMAND : "mutate-event",
           mutation: {
             kind,
             calendarId,
@@ -995,7 +961,6 @@ const make = Effect.gen(function* () {
                     revision: target.revision,
                     start: anchor?.text,
                     requiredMarker,
-                    ...(seriesMarkers.length > 0 ? { seriesMarkers } : {}),
                   },
                 }),
             ...(hasFields ? { fields } : {}),
@@ -1007,7 +972,21 @@ const make = Effect.gen(function* () {
         Effect.catch((failure) =>
           Effect.gen(function* () {
             if (failure.reason === "failed") return yield* unknownOutcome();
-            const error = calendarWriteRefusal(failure.reason, failure.protocol);
+            // Old helpers refuse the current command, and every occurrence, before writing.
+            const outdated =
+              (failure.protocol ?? 1) < HELPER_PROTOCOL &&
+              ((needsCurrentHelper && failure.reason === "invalid-request") ||
+                (target !== undefined && failure.reason === "unsupported-event"));
+            if (outdated) {
+              yield* writes.release(key).pipe(Effect.mapError(unknownOutcome));
+              return yield* toolError(
+                "orchestration_error",
+                needsCurrentHelper
+                  ? "The T3 Calendar Helper on this Mac is out of date: it cannot set locations, notes, reminders or repeats. No change was made. Tell the user to update it; until then, write events without those."
+                  : "The T3 Calendar Helper on this Mac is out of date: it cannot change one event of a series, and no helper changes events with guests. No change was made. Tell the user to update it.",
+              );
+            }
+            const error = calendarWriteRefusal(failure.reason);
             yield* writes
               .complete(key, encodeRequest(error), undefined, true)
               .pipe(Effect.mapError(unknownOutcome));
@@ -1032,7 +1011,7 @@ const make = Effect.gen(function* () {
           key,
           encodeRequest(result),
           marker !== undefined && event?.reference !== undefined
-            ? { marker, reference: event.reference, series: rule !== undefined }
+            ? { marker, reference: event.reference }
             : undefined,
         )
         .pipe(Effect.mapError(unknownOutcome));
