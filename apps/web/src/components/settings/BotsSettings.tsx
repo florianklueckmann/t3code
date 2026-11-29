@@ -30,6 +30,7 @@ import {
   isBotRoutineWatch,
   emptyBotSourceDraft,
   botModelCapabilities,
+  withoutRemovedBotProjects,
   type BotEditorSectionId,
   type BotProjectContextDraft,
   type BotSourceDraft,
@@ -501,6 +502,15 @@ function BotEditorDialog({
   ) {
     setInitialDetail(detailQuery.data);
   }
+  // The detail reloads on model and archive changes only, so it can name a project removed since.
+  const projects = useProjects();
+  const current =
+    detailQuery.data === null
+      ? null
+      : {
+          ...detailQuery.data,
+          projects: withoutRemovedBotProjects(environmentId, detailQuery.data.projects, projects),
+        };
   return (
     <Dialog
       open
@@ -524,7 +534,7 @@ function BotEditorDialog({
           <BotEditorForm
             environment={environment}
             saved={initialDetail}
-            current={detailQuery.data}
+            current={current}
             refreshDetail={detailQuery.refresh}
             section={section}
             saving={saving}
