@@ -276,13 +276,30 @@ tools. Only Settings runs `setup` and
   The helper resolves update and delete targets within that calendar and checks
   the revision and writability before committing. T3 records the attempt before
   launching the helper. If the helper exits before reporting the outcome, T3
-  leaves the attempt reserved and does not repeat it automatically.
+  leaves the attempt reserved and does not repeat it automatically. Optional
+  `fields` carry `location`, `notes` and `reminders` (minutes before the start);
+  on an update an empty value clears one. A create's `repeat` (`frequency`,
+  `interval`, weekly `weekdays`, and `count` or a local `until` date) saves a
+  series with `.futureEvents`; updates and deletes touch one occurrence with
+  `.thisEvent`. Created events carry the ownership marker as the last line of
+  their notes. Written notes keep the markers the event had and drop any in the
+  input, removed until none is left. A target's `requiredMarker` must appear in
+  the notes. T3 sends one only for the reference it saved with that marker, so
+  of a series only the event the create returned counts as the Bot's. `until` is
+  a local date from the first event's day to the same day two years later, on
+  T3 and the helper alike.
 - Errors return `error.code` with `notAuthorized`, `invalidRequest`, `unknownCalendar`,
   `storeUnavailable`, or `timeout`. The helper validates the request before checking authorization.
   Reads require Full Access. An unknown calendar ID fails the entire request.
-- Every response has a top-level `protocol`, now `2`. Helpers built before it ignore `details` and
-  refuse ranges over 14 days or limits over 100, so T3 sends those only expecting `protocol` 2 and
-  tells the model and Settings to update a helper that answers without it.
+- Every response has a top-level `protocol`, now `3`. Helpers built before 2 send none, ignore
+  `details` and refuse ranges over 14 days or limits over 100, so T3 sends those only expecting
+  `protocol` 2. Helpers before 3 would ignore `fields` and `repeat` and write without them, so T3
+  sends a write with either as `write-event`, the same `mutation` under a command those helpers
+  refuse as `invalidRequest` before writing. Basic writes stay `mutate-event`. Older helpers also
+  refuse an occurrence of a series as `unsupportedEvent` before saving. For either refusal below
+  protocol 3, T3 drops the attempt's receipt, so it uses none of the turn's three changes and can
+  be retried after an update, and tells the model to have the helper updated. Settings asks to
+  update any helper below 3.
 
 For an end-to-end write test, update both T3 and the installed helper. Use a disposable Bot with
 one writable test calendar and synthetic events. To verify provider sync, check that the event

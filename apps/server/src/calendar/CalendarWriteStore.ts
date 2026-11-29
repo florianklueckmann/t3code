@@ -57,6 +57,8 @@ export class CalendarWriteStore extends Context.Service<
       ownership: { readonly reference: string; readonly marker: string } | undefined,
       rejected?: boolean,
     ) => Effect.Effect<void, SqlError.SqlError>;
+    /** Drops a reservation whose request changed nothing, so it neither counts nor replays. */
+    readonly release: (key: ReceiptKey) => Effect.Effect<void, SqlError.SqlError>;
   }
 >()("t3/calendar/CalendarWriteStore") {}
 
@@ -168,7 +170,14 @@ const make = Effect.gen(function* () {
     `;
   });
 
-  return CalendarWriteStore.of({ currentTurn, reserve, ownerMarker, complete });
+  const release = Effect.fn("CalendarWriteStore.release")(function* (key: ReceiptKey) {
+    yield* bots`
+      DELETE FROM bot_calendar_writes
+      WHERE run_id = ${key.runId} AND fingerprint = ${key.fingerprint} AND result_json IS NULL
+    `;
+  });
+
+  return CalendarWriteStore.of({ currentTurn, reserve, ownerMarker, complete, release });
 });
 
 export const layer = Layer.effect(CalendarWriteStore, make);

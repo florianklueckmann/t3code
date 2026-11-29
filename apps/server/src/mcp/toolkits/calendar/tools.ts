@@ -35,7 +35,7 @@ const ListEventsTool = Tool.make(CALENDAR_LIST_EVENTS_TOOL, {
     details: Schema.optionalKey(
       Schema.Boolean.annotate({
         description:
-          "Also return location, url, organizer, attendees with their status, and notes. Only when the question needs them. `attendeesTruncated` or `notesTruncated` mean some were left out.",
+          "Also return location, url, organizer, attendees with their status, notes, and reminders in minutes before the start. Only when the question needs them. `attendeesTruncated` or `notesTruncated` mean some were left out.",
       }),
     ),
   }),
@@ -80,7 +80,7 @@ const writeOptions = {
 const CreateEventTool = Tool.make("create_event", {
   ...writeOptions,
   description:
-    "Create one event in a calendar marked writable by list_events. Use the exact calendar id. For timed events give RFC 3339 start and end with seconds and the IANA time zone; all-day events use dates on this Mac with an exclusive end. No guests, series, or reminders. Calendar changes are limited to three per turn. If the result is uncertain, check list_events before trying again.",
+    "Create one event in a calendar marked writable by list_events. Use the exact calendar id. For timed events give RFC 3339 start and end with seconds and the IANA time zone; all-day events use dates on this Mac with an exclusive end. `repeat` makes a series from that first event; it must end. No guests. Calendar changes are limited to three per turn; a series is one. If the result is uncertain, check list_events before trying again.",
   parameters: CreateEvent,
 })
   .annotate(Tool.Title, "Create a calendar event")
@@ -93,7 +93,7 @@ const CreateEventTool = Tool.make("create_event", {
 const UpdateEventTool = Tool.make("update_event", {
   ...writeOptions,
   description:
-    "Change the title or time of one event on a writable calendar. Use the calendar id, reference, revision and original start from list_events. To move it, supply both start and end plus the IANA time zone. Leave other fields untouched. In an unattended run only change events created by this Bot. If the event changed, read it again before acting.",
+    "Change one event on a writable calendar, or one occurrence of a series. Use the calendar id, reference, revision and original start from list_events. To move it, supply both start and end plus the IANA time zone. Omitted fields stay; an empty location, notes or reminders clears them. A whole series or this and future events cannot be changed: tell the user. In an unattended run only change events created by this Bot; of its series, only the event create_event returned. If the event changed, read it again before acting.",
   parameters: UpdateEvent,
 })
   .annotate(Tool.Title, "Update a calendar event")
@@ -106,7 +106,7 @@ const UpdateEventTool = Tool.make("update_event", {
 const DeleteEventTool = Tool.make("delete_event", {
   ...writeOptions,
   description:
-    "Delete one event on a writable calendar when asked. Use the calendar id, reference, revision and start from list_events. In an unattended run only delete events created by this Bot. If the event changed, read it again before acting.",
+    "Delete one event, or one occurrence of a series, on a writable calendar when asked. Use the calendar id, reference, revision and start from list_events. A whole series cannot be deleted. In an unattended run only delete events created by this Bot; of its series, only the event create_event returned. If the event changed, read it again before acting.",
   parameters: DeleteEvent,
 })
   .annotate(Tool.Title, "Delete a calendar event")

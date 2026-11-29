@@ -22,11 +22,15 @@ interface FixtureEvent {
   readonly organizer?: { readonly name?: string; readonly email?: string };
   readonly attendees?: ReadonlyArray<{ readonly name?: string; readonly status: string }>;
   readonly notes?: string;
+  readonly reminders?: ReadonlyArray<number>;
+  /** The Bot's ownership marker, as the real helper keeps it in the notes; never returned. */
+  readonly owner?: string;
 }
 
 /** The real helper's protocol, which it states in every response. */
-const PROTOCOL = 2;
-const DETAIL_KEYS = new Set(["location", "organizer", "attendees", "notes"]);
+const PROTOCOL = 3;
+const DETAIL_KEYS = new Set(["location", "organizer", "attendees", "notes", "reminders"]);
+const HIDDEN_KEYS = new Set(["owner"]);
 interface Fixture {
   readonly calendars: ReadonlyArray<{
     readonly id: string;
@@ -53,6 +57,32 @@ const fixture = JSON.parse(NodeFS.readFileSync(fixturePath, "utf8")) as Fixture;
 const instant = (value: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00`).getTime() : Date.parse(value);
 
+const visible = (event: FixtureEvent) =>
+  Object.fromEntries(Object.entries(event).filter(([key]) => !HIDDEN_KEYS.has(key)));
+const basic = (event: FixtureEvent) =>
+  Object.fromEntries(Object.entries(visible(event)).filter(([key]) => !DETAIL_KEYS.has(key)));
+
+/** A daily or weekly series with a count, after its first event; references `<marker>-<n>`. */
+const occurrences = (
+  first: FixtureEvent,
+  marker: string,
+  repeat:
+    | { readonly frequency: string; readonly interval?: number; readonly count?: number }
+    | undefined,
+): ReadonlyArray<FixtureEvent> => {
+  const days = { daily: 1, weekly: 7 }[repeat?.frequency ?? ""];
+  if (repeat?.count === undefined || days === undefined) return [];
+  const step = days * (repeat.interval ?? 1) * 24 * 60 * 60 * 1000;
+  const shift = (value: string, n: number) =>
+    new Date(Date.parse(value) + n * step).toISOString().replace(".000Z", "Z");
+  return Array.from({ length: repeat.count - 1 }, (_, index) => ({
+    ...first,
+    start: shift(first.start, index + 1),
+    end: shift(first.end, index + 1),
+    reference: `${marker}-${index + 2}`,
+  }));
+};
+
 const respond = (): object => {
   switch (request.command) {
     case "status":
@@ -68,36 +98,49 @@ const respond = (): object => {
       const start = Date.parse(String(request.start));
       const end = Date.parse(String(request.end));
       const limit = typeof request.limit === "number" ? request.limit : 50;
-      const items = fixture.events.filter(
-        (event) =>
-          ids.includes(event.calendar.id) &&
-          instant(event.start) < end &&
-          instant(event.end) > start,
-      );
+      const items = fixture.events
+        .filter(
+          (event) =>
+            ids.includes(event.calendar.id) &&
+            instant(event.start) < end &&
+            instant(event.end) > start,
+        )
+        .toSorted((a, b) => instant(a.start) - instant(b.start));
       const shown = items.slice(0, limit);
       return {
         events: {
-          items:
-            request.details === true
-              ? shown
-              : shown.map((event) =>
-                  Object.fromEntries(
-                    Object.entries(event).filter(([key]) => !DETAIL_KEYS.has(key)),
-                  ),
-                ),
+          items: shown.map(request.details === true ? visible : basic),
           ...(items.length > limit ? { truncated: true } : {}),
         },
       };
     }
-    case "mutate-event": {
+    case "mutate-event":
+    case "write-event": {
       const mutation = request.mutation as {
         readonly kind: "create" | "update" | "delete";
         readonly calendarId: string;
         readonly marker?: string;
         readonly title?: string;
         readonly range?: Pick<FixtureEvent, "start" | "end" | "allDay" | "timeZone">;
-        readonly target?: { readonly reference: string; readonly revision: string };
+        readonly target?: {
+          readonly reference: string;
+          readonly revision: string;
+          readonly requiredMarker?: string;
+        };
+        readonly fields?: Pick<FixtureEvent, "location" | "notes" | "reminders">;
+        readonly repeat?: {
+          readonly frequency: string;
+          readonly interval?: number;
+          readonly count?: number;
+        };
       };
+      // An empty field clears it, as on the real helper.
+      const withFields = (event: FixtureEvent): FixtureEvent =>
+        Object.fromEntries(
+          Object.entries({ ...event, ...mutation.fields }).filter(
+            ([, value]) => value !== "" && !(Array.isArray(value) && value.length === 0),
+          ),
+        ) as unknown as FixtureEvent;
       const calendar = fixture.calendars.find(
         (entry) =>
           entry.id === mutation.calendarId && entry.id === "fixture-work" && entry.writable,
@@ -112,16 +155,17 @@ const respond = (): object => {
         ) {
           return { error: { code: "invalidRequest" } };
         }
-        const event = {
+        const event = withFields({
           ...mutation.range,
           title: mutation.title,
           calendar: { id: calendar.id, title: calendar.title },
           reference: mutation.marker,
           revision: "created",
-        };
-        events.push(event);
+          owner: mutation.marker,
+        });
+        events.push(event, ...occurrences(event, mutation.marker, mutation.repeat));
         NodeFS.writeFileSync(fixturePath, JSON.stringify({ ...fixture, events }));
-        return { mutation: { event } };
+        return { mutation: { event: basic(event) } };
       }
       const index = events.findIndex(
         (event) =>
@@ -131,20 +175,25 @@ const respond = (): object => {
       );
       const event = events[index];
       if (event === undefined) return { error: { code: "eventChanged" } };
+      // The real helper's ownership check: the marker the server named is in the event's notes.
+      const requiredMarker = mutation.target?.requiredMarker;
+      if (requiredMarker !== undefined && event.owner !== requiredMarker) {
+        return { error: { code: "eventNotOwned" } };
+      }
       if (mutation.kind === "delete") {
         events.splice(index, 1);
         NodeFS.writeFileSync(fixturePath, JSON.stringify({ ...fixture, events }));
         return { mutation: {} };
       }
-      const updated = {
+      const updated = withFields({
         ...event,
         ...mutation.range,
         title: mutation.title ?? event.title,
         revision: "changed",
-      };
+      });
       events[index] = updated;
       NodeFS.writeFileSync(fixturePath, JSON.stringify({ ...fixture, events }));
-      return { mutation: { event: updated } };
+      return { mutation: { event: basic(updated) } };
     }
     default:
       return { error: { code: "invalidRequest" } };
