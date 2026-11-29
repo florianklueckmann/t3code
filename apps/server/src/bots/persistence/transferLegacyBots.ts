@@ -158,6 +158,7 @@ export const transferLegacyBots = Effect.fn("BotDatabase.transferLegacyBots")(fu
                     "setup_signature",
                     "acceptance_json",
                     "stop_unanswered_run_id",
+                    "watch_surfaced",
                   ].includes(row.name)
                 ) &&
                 !(
@@ -217,6 +218,7 @@ export const transferLegacyBots = Effect.fn("BotDatabase.transferLegacyBots")(fu
                 row.setup_signature = null;
                 row.acceptance_json = null;
                 row.stop_unanswered_run_id = null;
+                row.watch_surfaced = 0;
               }
               // As migration 019 fills them for revisions that were already stored.
               if (table === "bot_learning_revisions") {

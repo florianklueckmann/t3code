@@ -40,24 +40,29 @@ it.effect("upgrades a populated Bot database from 033 and can reopen it", () =>
     const { both } = yield* fixture;
     yield* Effect.gen(function* () {
       const bots = yield* BotDatabase.BotDatabase;
+      yield* bots`ALTER TABLE bot_tasks DROP COLUMN watch_surfaced`;
       yield* bots`ALTER TABLE bot_tasks DROP COLUMN stop_unanswered_run_id`;
-      yield* bots`DELETE FROM effect_sql_migrations WHERE migration_id = 34`;
+      yield* bots`DELETE FROM effect_sql_migrations WHERE migration_id >= 34`;
       yield* bots`INSERT INTO bots (bot_id, name, instructions, model_selection_json, learning_policy, created_at, updated_at)
         VALUES ('bot', 'Bot', '', '{}', 'off', 'created', 'updated')`;
       yield* bots`INSERT INTO bot_tasks (task_id, bot_id, project_id, home_thread_id, origin, title, prompt, runtime_mode, status, created_at, updated_at)
-        VALUES ('task', 'bot', 'project', 'home', 'direct', 'Title', 'Prompt', 'full-access', 'running', 'created', 'updated')`;
+        VALUES ('task', 'bot', 'project', 'home', 'routine', 'Title', 'Prompt', 'full-access', 'running', 'created', 'updated')`;
+      yield* bots`UPDATE bot_tasks SET watch = 1 WHERE task_id = 'task'`;
+      yield* bots`INSERT INTO bot_home_updates (task_id, update_key, sent_at)
+        VALUES ('task', 'waiting:request', 'sent')`;
       yield* bots`INSERT INTO deleted_bot_homes (home_thread_id) VALUES ('deleted')`;
     }).pipe(Effect.provide(both));
     for (const attempt of [1, 2]) {
       yield* Effect.gen(function* () {
         const bots = yield* BotDatabase.BotDatabase;
         assert.deepEqual(
-          yield* bots`SELECT task_id, status, stop_unanswered_run_id FROM bot_tasks`,
+          yield* bots`SELECT task_id, status, stop_unanswered_run_id, watch_surfaced FROM bot_tasks`,
           [
             {
               task_id: "task",
               status: "running",
               stop_unanswered_run_id: attempt === 1 ? null : "run",
+              watch_surfaced: 1,
             },
           ],
         );
@@ -125,6 +130,7 @@ it.effect.each([78, 79, 80, 81, 82, 83])(
                     setup_signature: null,
                     acceptance_json: null,
                     stop_unanswered_run_id: null,
+                    watch_surfaced: 0,
                   }
                 : {}),
               ...(table === "bot_learning_revisions"
