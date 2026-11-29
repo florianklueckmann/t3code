@@ -667,6 +667,8 @@ export const BotTaskSummary = Schema.Struct({
   id: BotTaskId,
   botId: BotId,
   projectId: ProjectId,
+  /** The project's title, kept after the project is removed. Absent from older servers. */
+  projectTitle: Schema.optional(TrimmedNonEmptyString),
   homeThreadId: ThreadId,
   /** Null when the task never started, such as a skipped occurrence. */
   workThreadId: Schema.NullOr(ThreadId),

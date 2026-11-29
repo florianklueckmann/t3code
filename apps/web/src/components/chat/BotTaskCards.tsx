@@ -6,6 +6,7 @@ import {
   botTaskBranchLabel,
   botTaskCardKey,
   botTaskDiagnosisLabel,
+  botTaskProjectTitle,
   HiddenBotTaskCards,
   hideBotTaskCard,
   homeBotTaskCards,
@@ -204,10 +205,7 @@ export function BotTaskCards({
   // Cards in the Bot's own Home come from several projects, so each names its own.
   const projectTitleOf =
     conversation !== null && isBotOwnHome(conversation.context)
-      ? (task: BotTaskSummary) =>
-          projects.find(
-            (project) => project.environmentId === environmentId && project.id === task.projectId,
-          )?.title ?? "Unknown project"
+      ? (task: BotTaskSummary) => botTaskProjectTitle(environmentId, task, projects)
       : null;
   const [hidden, setHidden] = useLocalStorage(
     HIDDEN_BOT_TASK_CARDS_STORAGE_KEY,

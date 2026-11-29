@@ -48,6 +48,7 @@ import {
   emptyBotRoutineDraft,
   botSourceDrafts,
   botTaskCardKey,
+  botTaskProjectTitle,
   botTaskResultMatchesThread,
   botTurnLearningView,
   emptyBotSourceDraft,
@@ -423,6 +424,17 @@ describe("home Bot task cards", () => {
     expect(ids(homeBotTaskCards(environmentId, [finishedAgain], homeThreadId, hidden))).toEqual([
       "t1",
     ]);
+  });
+
+  it("names a card's project by its live title, else the kept one, else as removed", () => {
+    const projects = [{ environmentId: "env-b", id: "campaign", title: "Elsewhere" }];
+    const live = [...projects, { environmentId, id: "campaign", title: "Campaign" }];
+    const kept = { projectId: ProjectId.make("campaign"), projectTitle: "Campaign (old)" };
+    expect(botTaskProjectTitle(environmentId, kept, live)).toBe("Campaign");
+    expect(botTaskProjectTitle(environmentId, kept, projects)).toBe("Campaign (old)");
+    expect(botTaskProjectTitle(environmentId, { projectId: kept.projectId }, projects)).toBe(
+      "Removed project",
+    );
   });
 
   it("keeps hidden cards apart per environment, Bot and project", () => {
