@@ -55,7 +55,7 @@ const Person = {
   name: Schema.optionalKey(Schema.String),
   email: Schema.optionalKey(Schema.String),
 };
-export const CalendarEventSchema = Schema.Struct({
+const BasicCalendarEvent = Schema.Struct({
   title: Schema.String,
   calendar: Schema.Struct({ id: Schema.String, title: Schema.String }),
   start: Schema.String,
@@ -64,6 +64,10 @@ export const CalendarEventSchema = Schema.Struct({
   timeZone: Schema.String,
   reference: Schema.optionalKey(Schema.String),
   revision: Schema.optionalKey(Schema.String),
+});
+const basicEvent = Schema.decodeUnknownSync(BasicCalendarEvent);
+export const CalendarEventSchema = Schema.Struct({
+  ...BasicCalendarEvent.fields,
   location: Schema.optionalKey(Schema.String),
   url: Schema.optionalKey(Schema.String),
   organizer: Schema.optionalKey(Schema.Struct(Person)),
@@ -73,7 +77,7 @@ export const CalendarEventSchema = Schema.Struct({
   notesTruncated: Schema.optionalKey(Schema.Boolean),
 });
 export const CalendarWriteResult = Schema.Struct({
-  event: Schema.optionalKey(CalendarEventSchema),
+  event: Schema.optionalKey(BasicCalendarEvent),
   deleted: Schema.Boolean,
 });
 
@@ -94,7 +98,7 @@ const HelperResponse = Schema.Union([
   }),
   Schema.Struct({
     ...Protocol,
-    mutation: Schema.Struct({ event: Schema.optionalKey(CalendarEventSchema) }),
+    mutation: Schema.Struct({ event: Schema.optionalKey(BasicCalendarEvent) }),
   }),
   Schema.Struct({ ...Protocol, error: Schema.Struct({ code: Schema.String }) }),
 ]);
@@ -204,6 +208,10 @@ const LOCAL_DATE = /^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
  */
 function calendarBound(value: string): { readonly text: string; readonly at: number } | undefined {
   if (RFC3339.test(value)) {
+    const day = value.slice(0, 10);
+    // Date.parse rolls impossible month days forward, even on an offset timestamp.
+    // @effect-diagnostics-next-line globalDate:off
+    if (!new Date(day).toISOString().startsWith(day)) return undefined;
     const at = Date.parse(value);
     return Number.isNaN(at) ? undefined : { text: value, at };
   }
@@ -211,7 +219,7 @@ function calendarBound(value: string): { readonly text: string; readonly at: num
   if (date === null) return undefined;
   // The host's own zone and DST rules, which the helper reads events in.
   // @effect-diagnostics-next-line globalDate:off
-  const local = new Date(Number(date[1]), Number(date[2]) - 1, Number(date[3]));
+  const local = new Date(`${value}T00:00:00`);
   if (local.getDate() !== Number(date[3])) return undefined;
   const offset = -local.getTimezoneOffset();
   const sign = offset < 0 ? "-" : "+";
@@ -248,22 +256,32 @@ function calendarWriteRefusal(reason: Exclude<HelperFailure["reason"], "failed">
   }
 }
 
-const jsonBytes = (value: unknown) => new TextEncoder().encode(encodeRequest(value)).length;
+function eventBytes(event: CalendarEvent) {
+  const text = encodeRequest(event);
+  // structuredContent plus the same JSON inside content[0].text, excluding string delimiters.
+  return Buffer.byteLength(text) + Buffer.byteLength(encodeRequest(text)) - 2;
+}
 
 /**
  * Fits a read into MAX_RESULT_BYTES: notes go first, then guest lists, each from the last event
  * back and marked as cut, then the last events, marked `truncated`.
  */
 function withinResultBudget(result: ListEventsResult): ListEventsResult {
-  if (jsonBytes(result) <= MAX_RESULT_BYTES) return result;
+  const empty = { ...result, events: [] };
+  const envelope = {
+    isError: false,
+    structuredContent: empty,
+    content: [{ type: "text", text: encodeRequest(empty) }],
+  };
   const events = [...result.events];
-  // Each event plus its separating comma.
-  const sizes = events.map((event) => jsonBytes(event) + 1);
-  let total = jsonBytes({ ...result, events: [] }) + sizes.reduce((sum, size) => sum + size, 0);
+  const sizes = events.map(eventBytes);
+  let total = Buffer.byteLength(encodeRequest(envelope)) + 2 * Math.max(0, events.length - 1);
+  for (const size of sizes) total += size;
+  if (total <= MAX_RESULT_BYTES) return result;
   const cut = (shrink: (event: CalendarEvent) => CalendarEvent) => {
     for (let index = events.length - 1; index >= 0 && total > MAX_RESULT_BYTES; index--) {
       const next = shrink(events[index]!);
-      const size = jsonBytes(next) + 1;
+      const size = eventBytes(next);
       total += size - sizes[index]!;
       events[index] = next;
       sizes[index] = size;
@@ -275,7 +293,8 @@ function withinResultBudget(result: ListEventsResult): ListEventsResult {
   );
   let truncated = result.truncated;
   while (total > MAX_RESULT_BYTES && events.length > 0) {
-    total -= sizes.pop()!;
+    total -= sizes.pop()! + (events.length > 1 ? 2 : 0);
+    if (!truncated) total -= 2;
     events.pop();
     truncated = true;
   }
@@ -666,6 +685,7 @@ const make = Effect.gen(function* () {
       })),
       events: response.events.items
         .filter((event) => permitted.has(event.calendar.id))
+        .map((event) => (details ? event : basicEvent(event)))
         .map(({ reference, revision, ...event }) => ({
           ...event,
           ...(mayWrite &&
