@@ -3,6 +3,7 @@ import {
   botModelCapabilities,
   botProviderDrivers,
   parseBotTaskLimit,
+  withoutRemovedBotProjects,
 } from "@t3tools/client-runtime/bots";
 import {
   BOT_TASK_LIMIT_MAX,
@@ -150,6 +151,19 @@ export function detachBotProjectDraft(
   return baseline.projects.some((project) => project.projectId === projectId)
     ? updateBotProjectDraft(draft, projectId, { attached: false })
     : { ...draft, projects: draft.projects.filter((project) => project.projectId !== projectId) };
+}
+
+/**
+ * The draft without projects removed elsewhere while the editor is open, saved or attached here;
+ * applied to the baseline too, so a removed project is no unsaved change. Other edits stay.
+ */
+export function withoutRemovedBotDraftProjects(
+  environmentId: string,
+  draft: BotDraft,
+  projects: ReadonlyArray<{ readonly environmentId: string; readonly id: string }> | null,
+): BotDraft {
+  const kept = withoutRemovedBotProjects(environmentId, draft.projects, projects);
+  return kept === draft.projects ? draft : { ...draft, projects: kept };
 }
 
 export function updateBotProjectDraft(

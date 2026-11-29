@@ -3,9 +3,16 @@ import type { BotDetail, BotId, EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
 import { appAtomRegistry } from "../../state/atom-registry";
+import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { botDraftFromDetail, hasBotDraftChanges, type BotDraft } from "./botDraft";
+import { useEnvironmentShellReadiness } from "../../state/shell";
+import {
+  botDraftFromDetail,
+  hasBotDraftChanges,
+  withoutRemovedBotDraftProjects,
+  type BotDraft,
+} from "./botDraft";
 
 type BotEditorSession = {
   readonly environmentId: EnvironmentId;
@@ -58,9 +65,17 @@ export function useBotEditor() {
         })
       : null,
   );
+  const allProjects = useProjects();
+  const shell = useEnvironmentShellReadiness(session?.environmentId ?? null);
+  const projects = shell.status === "live" ? allProjects : null;
   const loaded = detail.successResult ? botDraftFromDetail(detail.successResult.value) : null;
-  const baseline = session?.baseline ?? loaded;
-  const draft = session?.draft ?? loaded;
+  // The session keeps what it was given; a project removed elsewhere only leaves what it shows.
+  const shown = (value: BotDraft | null) =>
+    session && value
+      ? withoutRemovedBotDraftProjects(session.environmentId, value, projects)
+      : value;
+  const baseline = shown(session?.baseline ?? loaded);
+  const draft = shown(session?.draft ?? loaded);
   const setDraft = (update: (current: BotDraft) => BotDraft) => {
     const current = appAtomRegistry.get(botEditorSessionAtom);
     if (!current) return;

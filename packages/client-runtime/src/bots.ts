@@ -821,6 +821,25 @@ export function homeBotTaskCards<Task extends HideableTask & Pick<BotTaskSummary
   return { visible, hiddenKeys };
 }
 
+/**
+ * An open editor's copy of a Bot's projects without the ones removed from the environment since:
+ * removing a project takes it off every Bot, so it must be neither shown nor saved. Pass null for
+ * `projects` until the environment's shell is live: a list still loading proves no removal.
+ */
+export function withoutRemovedBotProjects<Project extends { readonly projectId: ProjectId }>(
+  environmentId: string,
+  botProjects: ReadonlyArray<Project>,
+  projects: ReadonlyArray<{ readonly environmentId: string; readonly id: string }> | null,
+): ReadonlyArray<Project> {
+  if (projects === null) return botProjects;
+  const kept = botProjects.filter((botProject) =>
+    projects.some(
+      (project) => project.environmentId === environmentId && project.id === botProject.projectId,
+    ),
+  );
+  return kept.length === botProjects.length ? botProjects : kept;
+}
+
 /** The project a task card names: its live title, else the one the server kept after removal. */
 export function botTaskProjectTitle(
   environmentId: string,

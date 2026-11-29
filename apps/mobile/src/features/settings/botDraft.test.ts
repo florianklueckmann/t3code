@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   BotId,
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -21,6 +22,7 @@ import {
   newBotDraft,
   planBotSave,
   updateBotProjectDraft,
+  withoutRemovedBotDraftProjects,
 } from "./botDraft";
 
 const botId = BotId.make("bot-1");
@@ -125,6 +127,48 @@ describe("planBotSave", () => {
     expect(planBotSave(baseline, draft)).toEqual({
       steps: [
         { type: "detach", input: { botId, projectId: docs } },
+        {
+          type: "attach",
+          input: {
+            botId,
+            projectId: app,
+            guidance: "New guidance",
+            sources: [{ label: "Handbook", location: "docs/handbook.md" }],
+          },
+        },
+      ],
+    });
+  });
+
+  it("leaves out projects removed elsewhere and keeps the other edits", () => {
+    const environmentId = EnvironmentId.make("environment-1");
+    const removedAttach = ProjectId.make("removed");
+    const opened = botDraftFromDetail(detail);
+    const edited = updateBotProjectDraft(
+      updateBotProjectDraft(
+        attachBotProjectDraft(
+          attachBotProjectDraft({ ...opened, name: "Docs bot" }, app),
+          removedAttach,
+        ),
+        docs,
+        { guidance: "Edited before the removal" },
+      ),
+      app,
+      { guidance: "New guidance" },
+    );
+    // Another client removed `docs` and `removed`; a project of another environment keeps its id.
+    const projects = [
+      { environmentId, id: app },
+      { environmentId: EnvironmentId.make("environment-2"), id: docs },
+    ];
+    const baseline = withoutRemovedBotDraftProjects(environmentId, opened, projects);
+    const draft = withoutRemovedBotDraftProjects(environmentId, edited, projects);
+    expect(draft.projects.map((project) => project.projectId)).toEqual([app]);
+    // No project list yet (the shell is not live): nothing counts as removed.
+    expect(withoutRemovedBotDraftProjects(environmentId, edited, null)).toBe(edited);
+    expect(planBotSave(baseline, draft)).toEqual({
+      steps: [
+        { type: "update", input: { botId, name: "Docs bot" } },
         {
           type: "attach",
           input: {

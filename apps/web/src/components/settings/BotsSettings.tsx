@@ -30,6 +30,7 @@ import {
   isBotRoutineWatch,
   emptyBotSourceDraft,
   botModelCapabilities,
+  withoutRemovedBotProjects,
   type BotEditorSectionId,
   type BotProjectContextDraft,
   type BotSourceDraft,
@@ -88,6 +89,7 @@ import { useProjects } from "../../state/entities";
 import { useEnvironment, type EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
+import { useEnvironmentShellStatus } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { BotAvatar } from "../BotAvatar";
@@ -501,6 +503,16 @@ function BotEditorDialog({
   ) {
     setInitialDetail(detailQuery.data);
   }
+  // The detail reloads on model and archive changes only, so it can name a project removed since.
+  const allProjects = useProjects();
+  const projects = useEnvironmentShellStatus(environmentId) === "live" ? allProjects : null;
+  const current =
+    detailQuery.data === null
+      ? null
+      : {
+          ...detailQuery.data,
+          projects: withoutRemovedBotProjects(environmentId, detailQuery.data.projects, projects),
+        };
   return (
     <Dialog
       open
@@ -524,7 +536,7 @@ function BotEditorDialog({
           <BotEditorForm
             environment={environment}
             saved={initialDetail}
-            current={detailQuery.data}
+            current={current}
             refreshDetail={detailQuery.refresh}
             section={section}
             saving={saving}
