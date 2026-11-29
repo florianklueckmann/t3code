@@ -344,7 +344,13 @@ const makeThreadWorld = Effect.gen(function* () {
       Effect.andThen(dispatchLocked(command)),
     );
 
+  const workShellObserver = yield* Ref.make<{
+    readonly threadId: ThreadId;
+    readonly read: Deferred.Deferred<void>;
+  } | null>(null);
   const getThreadShell = Effect.fn("FakeThreads.getThreadShell")(function* (threadId: ThreadId) {
+    const observer = yield* Ref.get(workShellObserver);
+    if (observer?.threadId === threadId) yield* Deferred.succeed(observer.read, undefined);
     const thread = (yield* Ref.get(threads)).get(threadId);
     if (thread === undefined) return null;
     const shell: Pick<
@@ -613,6 +619,7 @@ const makeThreadWorld = Effect.gen(function* () {
     disposeReturn,
     rejected,
     notificationAttempts,
+    workShellObserver,
     deliveryLockTransactions,
     commandsMatching,
     poolClaims,
@@ -2278,6 +2285,20 @@ it.effect("runs a dated preparation once and publishes its result to the home co
       SELECT notified_at FROM bot_tasks WHERE task_id = ${taskId}
     `;
 
+    // The scheduler's startup pass after a restart does not start it again.
+    const activate = yield* Deferred.make<void>();
+    const startupRead = yield* Deferred.make<void>();
+    yield* Ref.set(world.workShellObserver, { threadId: workThreadId, read: startupRead });
+    yield* withServices(
+      world,
+      () =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(activate, undefined);
+          yield* Deferred.await(startupRead);
+          assert.lengthOf(yield* world.commandsMatching(`launch ${workThreadId}`), 1);
+        }),
+      Deferred.await(activate),
+    );
     // A restart in the middle of the run neither starts nor publishes it twice.
     yield* withServices(
       world,
