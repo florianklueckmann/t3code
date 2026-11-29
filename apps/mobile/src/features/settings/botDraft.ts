@@ -160,7 +160,7 @@ export function detachBotProjectDraft(
 export function withoutRemovedBotDraftProjects(
   environmentId: string,
   draft: BotDraft,
-  projects: ReadonlyArray<{ readonly environmentId: string; readonly id: string }>,
+  projects: ReadonlyArray<{ readonly environmentId: string; readonly id: string }> | null,
 ): BotDraft {
   const kept = withoutRemovedBotProjects(environmentId, draft.projects, projects);
   return kept === draft.projects ? draft : { ...draft, projects: kept };

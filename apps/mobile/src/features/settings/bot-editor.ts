@@ -6,6 +6,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentShellReadiness } from "../../state/shell";
 import {
   botDraftFromDetail,
   hasBotDraftChanges,
@@ -64,7 +65,9 @@ export function useBotEditor() {
         })
       : null,
   );
-  const projects = useProjects();
+  const allProjects = useProjects();
+  const shell = useEnvironmentShellReadiness(session?.environmentId ?? null);
+  const projects = shell.status === "live" ? allProjects : null;
   const loaded = detail.successResult ? botDraftFromDetail(detail.successResult.value) : null;
   // The session keeps what it was given; a project removed elsewhere only leaves what it shows.
   const shown = (value: BotDraft | null) =>

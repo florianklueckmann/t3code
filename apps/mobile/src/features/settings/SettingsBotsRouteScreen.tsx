@@ -361,10 +361,16 @@ function BotEditorScreen({ title }: { readonly title: string }) {
       else next.delete(key);
       return next;
     });
-  const preventRemove = editor.hasChanges || saving || settingDrafts.size > 0;
+  // A section removed with its project never reports its draft as cleared, so its key is ignored.
+  const unsavedSettings = [...settingDrafts].some(
+    (key) =>
+      key === "attention" ||
+      editor.draft?.projects.some((project) => key.startsWith(`${project.projectId}:`)),
+  );
+  const preventRemove = editor.hasChanges || saving || unsavedSettings;
   usePreventRemove(preventRemove, ({ data }) => {
     if (done.current) {
-      if (settingDrafts.size === 0) {
+      if (!unsavedSettings) {
         navigation.dispatch(data.action);
         return;
       }

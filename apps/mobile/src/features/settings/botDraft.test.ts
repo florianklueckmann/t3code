@@ -164,6 +164,8 @@ describe("planBotSave", () => {
     const baseline = withoutRemovedBotDraftProjects(environmentId, opened, projects);
     const draft = withoutRemovedBotDraftProjects(environmentId, edited, projects);
     expect(draft.projects.map((project) => project.projectId)).toEqual([app]);
+    // No project list yet (the shell is not live): nothing counts as removed.
+    expect(withoutRemovedBotDraftProjects(environmentId, edited, null)).toBe(edited);
     expect(planBotSave(baseline, draft)).toEqual({
       steps: [
         { type: "update", input: { botId, name: "Docs bot" } },
