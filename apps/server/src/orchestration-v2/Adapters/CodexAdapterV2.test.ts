@@ -10948,14 +10948,26 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const mcpApps = harness.runtime.mcpApps;
         assert.ok(mcpApps, "Codex runtime should expose MCP apps");
 
-        const result = yield* mcpApps.readResource({
-          providerThread: harness.providerThread,
-          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
-          server: "weather",
-          uri: MCP_APP_RESOURCE,
-        });
+        const tracer = yield* Effect.tracer;
+        const spans: string[] = [];
+        const result = yield* mcpApps
+          .readResource({
+            providerThread: harness.providerThread,
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            server: "weather",
+            uri: MCP_APP_RESOURCE,
+          })
+          .pipe(
+            Effect.withTracer({
+              span(options) {
+                spans.push(options.name);
+                return tracer.span(options);
+              },
+            }),
+          );
 
         assert.deepEqual(result, resourceResult);
+        assert.equal(spans.filter((name) => name === "CodexAdapterV2.resolveLoad").length, 1);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -11038,30 +11050,30 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                     prompt: "unused-prompt",
                   }).slice(0, 5),
                 ),
-                ...unloaded(3),
-                // Loaded as a Bot turn loads it: released, the user's servers read and turned
+                // No load is recorded, which counts as ordinary, so the thread is loaded as a Bot
+                // turn loads it before the request: released, the user's servers read and turned
                 // off, the grants loaded, and what Codex loaded checked.
                 ...step(
-                  4,
+                  3,
                   "thread/unsubscribe",
                   { threadId: nativeThreadId },
                   { status: "notLoaded" },
                 ),
-                ...step(5, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
-                ...step(6, "thread/resume", grantResume, resumed),
-                ...listed(7, nativeThreadId, { ...botLoadStatuses, ...grantedStatuses }),
-                ...read(8, resourceResult),
+                ...step(4, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
+                ...step(5, "thread/resume", grantResume, resumed),
+                ...listed(6, nativeThreadId, { ...botLoadStatuses, ...grantedStatuses }),
+                ...read(7, resourceResult),
                 // Unloaded again, and this time Codex loads a server the Bot wasn't granted.
-                ...unloaded(9),
-                ...step(10, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
-                ...step(11, "thread/resume", grantResume, resumed),
-                ...listed(12, nativeThreadId, {
+                ...unloaded(8),
+                ...step(9, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
+                ...step(10, "thread/resume", grantResume, resumed),
+                ...listed(11, nativeThreadId, {
                   ...botLoadStatuses,
                   ...grantedStatuses,
                   leak: "connected",
                 }),
                 ...step(
-                  13,
+                  12,
                   "thread/unsubscribe",
                   { threadId: nativeThreadId },
                   { status: "unsubscribed" },
@@ -11069,18 +11081,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 // An unverified thread is reloaded before any request reaches it. Here the check
                 // itself fails, which leaves the thread loaded and unverified.
                 ...step(
-                  14,
+                  13,
                   "thread/unsubscribe",
                   { threadId: nativeThreadId },
                   { status: "notLoaded" },
                 ),
-                ...step(15, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
-                ...step(16, "thread/resume", grantResume, resumed),
+                ...step(14, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
+                ...step(15, "thread/resume", grantResume, resumed),
                 {
                   type: "expect_outbound",
-                  label: "mcpServerStatus/list 17",
+                  label: "mcpServerStatus/list 16",
                   frame: {
-                    id: 17,
+                    id: 16,
                     method: "mcpServerStatus/list",
                     params: { threadId: nativeThreadId, detail: "toolsAndAuthOnly" },
                   },
@@ -11088,39 +11100,67 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 {
                   type: "emit_inbound",
                   label: "status list fails",
-                  frame: { id: 17, error: { code: -32603, message: "status unavailable" } },
+                  frame: { id: 16, error: { code: -32603, message: "status unavailable" } },
                 },
                 ...step(
-                  18,
+                  17,
                   "thread/unsubscribe",
                   { threadId: nativeThreadId },
                   { status: "unsubscribed" },
                 ),
-                ...step(19, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
-                ...step(20, "thread/resume", grantResume, resumed),
-                ...listed(21, nativeThreadId, { ...botLoadStatuses, ...grantedStatuses }),
-                ...read(22, resourceResult),
+                ...step(18, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
+                ...step(19, "thread/resume", grantResume, resumed),
+                ...listed(20, nativeThreadId, { ...botLoadStatuses, ...grantedStatuses }),
+                ...read(21, resourceResult),
                 // A request stopped while its reload resumes the thread leaves it unchecked.
-                ...unloaded(23),
-                ...step(24, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
-                ...step(25, "thread/resume", grantResume, resumed),
+                ...unloaded(22),
+                ...step(23, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
+                ...step(24, "thread/resume", grantResume, resumed),
                 ...step(
-                  26,
+                  25,
                   "thread/unsubscribe",
                   { threadId: nativeThreadId },
                   { status: "unsubscribed" },
                 ),
-                ...step(27, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
-                ...step(28, "thread/resume", grantResume, resumed),
-                ...listed(29, nativeThreadId, { ...botLoadStatuses, ...grantedStatuses }),
-                ...read(30, resourceResult),
+                ...step(26, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
+                ...step(27, "thread/resume", grantResume, resumed),
+                ...listed(28, nativeThreadId, { ...botLoadStatuses, ...grantedStatuses }),
+                ...read(29, resourceResult),
                 // A turn arriving during an app request's reload waits for its check.
-                ...unloaded(31),
-                ...step(32, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
-                ...step(33, "thread/resume", grantResume, resumed),
-                ...listed(34, nativeThreadId, { ...botLoadStatuses, ...grantedStatuses }),
-                ...read(35, resourceResult),
-                ...step(36, "thread/goal/get", { threadId: nativeThreadId }, { goal: null }),
+                ...unloaded(30),
+                ...step(31, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
+                ...step(32, "thread/resume", grantResume, resumed),
+                ...listed(33, nativeThreadId, { ...botLoadStatuses, ...grantedStatuses }),
+                ...read(34, resourceResult),
+                ...step(35, "thread/goal/get", { threadId: nativeThreadId }, { goal: null }),
+                // A grant removed since the load releases the loaded thread and loads it without it.
+                ...step(
+                  36,
+                  "thread/unsubscribe",
+                  { threadId: nativeThreadId },
+                  { status: "unsubscribed" },
+                ),
+                ...step(37, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
+                ...step(38, "thread/resume", grantResume, resumed),
+                ...listed(39, nativeThreadId, {
+                  ...botLoadStatuses,
+                  [`t3c-${privateMail}`]: "connected",
+                  [`t3c-${workMail}`]: "connected",
+                }),
+                ...read(40, resourceResult),
+                // The same policy again goes straight to Codex.
+                ...read(41, resourceResult),
+                // A grant added back reloads the thread with it.
+                ...step(
+                  42,
+                  "thread/unsubscribe",
+                  { threadId: nativeThreadId },
+                  { status: "unsubscribed" },
+                ),
+                ...step(43, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
+                ...step(44, "thread/resume", grantResume, resumed),
+                ...listed(45, nativeThreadId, { ...botLoadStatuses, ...grantedStatuses }),
+                ...read(46, resourceResult),
               ],
             });
             const heldResume = yield* Deferred.make<void>();
@@ -11137,11 +11177,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 }),
               undefined,
               (entry) =>
-                entry.label === "thread/resume 25"
+                entry.label === "thread/resume 24"
                   ? Deferred.succeed(interruptedResume, undefined).pipe(
                       Effect.andThen(Deferred.await(releaseResume)),
                     )
-                  : entry.label === "thread/resume 33"
+                  : entry.label === "thread/resume 32"
                     ? Deferred.succeed(heldResume, undefined).pipe(
                         Effect.andThen(Deferred.await(releaseHeldResume)),
                       )
@@ -11205,6 +11245,25 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             yield* Deferred.succeed(releaseHeldResume, undefined);
             assert.deepEqual(yield* Fiber.join(reloading), resourceResult);
             yield* Fiber.join(turn);
+            yield* delivery.set(Effect.succeed(grantedLoad("calendar-removed", false)));
+            const withoutCalendar = mcpApps.readResource({
+              providerThread: harness.providerThread,
+              runtimePolicy: { ...botPolicy, mcpConnections: [privateMail, workMail] },
+              server: "weather",
+              uri: MCP_APP_RESOURCE,
+            });
+            assert.deepEqual(yield* withoutCalendar, resourceResult);
+            assert.notProperty(
+              resumeParams.at(-1)!.config.mcp_servers ?? {},
+              `t3c-${MAC_CALENDAR_CONNECTION_ID}`,
+            );
+            assert.deepEqual(yield* withoutCalendar, resourceResult);
+            yield* delivery.set(Effect.succeed(grantedLoad("token-1")));
+            assert.deepEqual(yield* readResource, resourceResult);
+            assert.property(
+              resumeParams.at(-1)!.config.mcp_servers ?? {},
+              `t3c-${MAC_CALENDAR_CONNECTION_ID}`,
+            );
           }).pipe(
             Effect.provideService(HostProcess.Platform, "darwin"),
             Effect.provide(
@@ -11219,6 +11278,212 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ),
         );
       }),
+  );
+
+  const mcpAppReloadProbe = (scenario: string) => {
+    const nativeThreadId = `native-${scenario}`;
+    const nativeTurnId = `turn-${scenario}`;
+    const prompt = "Keep this turn active";
+    const server = `t3c-${workMail}`;
+    const seal = codexHomeSealReplay(scenario, nativeThreadId);
+    const { step, resumed, configRead, listed, botLoadStatuses } = seal;
+    const preamble = seal.onMeasuredVersion(
+      codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+    );
+    const runtimePolicy = {
+      ...CODEX_TEST_RUNTIME_POLICY,
+      nativeMemory: "disabled",
+      mcpConnections: [privateMail, workMail, MAC_CALENDAR_CONNECTION_ID],
+    } as const;
+    const resource = { contents: [{ uri: MCP_APP_RESOURCE, text: MCP_APP_HTML }] };
+    const reload = (id: number, initial = false) => [
+      ...step(
+        id,
+        "thread/unsubscribe",
+        { threadId: nativeThreadId },
+        { status: initial ? "notLoaded" : "unsubscribed" },
+      ),
+      ...step(id + 1, "config/read", { includeLayers: false, cwd: "/workspace" }, configRead),
+      ...step(
+        id + 2,
+        "thread/resume",
+        {
+          threadId: nativeThreadId,
+          excludeTurns: true,
+          config: {
+            ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+            "features.memories": false,
+            "memories.use_memories": false,
+            "memories.generate_memories": false,
+            "features.apps": false,
+            "features.plugins": false,
+            "features.remote_plugin": false,
+            "features.skill_mcp_dependency_install": false,
+          },
+        },
+        resumed,
+      ),
+      ...listed(id + 3, nativeThreadId, {
+        ...botLoadStatuses,
+        [`t3c-${privateMail}`]: "connected",
+        [`t3c-${workMail}`]: "connected",
+        [`t3c-${MAC_CALENDAR_CONNECTION_ID}`]: "connected",
+      }),
+    ];
+    const read = (id: number) =>
+      step(
+        id,
+        "mcpServer/resource/read",
+        { threadId: nativeThreadId, server, uri: MCP_APP_RESOURCE },
+        resource,
+      );
+    const setup = (
+      entries: ReadonlyArray<CodexReplay.CodexAppServerReplayEntry>,
+      onRequest?: Parameters<typeof makeCodexReplayHarness>[2],
+    ) =>
+      Effect.gen(function* () {
+        yield* seal.setMcpSession;
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [...preamble.slice(0, 5), ...reload(3, true), ...read(7), ...entries],
+          }),
+          undefined,
+          onRequest,
+        );
+        const { mcpApps } = harness.runtime;
+        assert.ok(mcpApps);
+        const readResource = mcpApps.readResource({
+          providerThread: harness.providerThread,
+          runtimePolicy,
+          server,
+          uri: MCP_APP_RESOURCE,
+        });
+        assert.deepEqual(yield* readResource, resource);
+        return { ...harness, readResource };
+      });
+    return { setup, read, reload, runtimePolicy, resource, prompt, preamble, nativeThreadId };
+  };
+
+  const withMcpAppReloadProbe = <A, E>(
+    run: (
+      delivery: Effect.Success<typeof makeDelivery>,
+    ) => Effect.Effect<
+      A,
+      E,
+      Effect.Services<ReturnType<ReturnType<typeof mcpAppReloadProbe>["setup"]>>
+    >,
+  ) =>
+    Effect.gen(function* () {
+      const delivery = yield* makeDelivery;
+      yield* run(delivery).pipe(
+        Effect.scoped,
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+            delivery.layer,
+          ),
+        ),
+      );
+    });
+
+  it.effect("shares the reload between concurrent MCP App reads after a credential rotation", () =>
+    withMcpAppReloadProbe((delivery) =>
+      Effect.gen(function* () {
+        const probe = mcpAppReloadProbe("mcp-app-concurrent-reload");
+        const methods: string[] = [];
+        const { readResource } = yield* probe.setup(
+          [...probe.reload(8), ...probe.read(12), ...probe.read(13)],
+          (method) =>
+            Effect.sync(() => {
+              methods.push(method);
+            }),
+        );
+        methods.length = 0;
+
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        yield* delivery.set(
+          Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(grantedLoad("token-2")),
+          ),
+        );
+
+        const first = yield* readResource.pipe(Effect.exit, Effect.forkChild);
+        yield* Deferred.await(entered);
+        const second = yield* readResource.pipe(
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* Deferred.succeed(release, undefined);
+        const firstResult = yield* Fiber.join(first);
+        const secondResult = yield* Fiber.join(second);
+
+        assert.deepEqual(
+          methods.filter((method) => method !== "mcpServer/resource/read"),
+          ["thread/unsubscribe", "config/read", "thread/resume", "mcpServerStatus/list"],
+        );
+        assert.deepEqual(firstResult, Exit.succeed(probe.resource));
+        assert.deepEqual(secondResult, Exit.succeed(probe.resource));
+      }),
+    ),
+  );
+
+  it.effect("does not release a thread with an active turn for an MCP App reload", () =>
+    withMcpAppReloadProbe((delivery) =>
+      Effect.gen(function* () {
+        const probe = mcpAppReloadProbe("mcp-app-reload-active-turn");
+        const methods: string[] = [];
+        const turnParams = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: probe.nativeThreadId,
+          codexInput: [{ type: "text", text: probe.prompt }],
+          runtimePolicy: probe.runtimePolicy,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          hasT3Mcp: true,
+          browserToolsAvailable: false,
+          applicationInstructions: McpConnectionDelivery.grantedConnectionsInstructions(
+            grantedLoad("token-1").connections,
+            "codex",
+          )!,
+        });
+        const harness = yield* probe.setup(
+          [
+            {
+              type: "expect_outbound",
+              label: "start the synthetic active turn",
+              frame: { id: 8, method: "turn/start", params: turnParams },
+            },
+            withReplayRequestId(probe.preamble[6]!, 8),
+            ...probe.preamble.slice(7),
+          ],
+          (method) =>
+            Effect.sync(() => {
+              methods.push(method);
+            }),
+        );
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("mcp-app-active-turn"),
+            text: probe.prompt,
+          }),
+          runtimePolicy: probe.runtimePolicy,
+        });
+
+        methods.length = 0;
+        yield* delivery.set(Effect.succeed(grantedLoad("token-2")));
+        const refused = yield* harness.readResource.pipe(Effect.flip);
+        assert.notInclude(methods, "thread/unsubscribe");
+        assert.include(refused.message, "changed while a turn is still running");
+      }),
+    ),
   );
 
   it.effect("captures an MCP app's resource and holds the turn open until it lands", () =>

@@ -1,4 +1,5 @@
 import { redactCodexProtocolValue } from "./codexProtocolRedaction.ts";
+import { codexMcpAppLoadDecision, makeKeyedLock } from "./codexMcpAppLoad.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { revertCodexThread, revertCodexThreadAfter } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
@@ -2493,6 +2494,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             readonly stopped: Deferred.Deferred<boolean>;
           }
         >();
+        const withMcpAppLoadLock = makeKeyedLock();
         const sealLocks = new Map<string, Semaphore.Semaphore>();
         const withSealLock = <A, E, R>(nativeThreadId: string, effect: Effect.Effect<A, E, R>) => {
           let lock = sealLocks.get(nativeThreadId);
@@ -8643,9 +8645,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             runtimePolicy: target.runtimePolicy,
           });
           // A load still checking what Codex loaded holds the lock, and one whose check failed
-          // leaves the thread loaded but unknown; neither may serve a request.
-          yield* withSealLock(threadId, Effect.void);
-          if (threadLoads.get(threadId) === "unknown") yield* load;
+          // leaves the thread loaded but unknown; neither may serve a request. Nor may a load
+          // whose seal or grants the thread's policy no longer asks for.
+          const policy = target.runtimePolicy;
+          const decide = Effect.gen(function* () {
+            yield* withSealLock(threadId, Effect.void);
+            return codexMcpAppLoadDecision(
+              threadLoads.get(threadId) ?? ORDINARY_LOAD,
+              policy?.mcpConnections === undefined
+                ? { seal: codexThreadSealOf(policy), mcp: null }
+                : (yield* resolveLoad(policy)).load,
+              (yield* Ref.get(pendingRootTurns)).has(threadId) ||
+                [...(yield* Ref.get(activeTurns)).values()].some(
+                  (turn) => turn.providerThread.nativeThreadRef?.nativeId === threadId,
+                ),
+            );
+          });
+          let decision = yield* decide;
+          if (decision !== "serve")
+            decision = yield* withMcpAppLoadLock(
+              threadId,
+              decide.pipe(Effect.tap((next) => (next === "reload" ? load : Effect.void))),
+            );
+          if (decision === "refuse") return yield* refuseMcp("turn");
           return yield* request.pipe(
             Effect.catchIf(isCodexThreadNotFoundError, () => load.pipe(Effect.andThen(request))),
           );
