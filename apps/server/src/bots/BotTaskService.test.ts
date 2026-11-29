@@ -14,6 +14,7 @@ import {
   CommandId,
   McpConnectionId,
   type ModelSelection,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
@@ -212,6 +213,7 @@ const makeThreadWorld = Effect.gen(function* () {
     readonly threadId?: ThreadId;
   } | null>(null);
   const receipts = yield* Ref.make(new Set<string>());
+  const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
   const disposeReturn = yield* Ref.make(false);
   /** Command ids the orchestrator refused; their receipt replays the refusal. */
   const rejected = yield* Ref.make(new Set<string>());
@@ -485,6 +487,7 @@ const makeThreadWorld = Effect.gen(function* () {
           return {} as never;
         }),
       getShellSnapshot,
+      streamDomainEvents: Stream.fromQueue(domainEvents),
       isProviderInstanceEnabledForProject: (input) =>
         Effect.succeed(input.instanceId !== "codex-blocked"),
       getProjectThreadRecords: (input, fields, filter) =>
@@ -634,6 +637,7 @@ const makeThreadWorld = Effect.gen(function* () {
     existingEvidence,
     sends,
     unansweredStops,
+    domainEvents,
   };
 });
 
@@ -870,6 +874,7 @@ it.effect(
       yield* seedProject;
       const world = yield* makeThreadWorld;
       const sql = yield* BotDatabase.BotDatabase;
+      const main = yield* SqlClient.SqlClient;
       yield* withServices(world, (services) =>
         Effect.gen(function* () {
           yield* attachBot(services);
@@ -1065,6 +1070,38 @@ it.effect(
             assert.equal(result.task.status, status);
             assert.equal(result.result.state, "not_completed");
           }
+
+          // Removing the project deletes the work thread; an open card loses only the thread.
+          yield* sql`UPDATE bot_tasks SET status = 'completed' WHERE task_id = ${task.id}`;
+          const cards = yield* Queue.unbounded<BotTaskSummary | undefined>();
+          yield* services.tasks.subscribeList({ homeThreadId: task.homeThreadId }).pipe(
+            Stream.runForEach((listed) =>
+              Queue.offer(
+                cards,
+                listed.tasks.find((entry) => entry.id === task.id),
+              ),
+            ),
+            Effect.forkScoped,
+          );
+          assert.equal((yield* Queue.take(cards))?.workThreadId, workThreadId);
+          yield* main`UPDATE projection_projects SET deleted_at = updated_at
+            WHERE project_id = ${campaign}`;
+          yield* main`INSERT INTO orchestration_v2_projection_threads (thread_id, project_id,
+            title, default_provider, runtime_mode, interaction_mode, created_at, updated_at,
+            deleted_at, payload_json)
+            VALUES (${workThreadId}, ${campaign}, 'Prepare.', 'codex', 'full-access', 'default',
+              ${iso(START)}, ${iso(START)}, ${iso(START)}, '{}')`;
+          yield* Queue.offer(world.domainEvents, {
+            type: "thread.deleted",
+            threadId: workThreadId,
+          } as OrchestrationV2DomainEvent);
+          assert.deepInclude(yield* Queue.take(cards), {
+            projectTitle: "Campaign",
+            workThreadId: null,
+          });
+          const gone = yield* services.tasks.getResult({ taskId: task.id });
+          assert.isNull(gone.task.workThreadId);
+          assert.deepEqual(gone.result, { state: "unavailable", reason: "thread_deleted" });
         }),
       );
     }).pipe(Effect.provide(layerDatabase)),

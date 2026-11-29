@@ -796,7 +796,11 @@ export const BotTaskResult = Schema.Struct({
   result: Schema.Union([
     Schema.Struct({ state: Schema.Literal("available"), runId: RunId, text: Schema.String }),
     Schema.Struct({ state: Schema.Literal("empty"), runId: RunId }),
-    Schema.Struct({ state: Schema.Literal("unavailable") }),
+    // A reason, not a state of its own, so clients that predate it still decode the result.
+    Schema.Struct({
+      state: Schema.Literal("unavailable"),
+      reason: Schema.optional(Schema.Literal("thread_deleted")),
+    }),
     Schema.Struct({ state: Schema.Literal("not_completed") }),
   ]),
 });

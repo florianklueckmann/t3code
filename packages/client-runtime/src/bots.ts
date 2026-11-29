@@ -743,7 +743,9 @@ export function botTaskResultNotice(result: BotTaskResult): string | null {
     case "empty":
       return "This run completed without a saved final response.";
     case "unavailable":
-      return "The saved result is unavailable. Older tasks may have no result reference, or their run may no longer be stored.";
+      return result.result.reason === "thread_deleted"
+        ? "The saved result is unavailable because this task's thread was deleted, for example together with its project."
+        : "The saved result is unavailable. Older tasks may have no result reference, or their run may no longer be stored.";
     case "not_completed":
       switch (result.task.status) {
         case "accepted":
