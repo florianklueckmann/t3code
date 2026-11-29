@@ -660,7 +660,6 @@ export interface RunExecutionServiceV2StartRootRunInput {
   /** Runs when the root turn ends but `shouldFinalizeRun` refuses the write. */
   readonly settleStoppedProviderThread?: (
     status: OrchestrationV2ProviderThread["status"],
-    options?: { readonly onlyWhileActiveProviderThread?: boolean },
   ) => Effect.Effect<void>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
@@ -2114,9 +2113,7 @@ export const layer: Layer.Layer<
                       ? {}
                       : {
                           shouldFinalizeRun: input.shouldFinalizeRun,
-                          settleStoppedProviderThread: (
-                            status: OrchestrationV2ProviderThread["status"],
-                          ) => settleStopped(status, { onlyWhileActiveProviderThread: true }),
+                          settleStoppedProviderThread: settleStopped,
                         }),
                     writeIfRunCurrent: {
                       activeAttemptId: input.attempt.id,

@@ -378,10 +378,7 @@ export const layer: Layer.Layer<
         settleStoppedProviderThread: Effect.fn(
           "ProviderTurnStartService.settleStoppedProviderThread",
         )(
-          function* (
-            status: OrchestrationV2ProviderThread["status"],
-            options?: { readonly onlyWhileActiveProviderThread?: boolean },
-          ) {
+          function* (status: OrchestrationV2ProviderThread["status"]) {
             const run = yield* projectionStore.getRun(input.threadId, input.runId);
             if (run === undefined || !NON_COMPLETING_TERMINAL_RUN_STATUSES.has(run.status)) return;
             const { thread, providerThreads, providerTurns } =
@@ -397,9 +394,8 @@ export const layer: Layer.Layer<
               (candidate) => candidate.id === input.providerThreadId,
             );
             if (
-              (options?.onlyWhileActiveProviderThread === true &&
-                (run.providerThreadId !== input.providerThreadId ||
-                  thread.activeProviderThreadId !== input.providerThreadId)) ||
+              run.providerThreadId !== input.providerThreadId ||
+              thread.activeProviderThreadId !== input.providerThreadId ||
               providerThread?.status !== "active" ||
               providerThread.lastRunOrdinal !== input.runOrdinal ||
               providerTurns.some(
@@ -414,6 +410,7 @@ export const layer: Layer.Layer<
             const now = yield* DateTime.now;
             yield* eventSink.writeIfProviderThreadUnchanged({
               expected: providerThread,
+              onlyWhileSelectedBy: input.threadId,
               events: [
                 {
                   id: yield* idAllocator.allocate.event({ threadId: input.threadId }),
