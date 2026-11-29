@@ -80,7 +80,7 @@ export function BotTaskResult(props: {
     workspaceRoot: project?.workspaceRoot ?? null,
   });
   const data = query.data;
-  const workThreadId = data?.task.workThreadId ?? props.task.workThreadId;
+  const workThreadId = data ? data.task.workThreadId : props.task.workThreadId;
   const detail = data?.task.detail ?? null;
   return (
     <>

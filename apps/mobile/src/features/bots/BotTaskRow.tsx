@@ -3,6 +3,7 @@ import {
   botTaskAcceptanceLines,
   botTaskBranchLabel,
   botTaskDiagnosisLabel,
+  botTaskFailedRunLink,
   isBotTaskOpen,
   isBotTaskWaitingOnYou,
 } from "@t3tools/client-runtime/bots";
@@ -44,7 +45,7 @@ export function BotTaskRow(props: {
   const canView = task.status === "completed";
   const showCancel = isBotTaskOpen(task) && canCancel;
   const onHide = props.onHide;
-  const failedRun = task.diagnosis;
+  const failedRun = botTaskFailedRunLink(task);
   const diagnosisLabel = botTaskDiagnosisLabel(task);
   const branchLabel = botTaskBranchLabel(task);
   const hasActions =

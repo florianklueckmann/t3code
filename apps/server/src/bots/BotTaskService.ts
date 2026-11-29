@@ -69,6 +69,7 @@ import {
   type BotRoutineTargetShape,
 } from "../scheduledTasks/BotRoutineTarget.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import { forkParked } from "../serverActivation.ts";
 import * as BotContinuation from "./BotContinuation.ts";
 import { isNoChangesTask } from "./BotExecutionConstraint.ts";
 import * as Acceptance from "./BotTaskAcceptance.ts";
@@ -515,15 +516,49 @@ const make = Effect.gen(function* () {
           Effect.mapError(storageError),
         );
 
-  const summaryOf = (row: BotTaskSummaryRow, projectTitle: string | undefined) =>
-    decodeSummary({
+  // Deleting a thread, as with its project, keeps its projection row with `deleted_at` set.
+  const deletedThreads = (threadIds: ReadonlyArray<string | null | undefined>) => {
+    const ids = [...new Set(threadIds.filter(Predicate.isNotNullish))];
+    return ids.length === 0
+      ? Effect.succeed(new Set<string>())
+      : main<{ readonly thread_id: string }>`
+          SELECT thread_id FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NOT NULL AND thread_id IN ${main.in(ids)}
+        `.pipe(
+          Effect.map((rows) => new Set(rows.map((row) => row.thread_id))),
+          Effect.mapError(storageError),
+        );
+  };
+
+  interface SummaryFacts {
+    readonly titles: ReadonlyMap<string, string>;
+    readonly deletedThreads: ReadonlySet<string>;
+  }
+
+  const summaryFacts = (rows: ReadonlyArray<BotTaskSummaryRow>) =>
+    Effect.all({
+      titles: projectTitles(rows.map((row) => row.project_id)),
+      deletedThreads: deletedThreads(
+        rows.flatMap((row) => [row.work_thread_id, row.diagnoses_work_thread_id]),
+      ),
+    });
+
+  const workThreadDeleted = (row: BotTaskSummaryRow, facts: SummaryFacts) =>
+    row.dispatched_at !== null &&
+    row.work_thread_id !== null &&
+    facts.deletedThreads.has(row.work_thread_id);
+
+  const summaryOf = (row: BotTaskSummaryRow, facts: SummaryFacts) => {
+    const projectTitle = facts.titles.get(row.project_id);
+    return decodeSummary({
       id: row.task_id,
       botId: row.bot_id,
       projectId: row.project_id,
       ...(projectTitle === undefined ? {} : { projectTitle }),
       homeThreadId: row.home_thread_id,
       // A task waiting to start, or cancelled before it did, has no thread to open yet.
-      workThreadId: row.dispatched_at === null ? null : row.work_thread_id,
+      workThreadId:
+        row.dispatched_at === null || workThreadDeleted(row, facts) ? null : row.work_thread_id,
       origin: row.origin === "diagnostic" ? "routine" : row.origin,
       title: row.title,
       scheduledTaskId: row.scheduled_task_id,
@@ -557,6 +592,9 @@ const make = Effect.gen(function* () {
               runId: row.diagnoses_run_id,
               title: row.diagnoses_title,
               workThreadId: row.diagnoses_work_thread_id,
+              ...(facts.deletedThreads.has(row.diagnoses_work_thread_id)
+                ? { workThreadDeleted: true }
+                : {}),
             },
           }),
       ...(row.branch === null ? {} : { branch: row.branch }),
@@ -564,18 +602,15 @@ const make = Effect.gen(function* () {
       ...(row.unfinished_work === 1 ? { unfinishedWork: true } : {}),
       ...(row.acceptance_json === null ? {} : { acceptance: row.acceptance_json }),
     }).pipe(Effect.mapError(storageError));
+  };
 
   const toSummaries = (rows: ReadonlyArray<BotTaskSummaryRow>) =>
-    projectTitles(rows.map((row) => row.project_id)).pipe(
-      Effect.flatMap((titles) =>
-        Effect.forEach(rows, (row) => summaryOf(row, titles.get(row.project_id))),
-      ),
+    summaryFacts(rows).pipe(
+      Effect.flatMap((facts) => Effect.forEach(rows, (row) => summaryOf(row, facts))),
     );
 
   const toSummary = (row: BotTaskSummaryRow) =>
-    projectTitles([row.project_id]).pipe(
-      Effect.flatMap((titles) => summaryOf(row, titles.get(row.project_id))),
-    );
+    summaryFacts([row]).pipe(Effect.flatMap((facts) => summaryOf(row, facts)));
 
   const summaryRows = sql`
     SELECT t.*, f.title AS diagnoses_title, f.work_thread_id AS diagnoses_work_thread_id
@@ -1420,10 +1455,13 @@ const make = Effect.gen(function* () {
     function* (input) {
       const row = yield* readRow(input.taskId);
       if (row === undefined) return yield* botError("Bot task not found.")();
-      const task = yield* toSummary(row);
+      const facts = yield* summaryFacts([row]);
+      const task = yield* summaryOf(row, facts);
       if (task.status !== "completed") return { task, result: { state: "not_completed" } };
-      if (row.result_run_id === null || task.workThreadId === null)
-        return { task, result: { state: "unavailable" } };
+      if (row.result_run_id === null) return { task, result: { state: "unavailable" } };
+      if (workThreadDeleted(row, facts))
+        return { task, result: { state: "unavailable", reason: "thread_deleted" } };
+      if (task.workThreadId === null) return { task, result: { state: "unavailable" } };
       const runId = RunId.make(row.result_run_id);
       const result = yield* readSavedResult(
         { projectId: task.projectId, workThreadId: task.workThreadId },
@@ -2371,6 +2409,26 @@ const make = Effect.gen(function* () {
   }).pipe(Effect.withSpan("BotTaskService.reconcile"));
 
   yield* scheduler.register("bot-tasks", reconcile);
+
+  // Reconcile passes skip ended tasks, so their cards learn here that the thread is gone.
+  yield* forkParked(
+    threads.streamDomainEvents.pipe(
+      Stream.filter((event) => event.type === "thread.deleted"),
+      Stream.runForEach((event) =>
+        sql<Pick<BotTaskRow, "task_id" | "work_thread_id">>`
+          SELECT task_id, work_thread_id FROM bot_tasks WHERE work_thread_id = ${event.threadId}
+        `.pipe(
+          Effect.flatMap((rows) => Effect.forEach(rows, publish, { discard: true })),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Bot task cards failed to refresh after thread deletion", {
+              threadId: event.threadId,
+              cause,
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
 
   return BotTaskService.of({
     start,
