@@ -185,7 +185,9 @@ function renderHistoricalMessage(message: OrchestrationV2HistoricalMessage): str
     ...(message.kind === "user_message" || message.kind === "assistant_message"
       ? []
       : [message.kind]),
-    ...(message.runStatus === "failed" || message.runStatus === "interrupted"
+    ...(message.runStatus === "failed" ||
+    message.runStatus === "interrupted" ||
+    message.runStatus === "cancelled"
       ? [message.runStatus]
       : []),
   ];
