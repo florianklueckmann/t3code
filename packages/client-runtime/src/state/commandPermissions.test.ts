@@ -159,6 +159,15 @@ describe("command permissions", () => {
     { method: WS_METHODS.workspaceAddTaskFolderRepository, scope: AuthSourceControlWriteScope },
     { method: WS_METHODS.providerMcpSignInStart, scope: AuthProvidersManageScope },
     { method: WS_METHODS.providerMcpSignInComplete, scope: AuthProvidersManageScope },
+    { method: WS_METHODS.mcpConnectionsCreate, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsUpdate, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsRemove, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsRefresh, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsOAuthStart, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsOAuthComplete, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsOAuthCancel, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsOAuthDisconnect, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.botsSetMcpGrants, scope: AuthSettingsWriteScope },
   ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;
@@ -237,6 +246,13 @@ describe("command permissions", () => {
     WS_METHODS.workflowsAnswer,
     WS_METHODS.workflowsResume,
     WS_METHODS.workflowsCancel,
+    WS_METHODS.botsSaveContinuation,
+    WS_METHODS.botsOpenHome,
+    WS_METHODS.botsRemoveHome,
+    WS_METHODS.botsConfigureMaintenance,
+    WS_METHODS.botsRunMaintenance,
+    WS_METHODS.botsConfigureHomeCheck,
+    WS_METHODS.botsConfigureFailureDiagnosis,
   ])("uses the target grant for both availability and execution of %s", (method) =>
     Effect.gen(function* () {
       const registry = yield* setup;
