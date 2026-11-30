@@ -1,9 +1,9 @@
 import { useMessages } from "gt-react-native";
 import { useSyncExternalStore } from "react";
-import { msUntilRelativeTimeChange, relativeTime } from "../lib/time";
+import { msUntilRelativeTimeChange, relativeTime, relativeTimeAgo } from "../lib/time";
 
 // The React Compiler caches inline relativeTime calls on the timestamp alone.
-export function RelativeTime(props: { timestamp: string }) {
+export function RelativeTime(props: { timestamp: string; withAgo?: boolean }) {
   const messages = useMessages();
   const subscribe = (onChange: () => void) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -18,6 +18,9 @@ export function RelativeTime(props: { timestamp: string }) {
     schedule();
     return () => clearTimeout(timer);
   };
-  const getSnapshot = () => relativeTime(props.timestamp, Date.now(), messages);
+  const getSnapshot = () =>
+    props.withAgo
+      ? relativeTimeAgo(props.timestamp, Date.now(), messages)
+      : relativeTime(props.timestamp, Date.now(), messages);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

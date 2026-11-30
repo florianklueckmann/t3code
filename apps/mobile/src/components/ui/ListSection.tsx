@@ -40,7 +40,9 @@ export function ListSection(props: {
         {props.children}
       </View>
       {props.footer ? (
-        <Text textRole="footnote" className="px-4 text-foreground-muted">
+        // Android's default balanced breaking ends lines early at clause boundaries, which reads
+        // like a hard line break in multi-sentence help text.
+        <Text textRole="footnote" textBreakStrategy="simple" className="px-4 text-foreground-muted">
           {props.footer}
         </Text>
       ) : null}
