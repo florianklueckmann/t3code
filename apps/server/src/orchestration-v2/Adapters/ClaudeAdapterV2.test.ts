@@ -89,6 +89,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import { PreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools.ts";
 import { HtmlToolkit } from "../../mcp/toolkits/html/tools.ts";
 import { MessageToolkit } from "../../mcp/toolkits/message/tools.ts";
+import { BotToolkit } from "../../mcp/toolkits/bot/tools.ts";
 import { EnvironmentToolkit } from "../../mcp/toolkits/environment/tools.ts";
 import { ThemeToolkit } from "../../mcp/toolkits/theme/tools.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
@@ -633,6 +634,17 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       }),
     );
     assert.notEqual(clearedKey, initialKey);
+
+    // A Bot thread's load gets T3 Code's server only; its grants are added beside it, and the
+    // servers settings resolve for the thread (managed, project, overrides) stay out.
+    for (const bot of [{ isolated: true }, { homeSeal: true }] as const) {
+      const botOverrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
+        mcpSession,
+        readOnlySandbox: false,
+        ...bot,
+      });
+      assert.deepEqual(Object.keys(botOverrides.mcpServers ?? {}), ["t3-code"]);
+    }
   });
 
   it("matches the read-only allowlist to the orchestrator toolkit annotations", () => {
@@ -646,6 +658,7 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       ...Object.values(PreviewControlsToolkit.tools),
       ...Object.values(HtmlToolkit.tools),
       ...Object.values(MessageToolkit.tools),
+      ...Object.values(BotToolkit.tools),
     ]
       .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
       .map((tool) => `mcp__t3-code__${tool.name}`)
@@ -3569,6 +3582,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                   stopTask: options?.stopTask ?? (() => Effect.void),
                   interrupt: Effect.void,
                   close: Queue.shutdown(processMessages),
+                  claudeCodeVersion: Effect.succeed("2.1.327"),
                 };
               }
               processQueues.push(sdkMessages);
@@ -3615,6 +3629,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                 stopTask: options?.stopTask ?? (() => Effect.void),
                 interrupt: options?.interrupt ?? Effect.void,
                 close: options?.close?.(sdkMessages) ?? Effect.void,
+                claudeCodeVersion: Effect.succeed("2.1.327"),
               };
             }),
           forkSession: options?.forkSession ?? (() => Effect.die("unused forkSession")),
@@ -5798,6 +5813,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       if (mcpApps === undefined) throw new Error("Claude runtime must expose MCP Apps.");
       const [tool, appOnlyTool] = yield* mcpApps.listTools({
         providerThread: harness.providerThread,
+        runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
         server: "probe.server",
       });
       assert.deepInclude(tool, { name: "show_weather", inputSchema: { type: "object" } });
@@ -5807,6 +5823,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       });
       const result = yield* mcpApps.callTool({
         providerThread: harness.providerThread,
+        runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
         server: "probe.server",
         tool: "refresh_weather",
         arguments: {},
@@ -6041,7 +6058,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             : Effect.succeed(testCase.rules),
       });
       const mcpApps = harness.runtime.mcpApps!;
-      const target = { providerThread: harness.providerThread, server };
+      const target = {
+        providerThread: harness.providerThread,
+        runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+        server,
+      };
       const [listed] = yield* mcpApps.listTools(target);
       assert.deepEqual(
         listed?.annotations,

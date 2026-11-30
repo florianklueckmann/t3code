@@ -15,6 +15,7 @@ import {
   isDelegatedAppThread,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
+  mayBeBotHomeThreadId,
   MessageId,
   OrchestrationV2StopWorkflowError,
   type OrchestrationV2StopWorkflowInput,
@@ -97,14 +98,23 @@ export function withCreationProvenance(
       const {
         linkOrigin: _linkOrigin,
         delegatedFrom: _delegatedFrom,
+        botOrigin: _botOrigin,
+        botId: _botId,
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
+        createdByThreadId: _createdByThreadId,
         ...rest
       } = command;
       return { ...rest, ...provenance };
     }
-    case "message.dispatch":
-    case "thread.fork":
+    case "message.dispatch": {
+      const { ifIdleAtSequence: _ifIdleAtSequence, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
+    case "thread.fork": {
+      const { botOrigin: _botOrigin, createdByThreadId: _createdByThreadId, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
     case "thread.merge_back":
     case "delegated_task.request":
       return { ...command, ...provenance };
@@ -439,6 +449,18 @@ export interface ThreadManagementServiceShape {
   ) => Effect.Effect<
     Orchestrator.OrchestratorV2DispatchResult,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
+  >;
+  readonly withBotResultDelivery: <A, E>(
+    command: Extract<OrchestrationV2ServerCommand, { type: "bot-task.result.deliver" }>,
+    use: (
+      commit: Effect.Effect<
+        Orchestrator.OrchestratorV2DispatchResult,
+        Orchestrator.OrchestratorV2Error
+      >,
+    ) => Effect.Effect<A, E>,
+  ) => Effect.Effect<
+    A,
+    E | Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
   readonly getThreadHistoryPage: Orchestrator.OrchestratorV2["Service"]["getThreadHistoryPage"];
   readonly getTimelinePage: Orchestrator.OrchestratorV2["Service"]["getTimelinePage"];
@@ -807,12 +829,17 @@ const make = Effect.gen(function* () {
               ),
             );
       case "message.dispatch":
+      case "bot-task.result.deliver":
+      case "restricted_run.start":
         return orchestrator.getThreadRecords(command.threadId, []).pipe(
           Effect.flatMap((projection) =>
             assertProviderInstanceEnabled({
               projectId: projection.thread.projectId,
               commandId: command.commandId,
-              instanceId: (command.modelSelection ?? projection.thread.modelSelection).instanceId,
+              instanceId: (command.type === "message.dispatch"
+                ? (command.modelSelection ?? projection.thread.modelSelection)
+                : projection.thread.modelSelection
+              ).instanceId,
             }),
           ),
         );
@@ -851,6 +878,15 @@ const make = Effect.gen(function* () {
     ensureCommandTranscripts(command).pipe(
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command)),
+    );
+
+  const withBotResultDelivery: ThreadManagementServiceShape["withBotResultDelivery"] = (
+    command,
+    use,
+  ) =>
+    ensureCommandTranscripts(command).pipe(
+      Effect.andThen(assertDispatchTargetEnabled(command)),
+      Effect.andThen(orchestrator.withBotResultDelivery(command, use)),
     );
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
@@ -906,10 +942,17 @@ const make = Effect.gen(function* () {
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
     "ThreadManagementService.sendToThread",
   )(function* (input) {
-    // A fresh send, or one that asks for a result, never joins a running turn.
+    // A fresh send, or one that asks for a result, never joins a running turn. Another thread's
+    // agent waits its turn at a Bot Home: it never lands in the user's running turn.
+    const fromOtherThread =
+      (input.senderThreadId !== undefined && input.senderThreadId !== input.threadId) ||
+      input.linkedSender !== undefined;
     const startsNewTurn = input.freshContext === true || input.outputSchema !== undefined;
     const mode =
-      startsNewTurn && (input.mode === "steer" || input.mode === "restart") ? "queue" : input.mode;
+      (startsNewTurn && (input.mode === "steer" || input.mode === "restart")) ||
+      (fromOtherThread && mayBeBotHomeThreadId(input.threadId))
+        ? "queue"
+        : input.mode;
     const target =
       mode === "queue"
         ? { ...(yield* getProjectThreadRecords(input, [])), runs: [], providerTurns: [] }
@@ -2052,6 +2095,7 @@ const make = Effect.gen(function* () {
       );
     }),
     dispatch,
+    withBotResultDelivery,
     getThreadHistoryPage: Effect.fn("ThreadManagementService.getThreadHistoryPage")(
       function (threadId, cursor, throughEntryId, conversationOnly, workMode) {
         return ensureProjectionTranscript(threadId).pipe(

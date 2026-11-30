@@ -232,6 +232,24 @@ describe("CodexAdapterV2 runtime policy", () => {
       });
       assert.equal(fullAccess.approvalsReviewer, "user");
       assert.equal(fullAccess.sandboxPolicy?.type, "dangerFullAccess");
+
+      // A run that may change nothing ignores the mode and every override.
+      const restricted = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId: "native-no-changes",
+        codexInput: [{ type: "text", text: "test" }],
+        runtimePolicy: {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: null,
+          nativeTools: "readOnly",
+          approvalPolicy: "on-request",
+          sandboxPolicy: { type: "dangerFullAccess" },
+        },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      });
+      assert.equal(restricted.approvalPolicy, "never");
+      assert.equal(restricted.approvalsReviewer, "user");
+      assert.deepEqual(restricted.sandboxPolicy, { type: "readOnly", networkAccess: false });
     }),
   );
 
@@ -299,119 +317,485 @@ describe("CodexAdapterV2 runtime policy", () => {
 });
 
 describe("CodexAdapterV2 native protocol logging", () => {
-  it.effect("logs decoded app-server frames once with credentials redacted", () =>
-    Effect.gen(function* () {
-      const writes: Array<{
-        readonly event: unknown;
-        readonly threadId: ThreadId | null;
-      }> = [];
-      const logger: ProviderEventLoggers.EventNdjsonLogger = {
-        filePath: "/tmp/events.log",
-        write: (event, threadId) =>
-          Effect.sync(() => {
-            writes.push({ event, threadId });
+  const cases = [
+    {
+      name: "generic authorization and usage",
+      frame: (secret: string) => ({
+        method: "thread/event",
+        params: {
+          http_headers: { Authorization: `Bearer ${secret}` },
+          usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
+        },
+      }),
+      names: ["Authorization", '"inputTokens":12', '"totalTokens":20'],
+    },
+    {
+      // A user MCP server's variables are hidden whatever they're called.
+      name: "variables of a frame's server, whatever their names",
+      frame: (secret: string) => ({
+        method: "thread/event",
+        params: { http_headers: { "X-Access-Key": secret }, env: { AWS_ACCESS_KEY_ID: secret } },
+      }),
+      names: ["X-Access-Key", "AWS_ACCESS_KEY_ID"],
+    },
+    {
+      name: "flat dotted outgoing start",
+      frame: (secret: string) => ({
+        method: "thread/start",
+        params: { config: { "mcp_servers.a.env.CUSTOM_KEY": secret } },
+      }),
+      names: ["mcp_servers.a.env.CUSTOM_KEY"],
+    },
+    {
+      name: "deeper dotted outgoing resume",
+      frame: (secret: string) => ({
+        method: "thread/resume",
+        params: { config: { "mcp_servers.a.http_headers": { "X-Custom-Key": secret } } },
+      }),
+      names: ["mcp_servers.a.http_headers", "X-Custom-Key"],
+    },
+    {
+      name: "nested incoming config/read layer",
+      frame: (secret: string) => ({
+        id: 1,
+        result: {
+          config: { mcp_servers: { a: { http_headers: { "X-Custom-Key": secret } } } },
+          layers: [{ config: { mcp_servers: { a: { env: { CUSTOM_KEY: secret } } } } }],
+        },
+      }),
+      names: ["mcp_servers", "X-Custom-Key", "CUSTOM_KEY", "layers"],
+    },
+    {
+      name: "granted connections as a Bot load sends them",
+      frame: (secret: string) => ({
+        method: "thread/resume",
+        params: {
+          config: {
+            mcp_servers: {
+              "t3c-2a2a2a2a-0000-4000-8000-00000000002a": {
+                command: "mail-mcp",
+                env: { MAIL_TOKEN: secret },
+              },
+              "t3c-2b2b2b2b-0000-4000-8000-00000000002b": {
+                url: "https://mail.example.test/mcp",
+                http_headers: { Authorization: `Bearer ${secret}` },
+              },
+            },
+          },
+        },
+      }),
+      names: ["t3c-2a2a2a2a-0000-4000-8000-00000000002a", "MAIL_TOKEN", "Authorization"],
+    },
+    {
+      name: "dotted table outgoing fork",
+      frame: (secret: string) => ({
+        method: "thread/fork",
+        params: { config: { "mcp_servers.a": { env: { CUSTOM_KEY: secret } } } },
+      }),
+      names: ["mcp_servers.a", "CUSTOM_KEY"],
+    },
+    {
+      name: "mixed paths and array wrappers",
+      frame: (secret: string) => ({
+        result: [
+          { config: [{ mcp_servers: { "a.env": { CUSTOM_KEY: [secret, { child: secret }] } } }] },
+        ],
+      }),
+      names: ["mcp_servers", "a.env", "CUSTOM_KEY", "child"],
+    },
+    {
+      name: "quoted and dotted server names",
+      frame: (secret: string) => ({
+        params: {
+          config: {
+            'mcp_servers."a.b".env.CUSTOM_KEY': secret,
+            "mcp_servers.'c.d'.http_headers": { "X-Custom-Key": secret },
+            "mcp_servers.e.f.env.CUSTOM_KEY": secret,
+            mcp_servers: { "g.h": { env: { CUSTOM_KEY: secret } } },
+          },
+        },
+      }),
+      names: ["a.b", "c.d", "e.f", "g.h", "CUSTOM_KEY", "X-Custom-Key"],
+    },
+    {
+      name: "escaped quoted paths and fully dotted headers",
+      frame: (secret: string) => ({
+        params: {
+          config: {
+            'mcp_servers."a\\"b.c".env.CUSTOM_KEY': secret,
+            'mcp_servers.a."\\u0065nv".CUSTOM_KEY': secret,
+            "mcp_servers.a.http_headers.X-Custom-Key": secret,
+          },
+        },
+      }),
+      names: ["CUSTOM_KEY", "X-Custom-Key"],
+    },
+    ...["nested", "encoded", "mixed", "dotted"].map((shape) => ({
+      name: `config-named MCP server ${shape}`,
+      frame: (secret: string) => {
+        const config =
+          shape === "dotted"
+            ? {
+                'mcp_servers."config".env.CUSTOM_KEY': secret,
+                'mcp_servers."config".http_headers.X-Custom-Key': secret,
+                'mcp_servers."config".bearer_token_env_var': "ACCOUNT_TOKEN",
+                'mcp_servers."config".env_http_headers.Authorization': "HEADER_ENV",
+              }
+            : {
+                mcp_servers: {
+                  config: {
+                    bearer_token_env_var: "ACCOUNT_TOKEN",
+                    env_http_headers: { Authorization: "HEADER_ENV" },
+                    ...(shape === "mixed"
+                      ? { "env.CUSTOM_KEY": secret, "http_headers.X-Custom-Key": secret }
+                      : { env: { CUSTOM_KEY: secret }, http_headers: { "X-Custom-Key": secret } }),
+                  },
+                },
+              };
+        return { result: { config: shape === "encoded" ? JSON.stringify(config) : config } };
+      },
+      names: ["mcp_servers", "CUSTOM_KEY", "X-Custom-Key", "ACCOUNT_TOKEN", "HEADER_ENV"],
+    })),
+    {
+      name: "encoded config and credential containers",
+      frame: (secret: string) => ({
+        result: {
+          config: JSON.stringify({
+            mcp_servers: {
+              a: {
+                command: "safe-command",
+                url: "https://example.invalid/mcp",
+                env_http_headers: { Authorization: "ACCOUNT_TOKEN" },
+                bearer_token_env_var: "ACCOUNT_TOKEN",
+                env: JSON.stringify({ CUSTOM_KEY: secret }),
+                http_headers: { "X-Custom-Key": { nested: secret } },
+              },
+            },
           }),
-        close: () => Effect.void,
-      };
-      const threadId = ThreadId.make("thread-1");
-      const providerSessionId = ProviderSessionId.make("provider-session-1");
-      const protocolLogger = CodexAdapterV2.makeCodexAppServerProtocolLogger({
-        nativeEventLogger: logger,
-        providerSessionId,
-      });
-
-      assert.notEqual(protocolLogger, undefined);
-      if (protocolLogger === undefined) {
-        return;
-      }
-
-      const startThread = (requestId: number, appThreadId: string, nativeThreadId: string) =>
-        Effect.gen(function* () {
-          yield* protocolLogger({
-            direction: "outgoing",
-            stage: "decoded",
-            payload: {
-              id: requestId,
-              method: "thread/start",
-              params: { config: { "shell_environment_policy.set.T3CODE_THREAD_ID": appThreadId } },
+        },
+      }),
+      names: [
+        "mcp_servers",
+        "CUSTOM_KEY",
+        "X-Custom-Key",
+        "nested",
+        "safe-command",
+        "https://example.invalid/mcp",
+        "ACCOUNT_TOKEN",
+      ],
+    },
+    {
+      name: "encoded frame",
+      frame: (secret: string) => ({
+        result: JSON.stringify({ config: { mcp_servers: { a: { env: { CUSTOM_KEY: secret } } } } }),
+      }),
+      names: ["CUSTOM_KEY", "mcp_servers"],
+    },
+    ...["object", "encoded config", "encoded frame", "scalar container"].map((shape) => ({
+      name: `100 KiB ${shape}`,
+      frame: (secret: string) => {
+        const config = {
+          mcp_servers: {
+            a: {
+              env:
+                shape === "scalar container"
+                  ? secret.repeat(Math.ceil((100 * 1024) / secret.length))
+                  : { CUSTOM_KEY: secret.repeat(Math.ceil((100 * 1024) / secret.length)) },
             },
-          });
-          yield* protocolLogger({
-            direction: "incoming",
-            stage: "decoded",
-            payload: { id: requestId, result: { thread: { id: nativeThreadId } } },
-          });
+          },
+        };
+        return shape === "encoded frame"
+          ? { result: JSON.stringify({ config }) }
+          : { params: { config: shape === "encoded config" ? JSON.stringify(config) : config } };
+      },
+      names: ["mcp_servers"],
+    })),
+    {
+      name: "variable references and generic credential masks",
+      frame: (secret: string) => ({
+        method: "thread/event",
+        params: {
+          config: {
+            mcp_servers: {
+              a: {
+                env_http_headers: { Authorization: "ACCOUNT_TOKEN", "X-Custom-Key": "HEADER_ENV" },
+                bearer_token_env_var: "ACCOUNT_TOKEN",
+                "env_http_headers.Authorization": "ACCOUNT_TOKEN",
+                http_headers: { Authorization: secret },
+                env: { PASSWORD: secret },
+              },
+            },
+          },
+          apiKey: secret,
+          password: secret,
+          text: `Bearer ${secret}`,
+          usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
+        },
+      }),
+      names: [
+        "ACCOUNT_TOKEN",
+        "HEADER_ENV",
+        "Authorization",
+        "PASSWORD",
+        '"inputTokens":12',
+        '"totalTokens":20',
+      ],
+    },
+    {
+      name: "OAuth credentials and authorization URLs",
+      frame: (secret: string) => ({
+        params: {
+          config: {
+            "oauth.client_secret": secret,
+            oauth: {
+              code: secret,
+              authorization_code: secret,
+              code_verifier: secret,
+              device_code: secret,
+              user_code: secret,
+              client_id: "public-client-id",
+              scopes: ["calendar.readonly"],
+            },
+          },
+          oauth: {
+            client_secret: secret,
+            access_token: secret,
+            refresh_token: secret,
+            code: secret,
+          },
+        },
+        result: { authorizationUrl: `https://example.invalid/authorize?code=${secret}` },
+      }),
+      names: [
+        "oauth",
+        "client_secret",
+        "authorizationUrl",
+        "public-client-id",
+        "calendar.readonly",
+      ],
+    },
+    {
+      name: "OAuth method code",
+      frame: (secret: string) => ({
+        method: "mcpServer/oauth/login",
+        params: { code: secret, status: "waiting-for-authorization" },
+        result: { code: secret, authorization_code: secret, access_token: secret },
+      }),
+      names: ["mcpServer/oauth/login", "code", "waiting-for-authorization"],
+    },
+    ...["scalar", "array", "encoded array"].map((shape) => ({
+      name: `malformed OAuth table ${shape}`,
+      frame: (secret: string) => ({
+        params: {
+          config:
+            shape === "scalar"
+              ? { mcp_servers: { a: { oauth: `client_secret = "${secret}"` } } }
+              : { oauth: shape === "array" ? [secret] : JSON.stringify([secret]) },
+        },
+      }),
+      names: ["oauth", "[OMITTED: unparseable config]"],
+    })),
+    ...["nested", "encoded", "config wrapper", "server-map wrapper", "server wrapper"].map(
+      (shape) => ({
+        name: `malformed header-reference table array ${shape}`,
+        frame: (secret: string) => {
+          const references = { Authorization: secret };
+          const server = {
+            env_http_headers:
+              shape === "nested"
+                ? [references]
+                : shape === "encoded"
+                  ? JSON.stringify([references])
+                  : references,
+          };
+          return {
+            result: {
+              config:
+                shape === "config wrapper"
+                  ? [{ mcp_servers: { alpha: server } }]
+                  : {
+                      mcp_servers:
+                        shape === "server-map wrapper"
+                          ? [{ alpha: server }]
+                          : { alpha: shape === "server wrapper" ? [server] : server },
+                    },
+            },
+          };
+        },
+        names:
+          shape === "nested" || shape === "encoded"
+            ? ["env_http_headers", "[OMITTED: unparseable config]"]
+            : ["env_http_headers", "Authorization", "[REDACTED]"],
+      }),
+    ),
+    {
+      name: "encoded OAuth table with safe diagnostics",
+      frame: (secret: string) => ({
+        params: {
+          config: {
+            oauth: JSON.stringify({ client_secret: secret, client_id: "public-client-id" }),
+          },
+        },
+      }),
+      names: ["oauth", "client_secret", "public-client-id"],
+    },
+    ...["nested", "encoded config", "encoded frame"].map((shape) => ({
+      name: `reference-like dotted server names ${shape}`,
+      frame: (secret: string) => {
+        const server = {
+          env: { CUSTOM_KEY: secret },
+          http_headers: { "X-Custom-Key": secret },
+          oauth: { client_secret: secret, code_verifier: secret, client_id: "public-client-id" },
+        };
+        const config = {
+          mcp_servers: { "a.env_http_headers": server, "b.bearer_token_env_var": server },
+        };
+        return shape === "encoded frame"
+          ? { result: JSON.stringify({ config }) }
+          : { result: { config: shape === "encoded config" ? JSON.stringify(config) : config } };
+      },
+      names: [
+        "a.env_http_headers",
+        "b.bearer_token_env_var",
+        "CUSTOM_KEY",
+        "X-Custom-Key",
+        "public-client-id",
+      ],
+    })),
+    ...["object", "encoded config"].map((shape) => ({
+      name: `dotted OAuth credential descendants ${shape}`,
+      frame: (secret: string) => {
+        const config = Object.fromEntries([
+          ...["client_secret", "access_token", "refresh_token", "code_verifier", "code"].flatMap(
+            (field) => [
+              [`oauth.${field}.nested`, secret],
+              [`mcp_servers.a.oauth.${field}.nested`, secret],
+            ],
+          ),
+          ['mcp_servers."a.b".oauth."code_verifier".nested', secret],
+        ]);
+        return { params: { config: shape === "encoded config" ? JSON.stringify(config) : config } };
+      },
+      names: ["oauth.client_secret.nested", "mcp_servers.a.oauth.code.nested"],
+    })),
+    {
+      name: "structured reference slots and credential-like identifiers",
+      frame: (secret: string) => ({
+        params: {
+          config: {
+            mcp_servers: {
+              a: {
+                env_http_headers: {
+                  Authorization: "ACCOUNT_TOKEN",
+                  "X-Custom-Key": { nested: secret },
+                },
+                "env_http_headers.X-Other": [secret],
+                bearer_token_env_var: { nested: secret },
+              },
+              client_secret: {
+                env_http_headers: { env: "HEADER_ENV" },
+                bearer_token_env_var: "IDENTIFIER_ENV",
+              },
+            },
+          },
+        },
+      }),
+      names: ["ACCOUNT_TOKEN", "X-Custom-Key", "X-Other", "HEADER_ENV", "IDENTIFIER_ENV"],
+    },
+    ...[
+      '{"mcp_servers":{"a":{"env":{"CUSTOM_KEY":',
+      "[mcp_servers.a.env]\nCUSTOM_KEY = ",
+      '{"mcp_servers."unclosed.env":',
+    ].map((prefix, index) => ({
+      name: `malformed config ${index}`,
+      frame: (secret: string) => ({ result: { config: `${prefix}${secret}` } }),
+      names: ["[OMITTED: unparseable config]"],
+    })),
+    {
+      name: "malformed encoded frame with recognizable config",
+      frame: (secret: string) => ({
+        result: `{"config":{"mcp_servers":{"a":{"env":{"CUSTOM_KEY":"${secret}`,
+      }),
+      names: ["[OMITTED: unparseable config]"],
+    },
+    {
+      name: "recognizable unrecognized encoded config",
+      frame: (secret: string) => ({ result: `[mcp_servers.a.env]\nCUSTOM_KEY = ${secret}` }),
+      names: ["[OMITTED: unparseable config]"],
+    },
+    {
+      name: "malformed dotted config path",
+      frame: (secret: string) => ({ params: { config: { 'mcp_servers."unclosed.env': secret } } }),
+      names: ["[OMITTED: unparseable config]"],
+    },
+    {
+      name: "ordinary tool text and dotted keys",
+      frame: (secret: string) => ({
+        params: { apiKey: secret },
+        result: {
+          text: "Documentation: mcp_servers.a.env.CUSTOM_KEY is a config path.",
+          "tool.mcp_servers.a.env.CUSTOM_KEY": "ordinary dotted tool key",
+          code: "ordinary program code",
+        },
+      }),
+      names: [
+        "Documentation: mcp_servers.a.env.CUSTOM_KEY is a config path.",
+        "ordinary dotted tool key",
+        "ordinary program code",
+      ],
+    },
+  ];
+
+  it.effect.each(cases)(
+    "logs decoded app-server frames once with credentials redacted: $name",
+    ({ name, frame, names }) =>
+      Effect.gen(function* () {
+        const writes: Array<{ readonly event: unknown; readonly threadId: ThreadId | null }> = [];
+        const logger: ProviderEventLoggers.EventNdjsonLogger = {
+          filePath: "/tmp/events.log",
+          write: (event, threadId) =>
+            Effect.sync(() => {
+              writes.push({ event, threadId });
+            }),
+          close: () => Effect.void,
+        };
+        const providerSessionId = ProviderSessionId.make("provider-session-1");
+        const protocolLogger = CodexAdapterV2.makeCodexAppServerProtocolLogger({
+          nativeEventLogger: logger,
+          providerSessionId,
         });
-      yield* startThread(1, "thread-1", "native-1");
-      yield* startThread(2, "thread-2", "native-2");
-      yield* protocolLogger({
-        direction: "outgoing",
-        stage: "decoded",
-        payload: { id: 3, method: "turn/start", params: { threadId: "native-2" } },
-      });
-      yield* protocolLogger({
-        direction: "incoming",
-        stage: "decoded",
-        payload: { id: 3, result: { turn: { id: "turn-2" } } },
-      });
-      yield* protocolLogger({
-        direction: "incoming",
-        stage: "decoded",
-        payload: { id: 4, result: { userAgent: "codex/1.0.0" } },
-      });
-      assert.deepEqual(
-        writes.splice(0).map((write) => write.threadId),
-        ["thread-1", "thread-1", "thread-2", "thread-2", "thread-2", "thread-2", null],
-      );
+        assert.notEqual(protocolLogger, undefined);
+        if (protocolLogger === undefined) return;
 
-      yield* protocolLogger({
-        direction: "incoming",
-        stage: "decoded",
-        payload: {
-          method: "thread/event",
-          params: {
-            threadId: "native-1",
-            id: "evt-1",
-            http_headers: {
-              Authorization: "Bearer secret-codex-token",
-              "X-Access-Key": "secret-access-key",
-            },
-            env: { AWS_ACCESS_KEY_ID: "secret-aws-key" },
-            usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
-          },
-        },
-      });
-      yield* protocolLogger({
-        direction: "incoming",
-        stage: "raw",
-        payload:
-          '{"method":"thread/event","params":{"http_headers":{"Authorization":"Bearer secret-codex-token"}}}\n',
-      });
-
-      assert.equal(writes.length, 1);
-      assert.equal(writes[0]?.threadId, threadId);
-      assert.deepEqual(writes[0]?.event, {
-        provider: "codex",
-        protocol: "codex.app-server",
-        kind: "protocol",
-        providerSessionId,
-        event: {
-          direction: "incoming",
-          stage: "decoded",
-          payload: {
-            method: "thread/event",
-            params: {
-              threadId: "native-1",
-              id: "evt-1",
-              // A user MCP server's variables are hidden whatever they're called.
-              http_headers: { Authorization: "[REDACTED]", "X-Access-Key": "[REDACTED]" },
-              env: { AWS_ACCESS_KEY_ID: "[REDACTED]" },
-              usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
-            },
-          },
-        },
-      });
-    }),
+        const secret = "fixture-credential-value";
+        const payload = frame(secret);
+        const original = encodeUnknownJson(payload);
+        for (const direction of ["incoming", "outgoing"] as const) {
+          const event = { direction, stage: "decoded" as const, payload };
+          yield* protocolLogger(event);
+          yield* protocolLogger({ direction, stage: "raw", payload: original });
+          const write = writes.at(-1);
+          const serialized = encodeUnknownJson(write?.event);
+          assert.equal(
+            serialized.includes(secret.slice(0, 12)),
+            false,
+            `${name}: credential retained`,
+          );
+          for (const safeName of names) {
+            assert.equal(serialized.includes(safeName), true, `${name}: safe name missing`);
+          }
+          if (!names.includes("[OMITTED: unparseable config]")) {
+            assert.equal(serialized.includes("[OMITTED:"), false, `${name}: unexpected omission`);
+          }
+          assert.isBelow(serialized.length, 64 * 1024);
+          assert.equal(write?.threadId, null);
+          assert.equal(encodeUnknownJson(payload) === original, true, `${name}: input mutated`);
+          assert.equal(serialized.includes(`"direction":"${direction}"`), true);
+          assert.equal(serialized.includes(`"providerSessionId":"${providerSessionId}"`), true);
+          assert.equal(serialized.includes('"protocol":"codex.app-server"'), true);
+        }
+        assert.equal(writes.length, 2);
+      }),
   );
 });
 
@@ -3640,7 +4024,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       const mcpSignIn = harness.runtime.mcpSignIn;
       assert.isDefined(mcpSignIn);
-      const input = { providerThread: harness.providerThread, server: "linear" };
+      const input = {
+        providerThread: harness.providerThread,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        server: "linear",
+      };
       assert.deepEqual(yield* mcpSignIn.start(input), { authorizationUrl: null });
       assert.deepEqual(yield* mcpSignIn.start(input), { authorizationUrl });
       yield* mcpSignIn.complete({
@@ -4771,6 +5159,43 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             label: "thread/resume with an explicit app thread",
             frame: { id: 5, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
           },
+          {
+            type: "expect_outbound",
+            label: "thread/resume without native memory",
+            frame: {
+              id: 6,
+              method: "thread/resume",
+              params: {
+                threadId: nativeThreadId,
+                excludeTurns: true,
+                config: {
+                  ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  "features.memories": false,
+                  "memories.use_memories": false,
+                  "memories.generate_memories": false,
+                },
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "thread/resume without native memory",
+            frame: { id: 6, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
+          },
+          {
+            type: "expect_outbound",
+            label: "thread/memoryMode/set",
+            frame: {
+              id: 7,
+              method: "thread/memoryMode/set",
+              params: { threadId: nativeThreadId, mode: "disabled" },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "thread/memoryMode/set",
+            frame: { id: 7, result: {} },
+          },
         ],
       });
       const resumeThreadEnvs: Array<unknown> = [];
@@ -4809,15 +5234,28 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
       });
 
+      yield* harness.runtime.resumeThread({
+        providerThread: harness.providerThread,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, nativeMemory: "disabled" },
+      });
+
       assert.equal(resumed.nativeThreadRef?.nativeId, nativeThreadId);
       assert.equal(resumed.status, "idle");
       assert.equal(DateTime.toEpochMillis(resumed.updatedAt), 1782622450000);
-      assert.deepEqual(resumeThreadEnvs, [harness.threadId, undefined, explicitThreadId]);
+      assert.deepEqual(resumeThreadEnvs, [
+        harness.threadId,
+        undefined,
+        explicitThreadId,
+        harness.threadId,
+      ]);
       // Each resume is reported for its thread while Codex loads it; one with no app thread is not.
-      assert.deepEqual(Array.from(yield* Queue.takeN(startupPhases, 4)), [
+      assert.deepEqual(Array.from(yield* Queue.takeN(startupPhases, 6)), [
         `resume for ${harness.threadId}`,
         null,
         `resume for ${explicitThreadId}`,
+        null,
+        `resume for ${harness.threadId}`,
         null,
       ]);
     }).pipe(
@@ -6542,6 +6980,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           assert.isTrue(matching.some((item) => !item.streaming));
           if (streamed) assert.isTrue(matching.some((item) => item.streaming));
         }
+        const responses = updates
+          .filter((item) => !item.streaming)
+          .map((item) => item.responseKind);
+        assert.deepEqual(responses, ["intermediate", "intermediate", "final"]);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -8925,6 +9367,22 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       notification: true,
       details: "details" in scenario ? scenario.details : "Connection lost.",
     })),
+    {
+      name: "misalignment-refusal",
+      code: "misalignmentPolicyViolation",
+      message:
+        "This request was blocked by our safety systems. Reason: Potentially unintended activity.",
+      notification: true,
+      expectedClass: "provider_error",
+      expectedSafetyBlock: true,
+    },
+    {
+      name: "cyber-refusal",
+      code: "cyberPolicy",
+      notification: false,
+      expectedClass: "provider_error",
+      expectedSafetyBlock: true,
+    },
   ] as const)("classifies Codex terminal failures from $name evidence", (scenario) =>
     Effect.gen(function* () {
       const nativeThreadId = `native-limit-${scenario.name}`;
@@ -9224,6 +9682,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       if (terminal?.status !== "failed") return;
       assert.equal(terminal.failure.class, scenario.expectedClass);
       assert.notInclude(terminal.failure.message, "dummy-sensitive");
+      assert.equal(terminal.failure.safetyBlock, "expectedSafetyBlock" in scenario || undefined);
       assert.equal(terminal.threadDisposition, "reusable");
       if (scenario.name === "message-reset")
         assert.equal(
@@ -9781,19 +10240,36 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const mcpApps = harness.runtime.mcpApps;
         assert.ok(mcpApps, "Codex runtime should expose MCP apps");
 
-        const result = yield* mcpApps.readResource({
-          providerThread: harness.providerThread,
-          server: "weather",
-          uri: MCP_APP_RESOURCE,
-        });
+        const tracer = yield* Effect.tracer;
+        const spans: string[] = [];
+        const result = yield* mcpApps
+          .readResource({
+            providerThread: harness.providerThread,
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            server: "weather",
+            uri: MCP_APP_RESOURCE,
+          })
+          .pipe(
+            Effect.withTracer({
+              span(options) {
+                spans.push(options.name);
+                return tracer.span(options);
+              },
+            }),
+          );
 
         assert.deepEqual(result, resourceResult);
         // The shared app-server session's cwd and model belong to whichever thread opened it.
-        // Codex must resume this thread with its own saved cwd, or it loads another
-        // project's MCP servers and drops this project's.
+        // Codex must resume this thread in its own cwd, from the thread's policy, or it loads
+        // another project's MCP servers and drops this project's.
         assert.equal(resumeParams.length, 1);
-        assert.ok(!Predicate.hasProperty(resumeParams[0], "cwd"), "resume must not send a cwd");
+        assert.ok(
+          Predicate.hasProperty(resumeParams[0], "cwd") &&
+            resumeParams[0].cwd === CODEX_TEST_RUNTIME_POLICY.cwd,
+          "resume must send the thread's own cwd",
+        );
         assert.ok(!Predicate.hasProperty(resumeParams[0], "model"), "resume must not send a model");
+        assert.equal(spans.filter((name) => name === "CodexAdapterV2.resolveLoad").length, 1);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
