@@ -4,6 +4,7 @@ import * as Application from "expo-application";
 import Constants from "expo-constants";
 import * as Updates from "expo-updates";
 import { useAtomValue } from "@effect/atom-react";
+import { TELEMETRY_ENABLED_BY_DEFAULT } from "@t3tools/shared/telemetryDefault";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -167,8 +168,8 @@ function CrashReportsSetting() {
   const gt = useGT();
   const ready = AsyncResult.isSuccess(preferences) && !preferences.waiting;
   const enabled = AsyncResult.isSuccess(preferences)
-    ? preferences.value.crashReportsEnabled !== false
-    : true;
+    ? (preferences.value.crashReportsEnabled ?? TELEMETRY_ENABLED_BY_DEFAULT)
+    : TELEMETRY_ENABLED_BY_DEFAULT;
 
   const change = (value: boolean) => {
     setSaving(true);

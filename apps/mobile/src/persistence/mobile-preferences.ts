@@ -23,6 +23,7 @@ import {
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
 import { ToolCallVisibility } from "@t3tools/contracts/settings";
+import type { HiddenBotTaskCards } from "@t3tools/client-runtime/bots";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
 import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
@@ -74,6 +75,10 @@ const isHostPressureDismissal = Schema.is(HostPressureDismissal);
 const ThreadListFilters = Schema.Struct({
   environmentId: Schema.NullOr(EnvironmentId),
   projectKey: Schema.NullOr(Schema.String),
+  /** Exclusive with `projectKey`; `{ area: null }` lists projects without an area. */
+  areaScope: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ area: Schema.NullOr(Schema.String) })),
+  ),
 });
 export type ThreadListFilters = typeof ThreadListFilters.Type;
 
@@ -163,9 +168,9 @@ export interface Preferences {
   readonly codeFontSize?: number | null;
   readonly codeWordBreak?: boolean;
   readonly mathRenderingEnabled?: boolean;
-  /** Unset means on: crash reports are sent unless the user turns them off. */
+  /** Unset follows `TELEMETRY_ENABLED_BY_DEFAULT`, which is off in this fork. */
   readonly crashReportsEnabled?: boolean;
-  /** Unset means on: connection traces are sent unless the user turns them off. */
+  /** Unset follows `TELEMETRY_ENABLED_BY_DEFAULT`, like crash reports. */
   readonly connectionTracesEnabled?: boolean;
   readonly connectOnboardingOptOutAccounts?: ReadonlyArray<string>;
   readonly collapsedProjectGroups?: readonly string[];
@@ -173,6 +178,7 @@ export interface Preferences {
   /** Per host, when the newest T3 Connect device this phone has announced first signed in. */
   readonly connectDevicesSeenThrough?: Readonly<Record<string, number>>;
   readonly hostPressureDismissals?: HostPressureDismissals;
+  readonly hiddenBotTaskCards?: HiddenBotTaskCards;
   /** Hardware-keyboard Return behavior in the composer. */
   readonly composerEnterBehavior?: ComposerEnterBehavior;
   readonly followUpBehavior?: FollowUpBehavior;
@@ -275,6 +281,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     dismissedDatabaseStorageNotices?: readonly string[];
     connectDevicesSeenThrough?: Readonly<Record<string, number>>;
     hostPressureDismissals?: HostPressureDismissals;
+    hiddenBotTaskCards?: HiddenBotTaskCards;
     composerEnterBehavior?: ComposerEnterBehavior;
     followUpBehavior?: FollowUpBehavior;
     language?: string;
@@ -412,6 +419,11 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (Array.isArray(parsed.hostPressureDismissals)) {
     preferences.hostPressureDismissals =
       parsed.hostPressureDismissals.filter(isHostPressureDismissal);
+  }
+  if (Array.isArray(parsed.hiddenBotTaskCards)) {
+    preferences.hiddenBotTaskCards = parsed.hiddenBotTaskCards.filter(
+      (key): key is string => typeof key === "string",
+    );
   }
   if (parsed.composerEnterBehavior === "send" || parsed.composerEnterBehavior === "newline") {
     preferences.composerEnterBehavior = parsed.composerEnterBehavior;

@@ -14,7 +14,11 @@ import {
   type ThreadMoveAvailability,
 } from "./threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { canSnooze, resolveSnoozePresets } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  canSnooze,
+  hasUnseenCompletion,
+  resolveSnoozePresets,
+} from "@t3tools/client-runtime/state/thread-settled";
 import {
   CommandId,
   EnvironmentId,
@@ -39,14 +43,15 @@ import {
   layoutThreadListV2RowMenuActions,
   resolveThreadListV2SnoozeMenuSelection,
   resolveThreadListV2SwipeActions,
+  resolveThreadListV2Attention,
   resolveThreadListV2SnoozePresets,
   resolveThreadListV2RowStatus,
   resolveThreadListV2Status,
   resolveThreadListV2WokeAt,
+  threadListV2AttentionUrgency,
   threadListV2ListItemsAreEqual,
   threadListV2RowAccessibilityLabel,
   threadListV2ShowMoreAccessibilityLabel,
-  threadHasUnseenCompletion,
   type ThreadListV2ListItem,
 } from "./threadListV2";
 
@@ -186,7 +191,7 @@ describe("resolveThreadListV2Status", () => {
       expect(resolveThreadListV2Status(disconnected)).toBe(
         status === "failed" ? "failed" : "ready",
       );
-      expect(threadHasUnseenCompletion(disconnected)).toBe(threadHasUnseenCompletion(thread));
+      expect(hasUnseenCompletion(disconnected)).toBe(hasUnseenCompletion(thread));
     },
   );
 
@@ -292,26 +297,58 @@ describe("resolveThreadListV2Status", () => {
       );
 
       expect(resolveThreadListV2Status(thread)).toBe(status);
-      expect(threadHasUnseenCompletion(thread)).toBe(true);
+      expect(hasUnseenCompletion(thread)).toBe(true);
     },
   );
 
-  it.each(["interrupted", "cancelled"] as const)(
-    "does not present a %s run as an unseen completion",
-    (status) => {
-      const thread = presentThreadShell(
-        environmentId,
+  it("ranks attention: requests, then failures, then unread work, then work", () => {
+    const present = (shell: unknown) => presentThreadShell(environmentId, decodeThreadShell(shell));
+    const rawRunning = makeRawThreadShell({
+      status: "running",
+      activeRunId: RunId.make("run-active"),
+      latestRunId: RunId.make("run-active"),
+    });
+    const running = present(rawRunning);
+    const completed = (lastVisitedAt: string) =>
+      present(
         makeRawThreadShell({
-          latestRunId: RunId.make("run-stopped"),
-          status,
+          latestRunId: RunId.make("run-done"),
+          status: "completed",
           latestRunCompletedAt: DateTime.makeUnsafe(NOW),
-          lastVisitedAt: DateTime.makeUnsafe("2026-06-01T23:59:00.000Z"),
+          lastVisitedAt: DateTime.makeUnsafe(lastVisitedAt),
         }),
       );
+    const cases = [
+      [{ ...running, hasPendingApprovals: true }, "approval", 4],
+      [{ ...running, hasPendingUserInput: true }, "input", 4],
+      [{ ...running, pendingGuestMessageCount: 1 }, "request", 4],
+      [
+        {
+          ...running,
+          runtime: {
+            status: "failed",
+            activeRunId: null,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerName: "Codex",
+            lastError: "Run failed",
+            updatedAt: NOW,
+          },
+        },
+        "failed",
+        3,
+      ],
+      [completed("2026-06-01T23:59:00.000Z"), "done", 2],
+      [running, "working", 1],
+      [{ ...running, connectionPhase: "offline" as const }, null, 0],
+      [present({ ...rawRunning, blockedOnThreadWait: true }), null, 0],
+      [completed("2026-06-02T00:01:00.000Z"), null, 0],
+    ] as const;
 
-      expect(threadHasUnseenCompletion(thread)).toBe(false);
-    },
-  );
+    for (const [thread, attention, urgency] of cases) {
+      expect(resolveThreadListV2Attention(thread)).toBe(attention);
+      expect(threadListV2AttentionUrgency(resolveThreadListV2Attention(thread))).toBe(urgency);
+    }
+  });
 });
 
 describe("threadListV2ShowMoreAccessibilityLabel", () => {

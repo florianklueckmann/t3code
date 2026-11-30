@@ -2,6 +2,7 @@ import { useFocusEffect } from "@react-navigation/native";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { isBotHomeProjectId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useCallback } from "react";
 
@@ -16,7 +17,8 @@ export function useRememberThreadProject(project: EnvironmentProject | null) {
   const remember =
     project !== null &&
     serverConfig !== null &&
-    !isScratchProject(project, serverConfig.scratchWorkspaceRoot);
+    !isScratchProject(project, serverConfig.scratchWorkspaceRoot) &&
+    !isBotHomeProjectId(project.id);
 
   useFocusEffect(
     useCallback(() => {

@@ -73,6 +73,7 @@ import { ThreadAgentsSheet } from "./features/threads/ThreadAgentsSheet";
 import { LinkedThreadSheet } from "./features/threads/LinkedThreadSheet";
 import { ThreadGuestShareSheet } from "./features/threads/ThreadGuestShareSheet";
 import { ThreadBackgroundWorkSheet } from "./features/threads/ThreadBackgroundWorkSheet";
+import { BotLearningEntrySheet } from "./features/threads/BotLearningEntrySheet";
 import { ThreadQueueSheet } from "./features/threads/ThreadQueueControl";
 import {
   FullscreenThreadRouteScreen,
@@ -129,6 +130,19 @@ import {
   ScheduledTaskBranchPickerRouteScreen,
   ScheduledTaskThreadPickerRouteScreen,
 } from "./features/settings/ScheduledTaskPickerScreens";
+import {
+  BotModelPickerRouteScreen,
+  SettingsBotEditRouteScreen,
+  SettingsBotNewRouteScreen,
+  SettingsBotsRouteScreen,
+} from "./features/settings/SettingsBotsRouteScreen";
+import {
+  SettingsMcpConnectionEditRouteScreen,
+  SettingsMcpConnectionsRouteScreen,
+} from "./features/settings/SettingsMcpConnectionsRouteScreen";
+import { BotLookRouteScreen } from "./features/settings/BotLookRouteScreen";
+import { SettingsBotNotesRouteScreen } from "./features/settings/SettingsBotNotesRouteScreen";
+import { SettingsBotRoutineRouteScreen } from "./features/settings/SettingsBotRoutineRouteScreen";
 import { SettingsKeyboardRouteScreen } from "./features/settings/SettingsKeyboardRouteScreen";
 import { SettingsLegalRouteScreen } from "./features/settings/SettingsLegalRouteScreen";
 import { SettingsVoiceRouteScreen } from "./features/settings/SettingsVoiceRouteScreen";
@@ -202,6 +216,14 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   SettingsScheduledTaskEdit: msg("Edit scheduled task"),
   SettingsScheduledTaskBranch: msg("Base branch"),
   SettingsScheduledTaskThread: msg("Destination"),
+  SettingsBots: msg("Bots"),
+  SettingsMcpConnections: msg("MCP connections"),
+  SettingsMcpConnectionEdit: msg("MCP connection"),
+  SettingsBotNew: msg("New Bot"),
+  SettingsBotEdit: msg("Edit Bot"),
+  SettingsBotRoutine: msg("Routine", { $context: "noun, settings page of a Bot's routine" }),
+  SettingsBotNotes: msg("Working notes"),
+  SettingsBotLook: msg("Look", { $context: "noun, settings page of a Bot's appearance" }),
   SettingsClientStorage: msg("Client Storage"),
   SettingsDiagnostics: msg("Diagnostics"),
   SettingsUsageAccount: msg("Account"),
@@ -405,6 +427,44 @@ const SETTINGS_SCREENS = {
   SettingsScheduledTaskModel: createNativeStackScreen({
     screen: ScheduledTaskModelPickerRouteScreen,
     options: THREAD_SETTINGS_ROUTE,
+  }),
+  SettingsBots: createNativeStackScreen({
+    screen: SettingsBotsRouteScreen,
+    linking: "settings/bots",
+    options: settingsPage(),
+  }),
+  SettingsMcpConnections: createNativeStackScreen({
+    screen: SettingsMcpConnectionsRouteScreen,
+    linking: "settings/mcp-connections",
+    options: settingsPage(),
+  }),
+  SettingsMcpConnectionEdit: createNativeStackScreen({
+    screen: SettingsMcpConnectionEditRouteScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotNew: createNativeStackScreen({
+    screen: SettingsBotNewRouteScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotEdit: createNativeStackScreen({
+    screen: SettingsBotEditRouteScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotRoutine: createNativeStackScreen({
+    screen: SettingsBotRoutineRouteScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotNotes: createNativeStackScreen({
+    screen: SettingsBotNotesRouteScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotModel: createNativeStackScreen({
+    screen: BotModelPickerRouteScreen,
+    options: THREAD_SETTINGS_ROUTE,
+  }),
+  SettingsBotLook: createNativeStackScreen({
+    screen: BotLookRouteScreen,
+    options: settingsPage(),
   }),
   SettingsClientStorage: createNativeStackScreen({
     screen: SettingsClientStorageRouteScreen,
@@ -824,6 +884,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadGuestShare: createNativeStackScreen({
       screen: ThreadGuestShareSheet,
       options: sheetRoute({ detent: 0.5 }),
+    }),
+    BotLearningEntry: createNativeStackScreen({
+      screen: BotLearningEntrySheet,
+      options: sheetRoute({ detent: 0.75, android: "fullScreen" }),
     }),
     GitOverview: createNativeStackScreen({
       screen: GitOverviewSheet,

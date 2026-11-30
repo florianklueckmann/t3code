@@ -47,6 +47,22 @@ export function relativeTime(
   return resolve(msg("{count}d", { count: String(deltaDays), $context: "compact elapsed days" }));
 }
 
+export function relativeTimeAgo(
+  input: string,
+  nowMs: number = Date.now(),
+  resolve: MessageResolver = m,
+): string {
+  const timestamp = Date.parse(input);
+  const elapsedMinutes = Number.isNaN(timestamp)
+    ? 0
+    : Math.floor(Math.max(0, nowMs - timestamp) / 60_000);
+  if (elapsedMinutes < 1) return resolve(msg("just now"));
+  if (elapsedMinutes < 60) return resolve(msg("{count}m ago", { count: elapsedMinutes }));
+  const elapsedHours = Math.floor(elapsedMinutes / 60);
+  if (elapsedHours < 24) return resolve(msg("{count}h ago", { count: elapsedHours }));
+  return resolve(msg("{count}d ago", { count: Math.floor(elapsedHours / 24) }));
+}
+
 /** Milliseconds until the relative-time label next changes. */
 export function msUntilRelativeTimeChange(
   input: string,
