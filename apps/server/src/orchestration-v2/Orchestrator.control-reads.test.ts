@@ -2,6 +2,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import { assert, it } from "@effect/vitest";
 import {
+  BotId,
   CommandId,
   MessageId,
   EventId,
@@ -511,6 +512,48 @@ it.effect("a change to a thread's tool overrides waits for its work and replaces
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a Bot's thread carries its Bot on the shell, and older threads get it once", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const create = (id: string, botId?: BotId) =>
+      orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create:${id}`),
+        threadId: ThreadId.make(id),
+        projectId: ProjectId.make("project:bot-threads"),
+        title: id,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+        ...(botId === undefined ? {} : { botId }),
+      });
+    const stamp = (id: string, botId: BotId) =>
+      orchestrator.dispatch({
+        type: "thread.bot.stamp",
+        commandId: CommandId.make(`bot-stamp:${id}:${botId}`),
+        threadId: ThreadId.make(id),
+        botId,
+      });
+    const botOf = (id: string) =>
+      projections.getThreadShell(ThreadId.make(id)).pipe(Effect.map((shell) => shell?.botId));
+    yield* create("thread:conversation", BotId.make("ada"));
+    yield* create("thread:older-home");
+    assert.equal(yield* botOf("thread:conversation"), "ada");
+    assert.isUndefined(yield* botOf("thread:older-home"));
+
+    yield* stamp("thread:older-home", BotId.make("ada"));
+    yield* stamp("thread:older-home", BotId.make("other"));
+    yield* stamp("thread:conversation", BotId.make("other"));
+    assert.equal(yield* botOf("thread:older-home"), "ada");
+    assert.equal(yield* botOf("thread:conversation"), "ada");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("marks a never-visited thread's first completion unread", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -611,8 +654,6 @@ const completeAndSnoozeThread = Effect.fn("test.completeAndSnoozeThread")(functi
     threadId,
     runId: (yield* projections.getThreadProjection(threadId)).runs[0]!.id,
   });
-  const completedAt = (yield* projections.getThreadProjection(threadId)).runs.at(-1)?.completedAt;
-  assert.ok(completedAt);
   yield* TestClock.adjust("1 second");
   const snoozedUntil = DateTime.add(yield* DateTime.now, { minutes: snoozeMinutes });
   yield* orchestrator.dispatch({
@@ -621,14 +662,16 @@ const completeAndSnoozeThread = Effect.fn("test.completeAndSnoozeThread")(functi
     threadId,
     snoozedUntil: DateTime.formatIso(snoozedUntil),
   });
-  return { threadId, completedAt, snoozedUntil };
+  // The run was stopped, so Mark unread anchors on the shell rather than on the run.
+  const markedUnreadAt = (yield* projections.getThreadShell(threadId))!.updatedAt;
+  return { threadId, markedUnreadAt, snoozedUntil };
 });
 
 it.effect("mark unread retires an expired snooze so a dismissed wake stays dismissed", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const { threadId, completedAt, snoozedUntil } = yield* completeAndSnoozeThread(
+    const { threadId, markedUnreadAt, snoozedUntil } = yield* completeAndSnoozeThread(
       "mark-unread-expired-snooze",
       1,
     );
@@ -649,7 +692,8 @@ it.effect("mark unread retires an expired snooze so a dismissed wake stays dismi
     });
     assert.deepEqual(yield* projections.getThread(threadId), {
       ...dismissed,
-      lastVisitedAt: DateTime.subtract(completedAt, { milliseconds: 1 }),
+      lastVisitedAt: DateTime.subtract(markedUnreadAt, { milliseconds: 1 }),
+      markedUnreadAt,
       snoozedUntil: null,
       snoozedAt: null,
       lastSnoozeWakeAt: snoozedUntil,
@@ -661,7 +705,7 @@ it.effect("mark unread leaves a future snooze untouched", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const { threadId, completedAt } = yield* completeAndSnoozeThread(
+    const { threadId, markedUnreadAt } = yield* completeAndSnoozeThread(
       "mark-unread-future-snooze",
       60,
     );
@@ -682,7 +726,8 @@ it.effect("mark unread leaves a future snooze untouched", () =>
     });
     assert.deepEqual(yield* projections.getThread(threadId), {
       ...visited,
-      lastVisitedAt: DateTime.subtract(completedAt, { milliseconds: 1 }),
+      lastVisitedAt: DateTime.subtract(markedUnreadAt, { milliseconds: 1 }),
+      markedUnreadAt,
     });
   }).pipe(Effect.provide(layerTest)),
 );
@@ -1008,6 +1053,17 @@ it.effect(
       yield* sql`DELETE FROM orchestration_v2_projection_nodes WHERE node_id = 'obsolete-task'`;
       yield* sql`DELETE FROM orchestration_v2_projection_provider_threads
         WHERE provider_thread_id = 'obsolete-task-thread'`;
+      // An archive meant for an earlier run leaves a thread with a newer run alone.
+      const stale = yield* orchestrator
+        .dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("archive-for-an-earlier-run"),
+          threadId,
+          ifLatestRunId: RunId.make("an-earlier-run"),
+        })
+        .pipe(Effect.flip);
+      assert.include(String(stale.cause), "has a newer run");
+      assert.isNull((yield* projections.getThread(threadId)).archivedAt);
       yield* orchestrator.dispatch({
         type: "thread.archive",
         commandId: CommandId.make("archive-with-old-history"),

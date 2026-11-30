@@ -2,6 +2,7 @@ import {
   ContextTransferId,
   OrchestrationV2Actor,
   OrchestrationV2AppThread,
+  OrchestrationV2BotOrigin,
   OrchestrationV2ContextSourcePoint,
   OrchestrationV2ContextTransfer,
   OrchestrationV2CreationSource,
@@ -60,6 +61,8 @@ export interface ThreadForkServiceV2Shape {
     readonly targetThreadId: ThreadId;
     readonly title?: string;
     readonly sideChat?: boolean;
+    readonly botOrigin?: OrchestrationV2BotOrigin;
+    readonly createdByThreadId?: ThreadId;
     readonly createdBy: OrchestrationV2Actor;
     readonly creationSource: OrchestrationV2CreationSource;
     readonly createdAt: DateTime.Utc;
@@ -99,14 +102,19 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
           cause: forkableSourceRunStatusError(sourceRun),
         });
       }
-      // The remote parent delegated the source thread, not its forks.
-      // Nor is a fork a step of the run its source was one of, or part of its move.
+      // Forks keep lineage without inheriting delegation, workflow membership, or handoff state.
+      // An explicit requester's Bot context takes precedence over inherited Bot ownership.
       const {
         delegatedFrom: _delegatedFrom,
         workflowRun: _workflowRun,
         handoff: _handoff,
+        botId: _botId,
+        botOrigin: sourceBotOrigin,
+        createdByThreadId: _createdByThreadId,
         ...inherited
       } = input.sourceProjection.thread;
+      const botOrigin =
+        input.botOrigin ?? (input.createdByThreadId === undefined ? sourceBotOrigin : undefined);
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
         // PR context follows the conversation; watching remains the source thread's responsibility.
@@ -117,6 +125,10 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         creationSource: input.creationSource,
         id: input.targetThreadId,
         title: input.title ?? `${input.sourceProjection.thread.title} fork`,
+        ...(botOrigin === undefined ? {} : { botOrigin }),
+        ...(input.createdByThreadId === undefined
+          ? {}
+          : { createdByThreadId: input.createdByThreadId }),
         // The source's title job and rename stay with the source thread.
         titleRegeneration: null,
         titleRenamed: false,
@@ -146,6 +158,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         // A guest link belongs to the thread it was made for.
         guestShare: null,
         lastVisitedAt: null,
+        markedUnreadAt: null,
         // A fork is a new thread; it does not inherit how often the source was opened.
         opens: null,
         deletedAt: null,
