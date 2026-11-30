@@ -47,19 +47,23 @@ export const revertCodexThread = Effect.fn("revertCodexThread")(function* (
 });
 
 /**
- * Reverts every turn newer than `keptTurnId` in the live thread. Unlike a turn count, this is
- * safe to retry: once the kept turn is the newest, nothing more is reverted.
+ * Reverts every native turn newer than the newest surviving one in `keptTurnIds`; a retry reverts
+ * nothing more. With none surviving, as after a Fresh, it reverts everything only when all turns
+ * are in `revertedTurnIds`, and refuses to erase native history T3 never recorded.
  */
-export const revertCodexThreadAfterTurn = Effect.fn("revertCodexThreadAfterTurn")(function* (
+export const revertCodexThreadAfter = Effect.fn("revertCodexThreadAfter")(function* (
   client: CodexRevertClient,
   threadId: string,
-  keptTurnId: string,
+  keptTurnIds: ReadonlySet<string>,
   expectedRevertedTurns: number,
+  revertedTurnIds: ReadonlySet<string>,
 ) {
   let oldestRevertedTurnId: string | undefined;
+  let reachedKeptTurn = false;
+  let holdsUnrecordedTurn = false;
   let cursor: string | null = null;
   const visited = new Set<string | null>();
-  while (true) {
+  while (!reachedKeptTurn) {
     if (visited.has(cursor)) {
       return yield* repeatedCursorError();
     }
@@ -72,25 +76,25 @@ export const revertCodexThreadAfterTurn = Effect.fn("revertCodexThreadAfterTurn"
       itemsView: "summary",
     });
     for (const turn of page.data) {
-      if (turn.id === keptTurnId) {
-        return oldestRevertedTurnId === undefined
-          ? yield* client.request("thread/read", { threadId, includeTurns: false })
-          : yield* client.request("thread/revert", {
-              threadId,
-              beforeTurnId: oldestRevertedTurnId,
-            });
-      }
+      reachedKeptTurn = keptTurnIds.has(turn.id);
+      if (reachedKeptTurn) break;
       oldestRevertedTurnId = turn.id;
+      if (!revertedTurnIds.has(turn.id)) holdsUnrecordedTurn = true;
     }
     cursor = page.nextCursor ?? null;
-    if (cursor === null) {
-      return yield* CodexErrors.CodexAppServerRequestError.internalError(
-        `Turn ${keptTurnId} is not in Codex thread ${threadId}.`,
-        undefined,
-        { method: "thread/turns/list", operation: "decode-payload" },
-      );
-    }
+    if (cursor === null) break;
   }
+
+  if (!reachedKeptTurn && holdsUnrecordedTurn) {
+    return yield* CodexErrors.CodexAppServerRequestError.internalError(
+      `No kept turn is in Codex thread ${threadId}, and it holds turns T3 did not record.`,
+      undefined,
+      { method: "thread/turns/list", operation: "decode-payload" },
+    );
+  }
+  return oldestRevertedTurnId === undefined
+    ? yield* client.request("thread/read", { threadId, includeTurns: false })
+    : yield* client.request("thread/revert", { threadId, beforeTurnId: oldestRevertedTurnId });
 });
 
 /** Rewind from the oldest recorded T3 turn still present in Codex's history. */
