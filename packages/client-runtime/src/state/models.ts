@@ -204,6 +204,8 @@ export interface EnvironmentThreadShell {
   readonly handoff: NonNullable<OrchestrationV2ThreadShell["handoff"]> | null;
   /** The workflow run this thread is an agent step of, if it is one. */
   readonly workflowRun: OrchestrationV2ThreadShell["workflowRun"] | null;
+  /** The Bot whose Home, conversation or task work thread this is. */
+  readonly botId?: NonNullable<OrchestrationV2ThreadShell["botId"]>;
   readonly activeProviderThreadId: OrchestrationV2ThreadShell["activeProviderThreadId"];
   readonly latestRun: ThreadRunSummary | null;
   readonly runtime: ThreadRuntimeSummary | null;
@@ -249,6 +251,8 @@ export interface EnvironmentThreadShell {
    * local visited state they keep.
    */
   readonly lastVisitedAt?: string | null;
+  /** Unread anchor from Mark unread when no finished run can carry it; see `hasUnseenCompletion`. */
+  readonly markedUnreadAt?: string | null;
   /** Server-tracked open history for search ranking. */
   readonly opens?: import("@t3tools/contracts").OrchestrationV2ThreadOpens | null;
   readonly titleRegeneration?: { readonly requestId: string; readonly startedAt: string } | null;
@@ -369,6 +373,7 @@ export function presentThreadShell(
     delegatedFrom: thread.delegatedFrom ?? null,
     handoff: thread.handoff ?? null,
     workflowRun: thread.workflowRun ?? null,
+    ...(thread.botId === undefined ? {} : { botId: thread.botId }),
     activeProviderThreadId: thread.activeProviderThreadId,
     latestRun,
     runtime,
@@ -414,6 +419,7 @@ export function presentThreadShell(
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),
+    ...(thread.markedUnreadAt ? { markedUnreadAt: iso(thread.markedUnreadAt) } : {}),
     opens: thread.opens ?? null,
     titleRegeneration:
       thread.titleRegeneration == null

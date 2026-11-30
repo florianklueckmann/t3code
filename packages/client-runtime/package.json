@@ -19,6 +19,10 @@
       "types": "./src/turnFoldReplies.ts",
       "default": "./src/turnFoldReplies.ts"
     },
+    "./mcp-connections": {
+      "types": "./src/mcpConnections.ts",
+      "default": "./src/mcpConnections.ts"
+    },
     "./highlighting-extensions": {
       "types": "./src/highlightingExtensions.ts",
       "default": "./src/highlightingExtensions.ts"
@@ -158,6 +162,14 @@
     "./unconfirmed-side-chat-fork": {
       "types": "./src/unconfirmedSideChatFork.ts",
       "default": "./src/unconfirmedSideChatFork.ts"
+    },
+    "./bots": {
+      "types": "./src/bots.ts",
+      "default": "./src/bots.ts"
+    },
+    "./bot-appearance": {
+      "types": "./src/botAppearance.ts",
+      "default": "./src/botAppearance.ts"
     },
     "./scheduled-task-webhook": {
       "types": "./src/scheduledTaskWebhook.ts",
@@ -394,6 +406,10 @@
     "./state/pull-requests": {
       "types": "./src/state/pullRequests.ts",
       "default": "./src/state/pullRequests.ts"
+    },
+    "./state/project-areas": {
+      "types": "./src/state/projectAreas.ts",
+      "default": "./src/state/projectAreas.ts"
     },
     "./state/project-grouping": {
       "types": "./src/state/projectGrouping.ts",
