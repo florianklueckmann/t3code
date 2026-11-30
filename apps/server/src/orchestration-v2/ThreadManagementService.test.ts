@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
+  BotId,
   CommandId,
   EnvironmentId,
   EventId,
@@ -65,13 +66,21 @@ it("stamps authoritative provenance on commands that create threads or messages"
     interactionMode: "default",
     branch: null,
     worktreePath: null,
-    // A client cannot claim a linked environment's origin, or a parent there.
+    // A client cannot claim a linked environment's origin, a parent there, or a creator thread.
     linkOrigin: { sessionId: "forged", label: "Somewhere else" },
+    createdByThreadId: ThreadId.make("thread:bot-home"),
     delegatedFrom: {
       environmentId: EnvironmentId.make("environment:elsewhere"),
       threadId: ThreadId.make("thread:elsewhere"),
       title: "Somewhere else",
     },
+    botOrigin: {
+      environmentId: EnvironmentId.make("environment:elsewhere"),
+      botId: BotId.make("forged-bot"),
+      botName: "Somewhere else",
+    },
+    // Only the server says which Bot a thread belongs to.
+    botId: BotId.make("forged-bot"),
     // A client's message goes through intake; only the server folds one into the creation.
     initialMessage: {
       messageId: MessageId.make("message:thread-management:forged"),
@@ -97,8 +106,49 @@ it("stamps authoritative provenance on commands that create threads or messages"
   });
   expect(stamped).not.toHaveProperty("linkOrigin");
   expect(stamped).not.toHaveProperty("delegatedFrom");
+  expect(stamped).not.toHaveProperty("botOrigin");
+  expect(stamped).not.toHaveProperty("botId");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+  expect(stamped).not.toHaveProperty("createdByThreadId");
+  const fork = ThreadManagementService.withCreationProvenance(
+    {
+      type: "thread.fork",
+      createdBy: "agent",
+      creationSource: "mcp",
+      commandId: CommandId.make("command:thread-management:fork"),
+      sourceThreadId: ThreadId.make("thread:thread-management:create"),
+      targetThreadId: ThreadId.make("thread:thread-management:fork"),
+      sourcePoint: { type: "latest_stable" },
+      botOrigin: {
+        environmentId: EnvironmentId.make("environment:elsewhere"),
+        botId: BotId.make("forged-bot"),
+        botName: "Somewhere else",
+      },
+      createdByThreadId: ThreadId.make("thread:bot-home"),
+    },
+    { createdBy: "user", creationSource: "web" },
+  );
+  expect(fork).not.toHaveProperty("botOrigin");
+  expect(fork).not.toHaveProperty("createdByThreadId");
+
+  // Only server maintenance sends a message that waits for an idle Home.
+  const message = ThreadManagementService.withCreationProvenance(
+    {
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make("command:thread-management:message"),
+      threadId: ThreadId.make("thread:thread-management:create"),
+      messageId: MessageId.make("message:thread-management"),
+      text: "/compact",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      ifIdleAtSequence: 3,
+    },
+    { createdBy: "user", creationSource: "web" },
+  );
+  expect(message).not.toHaveProperty("ifIdleAtSequence");
 });
 
 const layerReceiptsTest = CommandReceiptStore.layer.pipe(
@@ -135,7 +185,7 @@ const layerDispatchChokepointTest =
     );
 
 it.effect(
-  "the dispatch chokepoint refuses a continuation message.dispatch on a project-disabled instance before reaching the orchestrator",
+  "the dispatch chokepoint refuses a continuation message.dispatch or a scoped Home turn on a project-disabled instance before reaching the orchestrator",
   () => {
     const projectId = ProjectId.make("project:thread-management:chokepoint");
     const threadId = ThreadId.make("thread:thread-management:chokepoint");
@@ -171,6 +221,20 @@ it.effect(
         ThreadManagementService.ThreadManagementProviderInstanceDisabledError,
       );
       expect(error).toMatchObject({ projectId, instanceId });
+      const scoped = yield* Effect.flip(
+        threads.dispatch({
+          type: "restricted_run.start",
+          commandId: CommandId.make("command:thread-management:chokepoint-scoped"),
+          threadId,
+          messageId: MessageId.make("message:thread-management:chokepoint-scoped"),
+          text: "Refresh your working note.",
+          restriction: "botNote",
+          ifIdleAtSequence: 1,
+        }),
+      );
+      expect(scoped).toBeInstanceOf(
+        ThreadManagementService.ThreadManagementProviderInstanceDisabledError,
+      );
       expect(dispatched).toEqual([]);
     }).pipe(Effect.provide(layerTest));
   },
@@ -326,6 +390,106 @@ it.effect.each([
       steers ? "ThreadManagementDurableRunProjectionError" : "ThreadManagementWorktreeRestoreError",
     );
     expect(dispatched).toEqual(steers ? ["message.dispatch"] : []);
+  }).pipe(Effect.provide(layerTest));
+});
+
+const botHome = ThreadId.make("bot-home:mail-bot:project");
+const otherBotHome = ThreadId.make("bot-home:news-bot:project");
+const queued = "queue_after_active";
+it.effect.each([
+  { label: "queues another Bot's auto send", mode: "auto", sender: otherBotHome, expected: queued },
+  { label: "queues another Bot's steer", mode: "steer", sender: otherBotHome, expected: queued },
+  {
+    label: "queues another Bot's restart",
+    mode: "restart",
+    sender: otherBotHome,
+    expected: queued,
+  },
+  {
+    label: "queues a linked environment's agent",
+    mode: "auto",
+    linkedSender: {
+      environmentId: EnvironmentId.make("environment:linked"),
+      threadId: ThreadId.make("thread:linked"),
+      title: "Linked",
+    },
+    expected: queued,
+  },
+  {
+    label: "queues a task's update from its work thread",
+    mode: "queue",
+    sender: ThreadId.make("bot-work:bot-task:1"),
+    expected: queued,
+  },
+  { label: "steers the Home's own send", mode: "steer", sender: botHome, expected: "steer_active" },
+  { label: "steers from the user's own MCP client", mode: "auto", expected: "steer_active" },
+  {
+    label: "steers an ordinary thread",
+    threadId: ThreadId.make("thread:ordinary"),
+    mode: "auto",
+    sender: otherBotHome,
+    expected: "steer_active",
+  },
+] as const)("sendToThread to a busy Bot Home $label", (row) => {
+  const input = { threadId: botHome, ...row };
+  const projectId = ProjectId.make("project:thread-management:bot-home");
+  const dispatched: Array<string> = [];
+  const layerTest = ThreadManagementService.layerWithLegacyImporter.pipe(
+    Layer.provide(Layer.mock(ThreadWorktreeRestore)({ restore: () => Effect.void })),
+    Layer.provide(
+      Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
+        ensureTranscript: () => Effect.succeed({ importedThreadCount: 0, importedMessageCount: 0 }),
+      }),
+    ),
+    Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+    Layer.provide(
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        getThreadRecords: () =>
+          Effect.succeed({
+            thread: {
+              id: input.threadId,
+              projectId,
+              deletedAt: null,
+              archivedAt: null,
+              worktreePath: null,
+              branch: null,
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+            },
+            runs: [{ id: RunId.make("run:user"), status: "running", activeAttemptId: "attempt" }],
+            providerTurns: [{ runAttemptId: "attempt", status: "running" }],
+            messages: [],
+            turnItems: [],
+          } as unknown as OrchestrationV2ThreadProjection),
+        dispatch: (command) =>
+          Effect.sync(() => {
+            if (command.type === "message.dispatch") dispatched.push(command.dispatchMode.type);
+            return { sequence: 1, storedEvents: [] } as never;
+          }),
+      }),
+    ),
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provideMerge(layerReceiptsTest),
+  );
+
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    // The mock records no message, so the send ends in the projection read after dispatching.
+    yield* Effect.flip(
+      threads.sendToThread({
+        projectId,
+        threadId: input.threadId,
+        commandId: CommandId.make("command:thread-management:bot-home"),
+        messageId: MessageId.make("message:thread-management:bot-home"),
+        ...("sender" in input ? { senderThreadId: input.sender } : {}),
+        ...("linkedSender" in input ? { linkedSender: input.linkedSender } : {}),
+        text: "What is on today's agenda?",
+        attachments: [],
+        mode: input.mode,
+        createdBy: "agent",
+        creationSource: "mcp",
+      }),
+    );
+    expect(dispatched).toEqual([input.expected]);
   }).pipe(Effect.provide(layerTest));
 });
 

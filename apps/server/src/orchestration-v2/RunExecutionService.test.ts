@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  BotId,
   CheckpointScopeId,
   ChatAttachmentId,
   ChatFileAttachment,
@@ -18,6 +19,7 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -59,6 +61,8 @@ import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as BotStore from "../bots/BotStore.ts";
+import * as BotTurnContext from "../bots/BotTurnContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
@@ -88,9 +92,12 @@ const layerTurnItemPositionsTest = Layer.mock(TurnItemPositionStore.TurnItemPosi
 });
 
 const layerRunExecutionTest = RunExecutionService.layer.pipe(
+  Layer.provide(BotTurnContext.layerEmpty),
+  Layer.provide(ThreadCommandExecutor.layer),
   Layer.provide(
     Layer.mergeAll(
       McpAppModelContext.layerEmpty,
+      BotTurnContext.layerEmpty,
       PreviewAgentActivity.layer,
       Layer.mock(CheckpointService.CheckpointServiceV2)({ captureBaseline: () => Effect.void }),
       layerTurnItemPositionsTest,
@@ -853,9 +860,12 @@ it.effect("passes the thread's MCP app context to the provider under a safe key"
   }).pipe(
     Effect.provide(
       RunExecutionService.layer.pipe(
+        Layer.provide(BotTurnContext.layerEmpty),
+        Layer.provide(ThreadCommandExecutor.layer),
         Layer.provide(
           Layer.mergeAll(
             PreviewAgentActivity.layer,
+            BotTurnContext.layerEmpty,
             Layer.mock(McpAppModelContext.McpAppModelContext)({
               forThread: () =>
                 Effect.succeed([
@@ -997,9 +1007,12 @@ it.effect("starts the provider when checkpoint baseline capture fails", () =>
       }>
     >([]);
     const layerTest = RunExecutionService.layer.pipe(
+      Layer.provide(BotTurnContext.layerEmpty),
+      Layer.provide(ThreadCommandExecutor.layer),
       Layer.provide(
         Layer.mergeAll(
           McpAppModelContext.layerEmpty,
+          BotTurnContext.layerEmpty,
           PreviewAgentActivity.layer,
           Layer.mock(CheckpointService.CheckpointServiceV2)({
             captureBaseline: () =>
@@ -1128,6 +1141,8 @@ it.effect("prompts the provider only after a forked baseline capture finishes", 
     const run = { id: runId, threadId, ordinal: 1, providerInstanceId } as OrchestrationV2Run;
     const order = yield* Ref.make<ReadonlyArray<string>>([]);
     const layerTest = RunExecutionService.layer.pipe(
+      Layer.provide(BotTurnContext.layerEmpty),
+      Layer.provide(ThreadCommandExecutor.layer),
       Layer.provide(
         Layer.mergeAll(
           McpAppModelContext.layerEmpty,
@@ -1229,9 +1244,12 @@ it.effect.each(["failure", "interruption", "stale-attempt", "start-guard"] as co
       const guardedWrites = yield* Ref.make(0);
       const writes = yield* Ref.make<ReadonlyArray<ReadonlyArray<OrchestrationV2DomainEvent>>>([]);
       const layerTest = RunExecutionService.layer.pipe(
+        Layer.provide(BotTurnContext.layerEmpty),
+        Layer.provide(ThreadCommandExecutor.layer),
         Layer.provide(
           Layer.mergeAll(
             McpAppModelContext.layerEmpty,
+            BotTurnContext.layerEmpty,
             PreviewAgentActivity.layer,
             Layer.mock(CheckpointService.CheckpointServiceV2)({
               captureBaseline: () =>
@@ -1404,6 +1422,8 @@ it.effect("ingests new member threads of an owned child after the root turn term
     const origins = yield* Ref.make<ReadonlyArray<readonly [string, unknown, unknown]>>([]);
     const requests = yield* Ref.make<ReadonlyArray<string>>([]);
     const layerTest = RunExecutionService.layer.pipe(
+      Layer.provide(BotTurnContext.layerEmpty),
+      Layer.provide(ThreadCommandExecutor.layer),
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(ProviderUsageAnalytics.ProviderTurnAnalytics, {
@@ -1417,6 +1437,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
               ]),
           }),
           McpAppModelContext.layerEmpty,
+          BotTurnContext.layerEmpty,
           PreviewAgentActivity.layer,
           Layer.mock(CheckpointService.CheckpointServiceV2)({ captureBaseline: () => Effect.void }),
           layerTurnItemPositionsTest,
@@ -1971,9 +1992,12 @@ it.effect(
       const ingested = yield* Ref.make<ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>>([]);
       const ingestionDone = yield* Deferred.make<void>();
       const layerTest = RunExecutionService.layer.pipe(
+        Layer.provide(BotTurnContext.layerEmpty),
+        Layer.provide(ThreadCommandExecutor.layer),
         Layer.provide(
           Layer.mergeAll(
             McpAppModelContext.layerEmpty,
+            BotTurnContext.layerEmpty,
             PreviewAgentActivity.layer,
             Layer.mock(CheckpointService.CheckpointServiceV2)({
               captureBaseline: () => Effect.void,
@@ -2408,6 +2432,8 @@ it.effect("settles native subagents when a workspace handoff completes the root 
     const written = yield* Ref.make<ReadonlyArray<OrchestrationV2DomainEvent>>([]);
     const ingestionDone = yield* Deferred.make<void>();
     const layerTest = RunExecutionService.layer.pipe(
+      Layer.provide(BotTurnContext.layerEmpty),
+      Layer.provide(ThreadCommandExecutor.layer),
       Layer.provide(
         Layer.mergeAll(
           McpAppModelContext.layerEmpty,
@@ -3184,6 +3210,182 @@ it.effect("does not start a turn whose run settled during the app context read",
   }),
 );
 
+it.effect.each(["current", "settled", "stopped", "read-error"] as const)(
+  "rechecks %s ownership when an adapter retries its start",
+  (state) =>
+    Effect.gen(function* () {
+      const retrying = yield* Ref.make(false);
+      const retryAllowed = yield* Deferred.make<boolean>();
+      yield* captureRootRunTermination({
+        key: `adapter-retry:${state}`,
+        shouldFinalizeRun: () => Effect.succeed(true),
+        shouldStartProviderTurn: () =>
+          Effect.gen(function* () {
+            if (!(yield* Ref.get(retrying))) return true;
+            if (state === "read-error")
+              return yield* new ProjectionStore.ProjectionStoreReadError({
+                threadId: ThreadId.make(`thread:adapter-retry:${state}`),
+                cause: "database unavailable",
+              });
+            return state !== "settled";
+          }),
+        hasUnpairedRunInterruptRequest: () =>
+          Ref.get(retrying).pipe(Effect.map((retrying) => retrying && state === "stopped")),
+        events: (ids) =>
+          Stream.unwrap(
+            Deferred.await(retryAllowed).pipe(
+              Effect.as(Stream.make(rootTerminalEvent(ids, "completed"))),
+            ),
+          ),
+        startTurn: (turnInput) =>
+          Effect.gen(function* () {
+            yield* Ref.set(retrying, true);
+            assert.isDefined(turnInput.shouldStartProviderTurn);
+            yield* Deferred.succeed(retryAllowed, yield* turnInput.shouldStartProviderTurn!());
+          }),
+      });
+      assert.equal(yield* Deferred.await(retryAllowed), state === "current");
+    }),
+);
+
+it.effect("delivers the current Bot instructions with the provider turn", () =>
+  Effect.gen(function* () {
+    const delivered = yield* Ref.make<ReadonlyArray<unknown>>([]);
+    const instructionParts = { lasting: "Campaign A canon.", turn: "Working notes." };
+    const { observed } = yield* captureRootRunTermination({
+      key: "bot-context:active",
+      shouldFinalizeRun: () => Effect.succeed(true),
+      events: (ids) => Stream.make(rootTerminalEvent(ids, "completed")),
+      botContext: Effect.succeed({
+        _tag: "active",
+        instructions: "Campaign A canon.",
+        instructionParts,
+        scope: {
+          botId: BotId.make("campaign-bot"),
+          projectId: ProjectId.make("campaign-a"),
+          homeThreadId: ThreadId.make("bot-home:campaign-bot:campaign-a"),
+          taskId: null,
+        },
+      }),
+      startTurn: (turnInput) =>
+        Ref.update(delivered, (current) => [
+          ...current,
+          turnInput.applicationInstructions,
+          turnInput.applicationInstructionParts,
+        ]),
+    });
+    assert.deepEqual(yield* Ref.get(delivered), ["Campaign A canon.", instructionParts]);
+    assert.deepEqual(observed, ["run:completed", "pull-requests-refreshed"]);
+  }),
+);
+
+const startBlockedBotRun = Effect.fn("RunExecutionServiceTest.startBlockedBotRun")(function* (
+  key: string,
+  botContext: ReturnType<BotTurnContext.BotTurnContext["Service"]["forThread"]>,
+) {
+  const providerStarts = yield* Ref.make(0);
+  const writes = yield* Ref.make<ReadonlyArray<OrchestrationV2DomainEvent>>([]);
+  const threadId = ThreadId.make(`thread:${key}`);
+  const attemptId = RunAttemptId.make(`attempt:${key}`);
+  const providerInstanceId = ProviderInstanceId.make("codex");
+  const layerTest = RunExecutionService.layer.pipe(
+    Layer.provide(ThreadCommandExecutor.layer),
+    Layer.provide(
+      Layer.mergeAll(
+        McpAppModelContext.layerEmpty,
+        Layer.mock(BotTurnContext.BotTurnContext)({ forThread: () => botContext }),
+        PreviewAgentActivity.layer,
+        Layer.mock(CheckpointService.CheckpointServiceV2)({ captureBaseline: () => Effect.void }),
+        layerTurnItemPositionsTest,
+        Layer.mock(EventSink.EventSinkV2)({
+          writeIfRunCurrent: (input) =>
+            Ref.update(writes, (current) => [...current, ...input.events]).pipe(
+              Effect.as({ committed: true, storedEvents: [] }),
+            ),
+        }),
+        IdAllocator.layer,
+        Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
+          ingestNormalized: () => Effect.succeed([]),
+        }),
+        ServerSettings.layerTest(),
+      ),
+    ),
+  );
+  yield* Effect.gen(function* () {
+    const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+    yield* runExecution.startRootRun({
+      commandId: CommandId.make(`command:${key}`),
+      appThread: rootAppThread(threadId),
+      providerSessionId: ProviderSessionId.make(`session:${key}`),
+      session: {
+        events: Stream.never,
+        startTurn: () => Ref.update(providerStarts, (count) => count + 1),
+      } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+      run: {
+        id: RunId.make(`run:${key}`),
+        threadId,
+        ordinal: 1,
+        providerInstanceId,
+      } as OrchestrationV2Run,
+      rootNode: { id: NodeId.make(`node:${key}`) } as OrchestrationV2ExecutionNode,
+      checkpointScope: {
+        id: CheckpointScopeId.make(`checkpoint-scope:${key}`),
+      } as OrchestrationV2CheckpointScope,
+      providerThread: {
+        id: ProviderThreadId.make(`provider-thread:${key}`),
+        driver,
+      } as OrchestrationV2ProviderThread,
+      attempt: { id: attemptId, providerTurnId: null } as OrchestrationV2RunAttempt,
+      attemptId,
+      providerTurnOrdinal: 1,
+      shouldFinalizeRun: () => Effect.succeed(true),
+      message: {
+        messageId: MessageId.make(`message:${key}`),
+        text: "What happened last session?",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+      },
+      modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+      runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: process.cwd() },
+    });
+  }).pipe(Effect.provide(layerTest));
+  const written = yield* Ref.get(writes);
+  const runUpdate = written.find((event) => event.type === "run.updated");
+  return {
+    providerStarts: yield* Ref.get(providerStarts),
+    status: runUpdate?.type === "run.updated" ? runUpdate.payload.status : undefined,
+    payload: JSON.stringify(written),
+  };
+});
+
+it.effect(
+  "fails a Bot conversation turn without starting the provider while the Bot is inactive",
+  () =>
+    Effect.gen(function* () {
+      const result = yield* startBlockedBotRun(
+        "bot-context-inactive",
+        Effect.succeed({ _tag: "inactive", message: "This Bot is archived." }),
+      );
+      assert.equal(result.providerStarts, 0);
+      assert.equal(result.status, "failed");
+      assert.include(result.payload, "This Bot is archived.");
+    }),
+);
+
+it.effect("fails a Bot conversation turn when its instructions cannot be read", () =>
+  Effect.gen(function* () {
+    const result = yield* startBlockedBotRun(
+      "bot-context-read-failure",
+      Effect.fail(
+        new BotStore.BotStoreError({ operation: "get-context-by-thread", cause: "locked" }),
+      ),
+    );
+    assert.equal(result.providerStarts, 0);
+    assert.equal(result.status, "failed");
+  }),
+);
+
 it.effect.each(["completed", "failed"] as const)(
   "persists a background-task roster clear that arrives after a %s turn",
   (status) =>
@@ -3262,6 +3464,7 @@ function captureRootRunTermination(input: {
   readonly onSubscriptionClose?: Effect.Effect<void>;
   readonly shouldStartProviderTurn?: RunExecutionService.RunExecutionServiceV2StartRootRunInput["shouldStartProviderTurn"];
   readonly appContext?: ReturnType<McpAppModelContext.McpAppModelContext["Service"]["forThread"]>;
+  readonly botContext?: ReturnType<BotTurnContext.BotTurnContext["Service"]["forThread"]>;
   readonly ingestNormalized?: ProviderEventIngestor.ProviderEventIngestorV2["Service"]["ingestNormalized"];
   readonly beforeTerminalWrite?: (
     request: Parameters<EventSink.EventSinkV2["Service"]["writeIfRunCurrent"]>[0],
@@ -3328,10 +3531,14 @@ function captureRootRunTermination(input: {
         }
       });
     const layerTest = RunExecutionService.layer.pipe(
+      Layer.provide(ThreadCommandExecutor.layer),
       Layer.provide(
         Layer.mergeAll(
           Layer.mock(McpAppModelContext.McpAppModelContext)({
             forThread: () => input.appContext ?? Effect.succeed([]),
+          }),
+          Layer.mock(BotTurnContext.BotTurnContext)({
+            forThread: () => input.botContext ?? Effect.succeed({ _tag: "none" }),
           }),
           Layer.mock(CheckpointService.CheckpointServiceV2)({ captureBaseline: () => Effect.void }),
           layerTurnItemPositionsTest,
@@ -3912,9 +4119,12 @@ function runBackgroundItemScenario(
           )
         : undefined;
     const layerTest = RunExecutionService.layer.pipe(
+      Layer.provide(BotTurnContext.layerEmpty),
+      Layer.provide(ThreadCommandExecutor.layer),
       Layer.provide(
         Layer.mergeAll(
           McpAppModelContext.layerEmpty,
+          BotTurnContext.layerEmpty,
           Layer.succeed(PreviewAgentActivity.PreviewAgentActivity, previewActivity),
           Layer.mock(CheckpointService.CheckpointServiceV2)({ captureBaseline: () => Effect.void }),
           layerTurnItemPositionsTest,
