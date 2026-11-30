@@ -13,7 +13,6 @@ import {
   type EnvironmentProject,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import type { ThreadSelectionState } from "@t3tools/client-runtime/state/thread-selection";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
@@ -107,13 +106,8 @@ import {
 import { useThreadListScrollAnchor } from "../threads/thread-list-scroll-anchor";
 import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
-import {
-  buildHomeProjectScopes,
-  homeProjectIconFallbacksByKey,
-  findHomeProjectScope,
-  type HomeProjectSortOrder,
-  sortHomeProjectScopes,
-} from "./homeThreadList";
+import { homeProjectIconFallbacksByKey, type HomeProjectSortOrder } from "./homeThreadList";
+import type { useHomeProjectFilter } from "./useHomeProjectFilter";
 import { createSwipeRowActivation } from "./swipe-row-activation";
 import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "./thread-swipe-actions";
 import { FabTopContext, useFabScroll } from "./FabScrollContext";
@@ -131,6 +125,9 @@ import {
   useThreadListSelection,
   type BulkThreadListHandlers,
 } from "../threads/ThreadListSelectionBar";
+import { ATTENTION_DOT_CLASS, BotRail } from "../bots/BotRail";
+import { BotFocusChip } from "../bots/BotFocusChip";
+import { useThreadListBotFocus } from "../bots/useThreadListBotFocus";
 
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. */
@@ -151,12 +148,11 @@ interface HomeScreenProps {
   >;
   readonly searchQuery: string;
   readonly selectedEnvironmentId: EnvironmentId | null;
-  readonly selectedProjectKey: string | null;
+  readonly projectFilter: ReturnType<typeof useHomeProjectFilter>;
   readonly projectSortOrder: HomeProjectSortOrder;
   readonly projectGroupingMode: SidebarProjectGroupingMode;
   readonly onSearchQueryChange: (query: string) => void;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
-  readonly onProjectChange: (projectKey: string | null) => void;
   readonly onAddConnection: () => void;
   readonly onOpenSettings: () => void;
   readonly onStartNewTask: () => void;
@@ -391,19 +387,8 @@ export function HomeScreen(props: HomeScreenProps) {
     onScrollBeginDrag: handleScrollBeginDrag,
   });
 
-  const { projects, selectedEnvironmentId, projectGroupingMode } = props;
-  const projectScopes = useMemo(
-    () =>
-      buildHomeProjectScopes(
-        {
-          projects,
-          environmentId: selectedEnvironmentId,
-          projectGroupingMode,
-        },
-        m,
-      ),
-    [projects, selectedEnvironmentId, projectGroupingMode, m],
-  );
+  const { projectFilter } = props;
+  const { projectScopes } = projectFilter;
   const projectIconFallbacksByKey = useMemo(
     () => homeProjectIconFallbacksByKey(projectScopes),
     [projectScopes],
@@ -416,12 +401,7 @@ export function HomeScreen(props: HomeScreenProps) {
     return map;
   })();
 
-  const v2ProjectScopeKey = props.selectedProjectKey;
-  // An archived project's filter reads as all projects, matching the filter menu.
-  const v2ScopedProjectGroup = findHomeProjectScope(
-    pickableProjectGroups(projectScopes),
-    v2ProjectScopeKey,
-  );
+  const scopedProjectRefs = projectFilter.projectRefs;
   const v2ProjectTitleByProjectKey = useMemo(
     () =>
       new Map(
@@ -448,7 +428,7 @@ export function HomeScreen(props: HomeScreenProps) {
     projects: props.projects,
     environmentLabelsById,
     environmentIds: searchEnvironmentIds,
-    projectRefs: v2ScopedProjectGroup?.projectRefs ?? null,
+    projectRefs: scopedProjectRefs,
     query: props.searchQuery,
   });
   const handleSettleThread = props.onSettleThread;
@@ -466,7 +446,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   );
-  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${props.searchQuery.trim()}`;
+  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${JSON.stringify(projectFilter.menu.selected)}:${props.searchQuery.trim()}`;
   const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
   if (lastSettledResetKey !== settledResetKey) {
     setLastSettledResetKey(settledResetKey);
@@ -497,10 +477,11 @@ export function HomeScreen(props: HomeScreenProps) {
     enabled: boringSidebarEnabled,
     projectScopes,
     threads: props.threads,
-    filterScope: v2ScopedProjectGroup,
+    filterScope: projectFilter.projectScope,
     collapsedKeys: collapsedProjectFolderKeys,
     selectedThreadKey,
   });
+  const { focus: botFocus } = useThreadListBotFocus();
   const now = useThreadListNow(props.threads);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const {
@@ -529,7 +510,7 @@ export function HomeScreen(props: HomeScreenProps) {
     threads: props.threads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
-    projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
+    projectRefs: scopedProjectRefs,
     searchQuery: props.searchQuery,
     searchMatches: threadSearchMatchByKey,
     projectTitleByKey: searchProjectTitleByKey,
@@ -551,6 +532,7 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
+    botFocus,
   });
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
@@ -603,7 +585,7 @@ export function HomeScreen(props: HomeScreenProps) {
     threadListV2Layout.settledCount > 0 ||
     (boringSidebarEnabled &&
       (props.projects.some((project) => project.pinnedAt != null && project.archivedAt == null) ||
-        v2ScopedProjectGroup !== null ||
+        projectFilter.projectScope !== null ||
         (threadListV2Layout.projectFolders?.length ?? 0) > 0));
   const listPaddingBottom = Math.max(
     noticeClearance,
@@ -643,7 +625,7 @@ export function HomeScreen(props: HomeScreenProps) {
       activeNewTask === null &&
       shelfPreferencesLoaded,
     props.selectedEnvironmentId,
-    v2ScopedProjectGroup?.key ?? null,
+    JSON.stringify(projectFilter.menu.selected),
     () => listRef.current?.getState(),
   );
   useThreadJumpShortcuts(threadListV2Items, selectThread, props.onSelectPendingTask);
@@ -936,6 +918,17 @@ export function HomeScreen(props: HomeScreenProps) {
   }
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
+  const botRail = (
+    <>
+      <BotRail
+        threads={props.threads}
+        projects={props.projects}
+        pane={primaryColumn ? "sidebar" : "screen"}
+        scopedProjectKeys={projectFilter.areaFilter?.scopedProjectKeys ?? null}
+      />
+      <BotFocusChip pane={primaryColumn ? "sidebar" : "screen"} />
+    </>
+  );
 
   const v2ListHeader = (
     <>
@@ -944,21 +937,14 @@ export function HomeScreen(props: HomeScreenProps) {
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
           environments={props.environments}
-          projects={pickableProjectGroups(
-            sortHomeProjectScopes({
-              scopes: projectScopes,
-              threads: props.threads,
-              pendingTasks: [],
-              projectSortOrder: "updated_at",
-            }),
-          ).map((scope) => ({
-            key: scope.key,
-            label: scope.title,
-          }))}
+          projectFilter={projectFilter.menu}
+          projectFilterLabel={projectFilter.label}
+          projectFilterDotClassName={
+            projectFilter.dot === null ? null : ATTENTION_DOT_CLASS[projectFilter.dot]
+          }
           selectedEnvironmentId={props.selectedEnvironmentId}
-          selectedProjectKey={props.selectedProjectKey}
           onEnvironmentChange={props.onEnvironmentChange}
-          onProjectChange={props.onProjectChange}
+          onProjectFilterChange={projectFilter.choose}
           selectionActive={selectionMode}
           onToggleSelectionMode={
             visibleThreads.length > 0 || selectionMode
@@ -967,6 +953,7 @@ export function HomeScreen(props: HomeScreenProps) {
           }
         />
       ) : null}
+      {botRail}
     </>
   );
 
@@ -989,9 +976,9 @@ export function HomeScreen(props: HomeScreenProps) {
         detail={gt`No threads matching "${{ query: props.searchQuery }}".`}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
-    ) : v2ScopedProjectGroup !== null ? (
+    ) : projectFilter.label !== null ? (
       <EmptyState
-        title={gt`No threads in ${{ name: v2ScopedProjectGroup.title }}`}
+        title={gt`No threads in ${{ name: projectFilter.label }}`}
         detail={gt`Choose another project or create a new task.`}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
@@ -1013,11 +1000,12 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">
-          <View
-            className="flex-1 items-center justify-center px-4"
-            style={{ paddingBottom: insets.bottom }}
-          >
-            {v2ListEmpty}
+          <View className="flex-1" style={{ paddingBottom: insets.bottom }}>
+            <View style={{ paddingHorizontal: androidListGutter }}>
+              <HomeTopContentSpacer />
+              {botRail}
+            </View>
+            <View className="flex-1 items-center justify-center px-4">{v2ListEmpty}</View>
           </View>
         </ScreenContent>
         {bottomNotice}

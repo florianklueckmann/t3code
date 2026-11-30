@@ -11,6 +11,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type {
+  BotSummary,
   EnvironmentId,
   ModelSelection,
   ProviderOptionSelection,
@@ -20,6 +21,7 @@ import type {
 import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  isBotHomeProjectId,
   MessageId,
   repositoryGroupingKeyOf,
   ThreadId,
@@ -102,6 +104,7 @@ import {
   workspaceFolderName,
 } from "./new-task-project-selection";
 import { useNewTaskProjectDefaults } from "./use-new-task-project-defaults";
+import { useBotConversationDraft } from "./use-bot-conversation-draft";
 import { resolveNewThreadRuntimeMode } from "./thread-settings-options";
 import { resolveProjectThreadCreationBranch } from "./projectThreadCreationValidation";
 import {
@@ -192,6 +195,16 @@ type NewTaskFlowContextValue = {
   /** The machines the selected project's environment links to, whose threads it can read. */
   readonly linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
   readonly isScratchDraft: boolean;
+  /**
+   * Set while the draft starts a conversation with a Bot: the Bot (null until it loads) and
+   * its own Home's project, which stands for "No project".
+   */
+  readonly botConversation: {
+    readonly bot: BotSummary | null;
+    readonly ownHomeProject: EnvironmentProject | null;
+  } | null;
+  /** The draft talks to its Bot in the Bot's own Home, outside any project. */
+  readonly isBotOwnHomeDraft: boolean;
   readonly modelOptions: ReadonlyArray<ModelOption>;
   readonly selectedModel: ModelSelection | null;
   readonly selectedModelOption: ModelOption | null;
@@ -253,16 +266,30 @@ export function NewTaskFlowProvider(
     routeDraftId?: string;
   }>,
 ) {
-  const projects = useProjects();
+  const allProjects = useProjects();
   const messages = useMessages();
   const threads = useThreadShells();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const groupingSettings = useMobileProjectGroupingSettings();
 
+  const flowKey = props.flowKey ?? INACTIVE_FLOW_KEY;
+  const storedFlowState = useAtomValue(newTaskFlowStateAtom(flowKey));
+  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
+  // A draft route opened from a list row, a deep link, or restored state binds
+  // its draft here until the flow's first write stores the binding; after that
+  // its stamp still tells whether the draft's project is gone.
+  const routeDraft = useComposerDraft(props.routeDraftId ?? null);
+  const storedDraftStamp = useComposerDraft(storedFlowState.draftKey).project;
+  // A conversation with a Bot picks only among the Bot's projects, its hidden own Home included.
+  const botConversation = useBotConversationDraft(storedDraftStamp ?? routeDraft.project);
+  const projects = botConversation?.projects ?? allProjects;
+  const botOwnHomeProject =
+    botConversation?.projects.find((project) => isBotHomeProjectId(project.id)) ?? null;
+
   const projectScopes = sortHomeProjectScopes({
     scopes: buildHomeProjectScopes(
       {
-        projects,
+        projects: projects.filter((project) => project !== botOwnHomeProject),
         environmentId: null,
         projectGroupingMode: groupingSettings.sidebarProjectGroupingMode,
       },
@@ -272,14 +299,6 @@ export function NewTaskFlowProvider(
     pendingTasks: [],
     projectSortOrder: "updated_at",
   });
-
-  const flowKey = props.flowKey ?? INACTIVE_FLOW_KEY;
-  const storedFlowState = useAtomValue(newTaskFlowStateAtom(flowKey));
-  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
-  // A draft route opened from a list row, a deep link, or restored state binds
-  // its draft here until the flow's first write stores the binding; after that
-  // its stamp still tells whether the draft's project is gone.
-  const routeDraft = useComposerDraft(props.routeDraftId ?? null);
   // Readiness of the environment the route's draft is stamped to; another
   // environment's projects loading first says nothing about it.
   const stampedEnvironmentId = routeDraft.project?.environmentId ?? null;
@@ -414,7 +433,11 @@ export function NewTaskFlowProvider(
     refresh: refreshWorktreeRepositoryChoices,
   } = useWorktreeRepositoryChoices(props.active === false ? null : selectedProject);
   const projectSettings = projectDefaults.projectSettings;
-  const canChooseWorkspace = !isScratchDraft;
+  // A Bot's own Home folder holds none of the user's work, like the folder for no project.
+  const isBotOwnHomeDraft =
+    selectedProject !== null && selectedProject.id === botOwnHomeProject?.id;
+  // The server runs every Bot conversation in the project root, like its Home.
+  const canChooseWorkspace = !isScratchDraft && botConversation === null;
   const defaultWorkspaceMode: WorkspaceMode = projectDefaults.defaultWorkspaceMode;
   const branchState = usePaginatedBranches({
     environmentId: selectedProject?.environmentId ?? null,
@@ -605,7 +628,11 @@ export function NewTaskFlowProvider(
     project: EnvironmentProject,
     options?: Parameters<typeof retargetNewTaskDraft>[2],
   ): string => {
-    const target = { environmentId: project.environmentId, projectId: project.id };
+    const target = {
+      environmentId: project.environmentId,
+      projectId: project.id,
+      ...(botConversation === null ? {} : { botId: botConversation.botId }),
+    };
     const current = readFlow().draftKey;
     if (current !== null && isNewTaskDraftKey(current)) {
       retargetNewTaskDraft(current, target, options);
@@ -890,6 +917,7 @@ export function NewTaskFlowProvider(
           ? { startFromOrigin: true }
           : {}),
         ...(mode === "worktree" ? worktreeCreation(workspaceSelection.repositories) : {}),
+        ...(draft.project?.botId === undefined ? {} : { botId: draft.project.botId }),
       },
       createdAt: metadata.createdAt,
     };
@@ -1016,6 +1044,11 @@ export function NewTaskFlowProvider(
     selectedProject,
     linkedEnvironments,
     isScratchDraft,
+    botConversation:
+      botConversation === null
+        ? null
+        : { bot: botConversation.bot, ownHomeProject: botOwnHomeProject },
+    isBotOwnHomeDraft,
     modelOptions,
     selectedModel,
     selectedModelOption,
