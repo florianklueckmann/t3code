@@ -888,8 +888,13 @@ const make = Effect.gen(function* () {
     ]);
     // Sparse checkouts flag every file outside the cone; Git 2.37+ unflags those it finds on disk.
     const hiddenTag = sparse.stdout.trim() === "true" ? /^[a-z]$/ : /^(?:S|[a-z])$/;
-    const flagged: Array<{ readonly mode: string; readonly id: string; readonly file: string }> =
-      [];
+    const flagged: Array<{
+      readonly mode: string;
+      readonly id: string;
+      readonly file: string;
+      /** Assume-unchanged rather than skip-worktree. */
+      readonly assumed: boolean;
+    }> = [];
     let overflow = false;
     yield* git.execute({
       operation: "StorageCleanup.hiddenTrackedChanges",
@@ -904,7 +909,12 @@ const make = Effect.gen(function* () {
             const match = /^(\S) (\d+) ([0-9a-f]+) \d\t(.*)$/s.exec(line);
             if (match === null || !hiddenTag.test(match[1]!) || match[2] === "160000") return;
             if (flagged.length < 10_000)
-              flagged.push({ mode: match[2]!, id: match[3]!, file: match[4]! });
+              flagged.push({
+                mode: match[2]!,
+                id: match[3]!,
+                file: match[4]!,
+                assumed: /^[a-z]$/.test(match[1]!),
+              });
             else overflow = true;
           }),
       },
@@ -923,21 +933,46 @@ const make = Effect.gen(function* () {
           Effect.map((target) => ({ ...entry, type: "SymbolicLink", target })),
           Effect.catchIf(
             (error) => errorCode(error) === "EINVAL",
-            () => fs.stat(file).pipe(Effect.map((info) => ({ ...entry, type: info.type }))),
+            () =>
+              fs.stat(file).pipe(
+                Effect.map((info) => ({
+                  ...entry,
+                  type: info.type,
+                  // Git reads only the owner's execute bit.
+                  executable: (info.mode & 0o100) !== 0,
+                })),
+              ),
           ),
+          // Skip-worktree files may be absent by design, as outside a sparse cone. An absent
+          // assume-unchanged file is a deletion Git hides from status.
           Effect.catchIf(
             (error) => errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR",
-            () => Effect.succeed(null),
+            () => Effect.succeed(entry.assumed ? { ...entry, type: "Missing" } : null),
           ),
         );
       },
       { concurrency: 16 },
     );
+    // With file modes tracked, an execute bit Git hides is a change the hash does not show.
+    const fileMode =
+      (yield* inspect([
+        "config",
+        "--type=bool",
+        "--default=true",
+        "core.fileMode",
+      ])).stdout.trim() === "true";
     const files: Array<{ readonly id: string; readonly file: string }> = [];
     // Without core.symlinks a tracked link is a regular file holding its target, compared unfiltered.
     const linkFiles: typeof files = [];
     for (const entry of onDisk) {
       if (entry === null) continue;
+      if (
+        fileMode &&
+        "executable" in entry &&
+        entry.mode !== "120000" &&
+        entry.executable !== (entry.mode === "100755")
+      )
+        return reason(entry.file);
       if (entry.type === "File") (entry.mode === "120000" ? linkFiles : files).push(entry);
       else if (!("target" in entry) || entry.mode !== "120000") return reason(entry.file);
       // Hashing a link's path would hash the file it points to.
