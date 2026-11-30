@@ -20,7 +20,9 @@ import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as BotTurnContext from "../bots/BotTurnContext.ts";
 import * as EventSink from "./EventSink.ts";
+import { loadMessageSenderNames } from "./messageSenderNames.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
@@ -66,6 +68,7 @@ export interface ProviderTurnControlServiceV2Shape {
     void | ProviderAdapter.ProviderAdapterV2SubagentOutcome,
     ProviderTurnControlError
   >;
+  /** True once the provider took the message; false when no delivery was attempted. */
   readonly steer: (input: {
     readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
@@ -73,7 +76,7 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly providerTurnId: ProviderTurnId;
     readonly messageId: MessageId;
     readonly modelSelection?: ModelSelection;
-  }) => Effect.Effect<void, ProviderTurnControlError>;
+  }) => Effect.Effect<boolean, ProviderTurnControlError>;
   /** Best effort: a turn that ended or moved sessions picks the selection up when it next starts. */
   readonly applyModelSelection: (input: {
     readonly threadId: ThreadId;
@@ -118,6 +121,7 @@ export const layer: Layer.Layer<
   | McpAppModelContext.McpAppModelContext
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
+  | BotTurnContext.BotTurnContext
 > = Layer.effect(
   ProviderTurnControlServiceV2,
   Effect.gen(function* () {
@@ -125,6 +129,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const botTurnContext = yield* BotTurnContext.BotTurnContext;
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -435,10 +440,10 @@ export const layer: Layer.Layer<
               cohort.delivery.generation !== ownership.generation ||
               cohort.delivery.taskIds.length === 0
             )
-              return;
+              return false;
           }
           const loaded = yield* load({ ...input, operation: "steer" });
-          if (Option.isNone(loaded.session)) return;
+          if (Option.isNone(loaded.session)) return false;
           const { message, run } = loaded.context;
           if (message === undefined || run === undefined) {
             return yield* new ProviderTurnControlError({
@@ -470,6 +475,7 @@ export const layer: Layer.Layer<
                     text: message.text,
                     records: message.context?.records ?? [],
                   }),
+                  yield* loadMessageSenderNames({ projections, bots: botTurnContext }, message),
                 ),
                 attachments: message.attachments,
                 createdBy: message.createdBy,
@@ -513,6 +519,7 @@ export const layer: Layer.Layer<
                 }),
               ),
             );
+          return true;
         },
         (effect, input) =>
           effect.pipe(

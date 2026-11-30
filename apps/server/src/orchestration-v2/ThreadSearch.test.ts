@@ -190,7 +190,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
         for (const beforeRowid of [undefined, 500]) {
           const plan = yield* sql<{
             readonly detail: string;
-          }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]", ...(beforeRowid === undefined ? {} : { beforeRowid }) })}`;
+          }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, threadId: null, excludedThreadIds: "[]", ...(beforeRowid === undefined ? {} : { beforeRowid }) })}`;
           assert.isFalse(
             plan.some((row) => row.detail.includes("TEMP B-TREE")),
             plan.map((row) => row.detail).join("\n"),
@@ -520,6 +520,74 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
   );
 });
 
+it.effect.each([true, false])(
+  "ThreadSearch reads accents stored inside words as their letters (indexed: %s)",
+  (indexed) =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const sql = yield* SqlClient.SqlClient;
+      const project = ProjectId.make("project:inner-accents");
+      const short = ThreadId.make("thread:inner-accent-short");
+      const resume = ThreadId.make("thread:inner-accent-resume");
+      const marks = ThreadId.make("thread:inner-accent-marks");
+      const kept = ThreadId.make("thread:inner-accent-kept");
+      const unrelated = ThreadId.make("thread:inner-accent-unrelated");
+      yield* createProject(project);
+      yield* Effect.forEach(
+        [
+          thread(short, project),
+          message(short, "inner-accent-short", "user", "Then a\u0301n install"),
+          thread(resume, project),
+          message(resume, "inner-accent-resume", "user", "re\u0301sume\u0301 draft"),
+          thread(marks, project),
+          message(marks, "inner-accent-marks", "user", "re\u0301\u0301\u0301\u0301sume draft"),
+          // SQLite's index keeps this mark, so search never reads through it.
+          thread(kept, project),
+          message(kept, "inner-accent-kept", "user", "a\u1ab0bc draft"),
+          thread(unrelated, project),
+          message(unrelated, "inner-accent-unrelated", "user", "re\u0301view notes"),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      if (!indexed) {
+        yield* sql`DROP TRIGGER orchestration_v2_message_search_insert`;
+        yield* sql`DROP TRIGGER orchestration_v2_message_search_update`;
+        yield* sql`DROP TRIGGER orchestration_v2_message_search_delete`;
+        yield* sql`DROP TABLE orchestration_v2_message_search`;
+        // A scan reads every message, so one whose accent is all it shares with the
+        // query must not take a candidate slot from an older match.
+        const substrings = JSON.stringify(
+          ["resume", "draft"].map((token) => ({
+            token,
+            accentInsensitive: `*${token}*`,
+            accented: false,
+          })),
+        );
+        const candidates = yield* sql<{
+          readonly threadId: string;
+        }>`${ThreadSearch.messageHitsQuery(sql, {
+          match: null,
+          substrings,
+          shortSpellings: "[]",
+          hitLimit: 2000,
+          projectIds: null,
+          threadId: null,
+          excludedThreadIds: "[]",
+        })}`;
+        assert.deepEqual(new Set(candidates.map((row) => row.threadId)), new Set([resume, marks]));
+      }
+      const threadIds = (query: string) =>
+        search.search({ query }).pipe(Effect.map(({ matches }) => matches.map((m) => m.threadId)));
+      assert.deepEqual(yield* threadIds('"an install"'), [short]);
+      assert.deepEqual(new Set(yield* threadIds('"resume draft"')), new Set([resume, marks]));
+      assert.deepEqual(yield* threadIds('"abc draft"'), []);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+// A two-character CJK word is too short for the index, so it scans even with the index.
+
 it.layer(layerTest)("ThreadSearch across scripts and without the index", (it) => {
   it.effect(
     "matches Korean, Japanese, and two-character Chinese words, and whole short words",
@@ -745,6 +813,84 @@ it.layer(layerTest)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
         [recent],
       );
       assert.deepEqual((yield* searchMessages([])).matches, []);
+    }),
+  );
+});
+
+it.layer(layerTest)("ThreadSearch.searchThreadMessages", (it) => {
+  it.effect("returns the finished matches of that one thread only, and null once archived", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:cellar");
+      const otherProject = ProjectId.make("project:other-cellar");
+      yield* createProject(project);
+      yield* createProject(otherProject);
+      const home = ThreadId.make("bot-home:bot:cellar");
+      const otherBotHome = ThreadId.make("bot-home:other-bot:cellar");
+      const elsewhere = ThreadId.make("thread:other-project");
+      const archived = ThreadId.make("bot-home:bot:archived");
+      yield* Effect.forEach(
+        [
+          thread(home, project),
+          message(home, "home-said", "user", "The cellar password is brass lantern.", {
+            minute: 1,
+          }),
+          message(home, "home-ack", "assistant", "Noted: brass lantern.", { minute: 2 }),
+          message(home, "home-other", "user", "Who rules Waterdeep?", { minute: 3 }),
+          // The turn asking right now is not earlier conversation.
+          {
+            id: EventId.make("run:home-asking"),
+            type: "run.created",
+            threadId: home,
+            runId: RunId.make("run:home-asking"),
+            nodeId: NodeId.make("node:home-asking"),
+            providerInstanceId,
+            occurredAt: at(7),
+            payload: {
+              id: RunId.make("run:home-asking"),
+              threadId: home,
+              ordinal: 2,
+              providerInstanceId,
+              modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+              providerThreadId: null,
+              userMessageId: MessageId.make("home-asking"),
+              rootNodeId: NodeId.make("node:home-asking"),
+              activeAttemptId: null,
+              status: "running",
+              requestedAt: at(7),
+              startedAt: at(7),
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          } satisfies OrchestrationV2DomainEvent,
+          message(home, "home-asking", "user", "What was the brass lantern password?", {
+            minute: 7,
+            runId: RunId.make("run:home-asking"),
+          }),
+          thread(otherBotHome, project),
+          message(otherBotHome, "other-bot", "user", "brass lantern again", { minute: 4 }),
+          thread(elsewhere, otherProject),
+          message(elsewhere, "elsewhere", "user", "a brass lantern elsewhere", { minute: 5 }),
+          thread(archived, project, { archivedAt: at(9) }),
+          message(archived, "archived", "user", "brass lantern archived", { minute: 6 }),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      const hits = yield* search.searchThreadMessages({ threadId: home, query: "brass lantern" });
+      assert.deepStrictEqual(
+        hits?.map((hit) => [hit.messageId, hit.source, hit.text.slice(hit.offset, hit.offset + 5)]),
+        [
+          ["home-said", "user", "brass"],
+          ["home-ack", "assistant", "brass"],
+        ],
+      );
+      assert.isNull(yield* search.searchThreadMessages({ threadId: archived, query: "brass" }));
+      assert.isNull(
+        yield* search.searchThreadMessages({ threadId: ThreadId.make("missing"), query: "brass" }),
+      );
     }),
   );
 });

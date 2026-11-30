@@ -33,6 +33,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
+import { unansweredAfterLastAttempt } from "./StopOutcome.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -326,6 +327,12 @@ export const layerExecutor: Layer.Layer<
                     ),
                   () => Effect.succeed({ unresponsive: false, outcome: undefined } as const),
                 ),
+                Effect.tapError(() => {
+                  const unanswered = unansweredAfterLastAttempt(effect, request, willRetry);
+                  return unanswered === undefined
+                    ? Effect.void
+                    : threads.dispatch(unanswered).pipe(Effect.ignore);
+                }),
                 Effect.andThen(({ unresponsive, outcome }) =>
                   unresponsive
                     ? threads.dispatch({
@@ -377,7 +384,7 @@ export const layerExecutor: Layer.Layer<
                   : { modelSelection: effect.request.modelSelection }),
               })
               .pipe(
-                Effect.tap(() =>
+                Effect.tap((accepted) =>
                   Effect.gen(function* () {
                     if (effect.request.type !== "provider-turn.steer") return;
                     const messageId = effect.request.messageId;
@@ -387,13 +394,33 @@ export const layerExecutor: Layer.Layer<
                       { messageIds: [effect.request.messageId] },
                     );
                     const message = projection.messages.find((row) => row.id === messageId);
-                    if (message?.delegatedCompletion === undefined) return;
-                    yield* threads.dispatch({
-                      type: "notification.delivery.accept",
-                      commandId: CommandId.make(`command:mailbox-accepted:${effect.id}`),
-                      threadId: effect.threadId,
-                      messageId: message.id,
-                    });
+                    if (message?.delegatedCompletion !== undefined) {
+                      return yield* threads.dispatch({
+                        type: "notification.delivery.accept",
+                        commandId: CommandId.make(`command:mailbox-accepted:${effect.id}`),
+                        threadId: effect.threadId,
+                        messageId: message.id,
+                      });
+                    }
+                    if (!accepted) return;
+                    yield* threads
+                      .dispatch({
+                        type: "message.steer.accept",
+                        commandId: CommandId.make(`command:steer-accepted:${effect.id}`),
+                        threadId: effect.threadId,
+                        messageId,
+                      })
+                      .pipe(
+                        // Retry only the record: failing the effect would steer a second time.
+                        // The command id makes a retry of a record that did commit a no-op.
+                        Effect.retry({ times: 3, schedule: Schedule.exponential("1 second") }),
+                        Effect.catch((cause) =>
+                          Effect.logWarning(
+                            "orchestration-v2.effect-worker.steer-acceptance-unrecorded",
+                            { threadId: effect.threadId, messageId, cause },
+                          ),
+                        ),
+                      );
                   }),
                 ),
                 Effect.catch((error) =>
@@ -463,18 +490,23 @@ export const layerExecutor: Layer.Layer<
                           : { linkedSender: message.linkedSender }),
                       })
                       .pipe(
-                        // A disabled instance cannot retry this completed turn; its result stands.
+                        // A disabled instance cannot take the message; show that it was not sent.
                         Effect.catchTags({
                           ThreadManagementProviderInstanceDisabledError: (disabledError) =>
-                            Effect.logInfo(
-                              "orchestration-v2.effect-worker.steer-follow-up-disabled",
-                              {
-                                threadId: effect.threadId,
-                                messageId: message.id,
-                                projectId: disabledError.projectId,
-                                instanceId: disabledError.instanceId,
+                            threads.dispatch({
+                              type: "message.delivery.fail",
+                              commandId: CommandId.make(
+                                `command:steer-follow-up-failed:${effect.id}`,
+                              ),
+                              threadId: effect.threadId,
+                              messageId: message.id,
+                              failure: {
+                                class: "validation_error",
+                                message: `${disabledError.instanceId} is turned off for this project, so this message was not sent. Turn it on in Settings, then send the message again.`,
+                                code: "provider_instance_disabled",
+                                retryable: false,
                               },
-                            ),
+                            }),
                         }),
                       );
                   }),
@@ -736,6 +768,35 @@ export const layerExecutor: Layer.Layer<
                 kind: effect.request.kind,
               })
               .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestrationEffectExecutionError({
+                      effectId: effect.id,
+                      effectType: effect.request.type,
+                      cause,
+                    }),
+                ),
+              );
+          case "conversation-recovery.summarize":
+            return providerTurnStart
+              .prepareFreshConversation({
+                threadId: effect.threadId,
+                requestId: effect.commandId,
+                throughRunOrdinal: effect.request.throughRunOrdinal,
+              })
+              .pipe(
+                Effect.flatMap((prepared) =>
+                  prepared === undefined
+                    ? Effect.void
+                    : threads.dispatch({
+                        type: "thread.conversation.summary.record",
+                        commandId: CommandId.make(`${effect.commandId}:summary-record`),
+                        threadId: effect.threadId,
+                        requestId: effect.commandId,
+                        prepared,
+                      }),
+                ),
+                Effect.asVoid,
                 Effect.mapError(
                   (cause) =>
                     new OrchestrationEffectExecutionError({

@@ -2842,7 +2842,7 @@ describe("orchestration v2 provider switching", () => {
         const deliveredHistory = native ? yield* encodeJson(history) : delivered.text;
         assert.include(deliveredHistory, originalPrompt);
         assert.include(deliveredHistory, partialResponse);
-        assert.include(deliveredHistory, `run-status=${status}`);
+        assert.include(deliveredHistory, `[run ${sourceOrdinal}, user, ${status}]`);
         if (native) {
           assert.equal(delivered.text, "Continue");
           assert.notInclude(deliveredHistory, '"text":"Continue"');
