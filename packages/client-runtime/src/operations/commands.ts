@@ -9,11 +9,13 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CheckpointUnavailableError,
   WS_METHODS,
+  type BotId,
   type ChatAttachment,
   MessageId,
   type ModelSelection,
   type NodeId,
   type OrchestrationV2Command,
+  type OrchestrationV2ConversationRecoveryMode,
   type OrchestrationV2CreationSource,
   type PlanId,
   type ProjectId,
@@ -68,6 +70,8 @@ export interface CreateProjectInput extends CommandMetadata {
   readonly defaultModelSelection?: ModelSelection | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  /** Only for servers with the `projectAreas` capability; older ones drop it. */
+  readonly area?: string | null;
 }
 
 export interface UpdateProjectInput extends CommandMetadata {
@@ -87,6 +91,7 @@ export interface UpdateProjectInput extends CommandMetadata {
   readonly untrackFolders?: ReadonlyArray<string>;
   readonly pinned?: boolean;
   readonly archived?: boolean;
+  readonly area?: string | null;
 }
 
 export interface DeleteProjectInput extends CommandMetadata {
@@ -185,6 +190,8 @@ interface StartThreadBootstrap {
     readonly branch: string | null;
     readonly worktreePath: string | null;
     readonly createdAt: string;
+    /** Starts a conversation with this Bot; needs the server's `botConversations` capability. */
+    readonly botId?: BotId;
   };
   readonly prepareWorktree?: {
     readonly requireWorktree?: boolean;
@@ -248,6 +255,10 @@ export interface RevertThreadCheckpointInput extends ThreadCommandInput {
   readonly checkpointId?: string;
   readonly scopeId?: string;
   readonly turnCount?: number;
+}
+
+export interface RecoverThreadConversationInput extends ThreadCommandInput {
+  readonly mode: OrchestrationV2ConversationRecoveryMode;
 }
 
 export type StopThreadSessionInput = ThreadCommandInput;
@@ -447,6 +458,7 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly defaultModelSelection?: ModelSelection | null;
         readonly scripts?: ReadonlyArray<ProjectScript>;
         readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+        readonly area?: string | null;
       }
     | {
         readonly type: "project.update";
@@ -459,6 +471,7 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
         readonly trackFolders?: ReadonlyArray<ProjectTrackedFolder>;
         readonly untrackFolders?: ReadonlyArray<string>;
+        readonly area?: string | null;
       }
     | {
         readonly type: "project.delete";
@@ -487,6 +500,7 @@ export const createProject = Effect.fn("EnvironmentCommands.createProject")(func
       : { defaultModelSelection: input.defaultModelSelection }),
     ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
     ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
+    ...(input.area == null ? {} : { area: input.area }),
   });
 });
 
@@ -514,6 +528,7 @@ export const updateProject = Effect.fn("EnvironmentCommands.updateProject")(func
     ...(input.untrackFolders === undefined ? {} : { untrackFolders: input.untrackFolders }),
     ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
     ...(input.archived === undefined ? {} : { archived: input.archived }),
+    ...(input.area === undefined ? {} : { area: input.area }),
   });
 });
 
@@ -883,6 +898,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ...(context ? { context } : {}),
         attachments,
       },
+      ...(bootstrap?.botId === undefined ? {} : { botId: bootstrap.botId }),
     });
     return yield* resend ? resendAfterSocketLoss(launch) : launch;
   }
@@ -1136,6 +1152,17 @@ export const revertThreadCheckpoint = Effect.fn("EnvironmentCommands.revertThrea
       threadId: input.threadId,
       scopeId: checkpoint.scopeId,
       checkpointId: checkpoint.id,
+    });
+  },
+);
+
+export const recoverThreadConversation = Effect.fn("EnvironmentCommands.recoverThreadConversation")(
+  function* (input: RecoverThreadConversationInput) {
+    return yield* dispatch({
+      type: "thread.conversation.recover",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      mode: input.mode,
     });
   },
 );
