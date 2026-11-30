@@ -74,7 +74,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
-import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import { layerNoBotOwners, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
@@ -85,6 +85,7 @@ const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+  Layer.provide(layerNoBotOwners),
 );
 
 describe("OrchestratorMcpService", () => {
@@ -2332,6 +2333,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               resolveCommit: ({ cwd }) => Effect.fail(notARepository(cwd)),
             }),
           ),
+          Layer.provide(layerNoBotOwners),
           Layer.provide(dependencies),
         );
         yield* Effect.gen(function* () {
@@ -2448,7 +2450,14 @@ describe("OrchestratorMcpService provider resolution", () => {
             "release",
             "the child's workspace names only the parent's commit, so other repositories fall back to their default branch",
           );
-        }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
+        }).pipe(
+          Effect.provide(
+            OrchestratorMcpService.layer.pipe(
+              Layer.provide(layerNoBotOwners),
+              Layer.provide(dependencies),
+            ),
+          ),
+        );
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -2660,6 +2669,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             }),
           ),
           Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+          Layer.provide(layerNoBotOwners),
         );
 
         yield* Effect.gen(function* () {
@@ -2798,6 +2808,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           const started = yield* service.createThreads(scope, withPrompt);
           assert.equal(started.threads[0]?.threadId, child.threadId);
           const before = yield* orchestrator.getThreadProjection(child.threadId);
+          assert.equal(before.thread.createdByThreadId, parentThreadId);
           assert.deepEqual(before.runs[0]?.modelSelection, selection);
           assert.equal(before.messages.length, 1);
           const empty = yield* service.createThreads(scope, {
@@ -3388,6 +3399,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     ) =>
       OrchestratorMcpService.layer.pipe(
         Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
+        Layer.provide(layerNoBotOwners),
         Layer.provide(
           Layer.mock(GitVcsDriver.GitVcsDriver)({
             resolvePrimaryRemoteName: () => Effect.succeed("origin"),
@@ -3597,6 +3609,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       OrchestratorMcpService.layer.pipe(
         Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
         Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)(git)),
+        Layer.provide(layerNoBotOwners),
         Layer.provide(
           Layer.mergeAll(
             NodeServices.layer,
