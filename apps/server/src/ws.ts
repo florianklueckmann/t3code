@@ -241,6 +241,7 @@ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ManagedProviders from "./policy/managedProviders.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import * as WsFork from "./wsFork.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
@@ -2073,6 +2074,7 @@ export const layerWsRpc = (
       // The service's messages are built from its own attributes, so they are safe to send.
       const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
         new WorkflowRequestError({ message: error.message });
+      const fork = yield* WsFork.make;
       const secretRequests = yield* SecretRequests.SecretRequests;
       const feedbackStore = yield* FeedbackStore.FeedbackStore;
       const guestShares = yield* GuestShareService.GuestShareService;
@@ -2573,6 +2575,7 @@ export const layerWsRpc = (
             onNone: () => ({}),
             onSome: (root) => ({ scratchWorkspaceRoot: root }),
           }),
+          botHomesRoot: fork.botHomesRoot,
           newProjectsRoot: managedFolders.namedProjectsRoot,
           ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
           serverTime: DateTime.formatIso(yield* DateTime.now),
@@ -2993,7 +2996,8 @@ export const layerWsRpc = (
             Effect.andThen(
               startup
                 .enqueueCommand(
-                  threadLaunch.resolveClientWorkspaceStrategy(input).pipe(
+                  fork.prepareLaunch(input).pipe(
+                    Effect.flatMap(threadLaunch.resolveClientWorkspaceStrategy),
                     Effect.tap((workspaceStrategy) =>
                       threadLaunch.checkWorktreeBase({
                         commandId: input.commandId,
@@ -3034,6 +3038,7 @@ export const layerWsRpc = (
                             }),
                         createdBy: "user",
                         creationSource: input.creationSource ?? "web",
+                        ...(input.botId === undefined ? {} : { botId: input.botId }),
                       }),
                     ),
                     Effect.provide(intakeContext),
@@ -3214,6 +3219,7 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.rotateWebhookToken(input)),
           ),
+        ...fork.handlers,
         [WS_METHODS.guestShareCreate]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(guestShares.create(input)),
@@ -3892,6 +3898,7 @@ export const layerWsRpc = (
                   title: project.title,
                   workspaceRoot: project.workspaceRoot,
                   createWorkspaceRootIfMissing: true,
+                  ...(project.area === undefined ? {} : { area: project.area }),
                 })
                 .pipe(
                   Effect.asVoid,
@@ -4042,7 +4049,9 @@ export const layerWsRpc = (
                 new ProjectMutationError({
                   commandId: mutation.commandId,
                   message:
-                    cause._tag === "ProjectNotEmptyError" || cause._tag === "ProjectInvalidError"
+                    cause._tag === "ProjectNotEmptyError" ||
+                    cause._tag === "ProjectInvalidError" ||
+                    cause._tag === "ProjectBotAttachedError"
                       ? cause.message
                       : "Failed to mutate project.",
                   cause,

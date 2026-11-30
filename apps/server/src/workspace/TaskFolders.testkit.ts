@@ -88,6 +88,7 @@ export const layerTaskFoldersWithGit = (
     scripts: [],
     pinnedAt: null,
     archivedAt: null,
+    area: null,
     createdAt: "2026-06-21T00:00:00.000Z",
     updatedAt: "2026-06-21T00:00:00.000Z",
     deletedAt: null,

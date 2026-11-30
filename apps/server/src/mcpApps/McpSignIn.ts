@@ -44,6 +44,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { parseCredentialDestination } from "../mcp/mcpUpstreamDestination.ts";
 import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 
 /**
@@ -101,6 +102,7 @@ const isSignInError = Schema.is(ProviderMcpSignInError);
 const make = Effect.gen(function* () {
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const runtimePolicies = yield* RuntimePolicy.RuntimePolicyV2;
 
   const gateway = yield* Effect.serviceOption(McpGateway.McpGateway);
   const oauth = yield* Effect.serviceOption(McpClientOAuth.McpClientOAuth);
@@ -296,7 +298,15 @@ const make = Effect.gen(function* () {
     if (runtime.mcpSignIn === undefined) {
       return yield* fail(input.server, "This agent can't sign MCP servers in from T3 Code.");
     }
-    return { providerThread, mcpSignIn: runtime.mcpSignIn };
+    // A provider may load the thread to sign in; the shared session's policy is not this thread's.
+    const runtimePolicy = yield* runtimePolicies.resolve({
+      thread: projection.thread,
+      modelSelection: projection.thread.modelSelection,
+    });
+    return {
+      target: { providerThread, runtimePolicy, server: input.server },
+      mcpSignIn: runtime.mcpSignIn,
+    };
   });
 
   /** Adapter and lookup failures can echo URLs or tokens, so callers see only a generic line. */
@@ -331,12 +341,9 @@ const make = Effect.gen(function* () {
         const native = yield* resolve(input).pipe(Effect.option);
         if (Option.isNone(native)) return yield* fail(input.server, started.failure.detail);
       }
-      const { providerThread, mcpSignIn } = yield* resolve(input);
+      const { target: agentTarget, mcpSignIn } = yield* resolve(input);
       owners.set(key, { owner: "agent" });
-      const { authorizationUrl } = yield* mcpSignIn.start({
-        providerThread,
-        server: input.server,
-      });
+      const { authorizationUrl } = yield* mcpSignIn.start(agentTarget);
       if (authorizationUrl === null) yield* restoreNotice(input.server);
       return {
         authorizationUrl,
@@ -392,7 +399,7 @@ const make = Effect.gen(function* () {
     if (Option.isNone(live)) return;
     const reconnect = live.value.mcpSignIn.reconnect;
     if (reconnect === undefined) return yield* reopenThroughGateway(input);
-    yield* reconnect({ providerThread: live.value.providerThread, server: input.server });
+    yield* reconnect({ providerThread: live.value.target.providerThread, server: input.server });
   });
 
   const complete = Effect.fn("McpSignIn.complete")(
@@ -417,9 +424,9 @@ const make = Effect.gen(function* () {
         yield* connectSignedIn(input);
         return { signedInAt: DateTime.formatIso(yield* DateTime.now) };
       }
-      const { providerThread, mcpSignIn } = yield* resolve(input);
+      const { target, mcpSignIn } = yield* resolve(input);
       yield* mcpSignIn.complete({
-        providerThread,
+        providerThread: target.providerThread,
         server: input.server,
         callbackUrl: input.callbackUrl,
       });
