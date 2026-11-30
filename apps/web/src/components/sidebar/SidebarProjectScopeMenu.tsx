@@ -20,6 +20,7 @@ import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
 import { shortcutLabelForCommand } from "~/keybindings";
 import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
+import type { SidebarAreaScope } from "~/uiStateStore";
 import { ProjectRowActions } from "../ProjectComboboxRow";
 import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -36,6 +37,7 @@ import {
   ComboboxTrigger,
 } from "../ui/combobox";
 import { TooltipScrollDismissArea } from "../ui/tooltip";
+import * as Fork from "./SidebarFork";
 import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
 
 const ALL_PROJECTS_SCOPE_VALUE = "all";
@@ -75,6 +77,11 @@ export interface SidebarProjectScopeMenuProps {
   readonly onToggleProjectScopeKey: (key: string) => void;
   readonly onOpenProjectSettings: (projectGroup: SidebarProjectSnapshot) => void;
   readonly onOpenAddProject: () => void;
+  readonly areaItems: readonly Fork.SidebarScopeItem[];
+  readonly areaScope: SidebarAreaScope | null;
+  readonly areaScopeKey: string | null;
+  readonly areaButton: ReturnType<typeof Fork.useSidebarAreaScopeButton>;
+  readonly onSelectArea: (area: string | null) => void;
 }
 
 /**
@@ -93,6 +100,11 @@ export function SidebarProjectScopeMenu({
   onToggleProjectScopeKey,
   onOpenProjectSettings,
   onOpenAddProject,
+  areaItems,
+  areaScope,
+  areaScopeKey,
+  areaButton,
+  onSelectArea,
 }: SidebarProjectScopeMenuProps) {
   const gt = useGT();
   const [menuState, dispatchMenu] = useReducer(reduceSidebarProjectScopeMenuState, {
@@ -112,8 +124,10 @@ export function SidebarProjectScopeMenu({
   const baseKeys: readonly string[] = [
     ADD_PROJECT_SCOPE_ITEM_VALUE,
     ALL_PROJECTS_SCOPE_VALUE,
+    ...areaItems.map((item) => item.value),
     ...scopeGroups.map((project) => project.projectKey),
   ];
+  const areaItemByKey = new Map(areaItems.map((item) => [item.value, item] as const));
   const projectGroupByScopeKey: ReadonlyMap<string, SidebarProjectSnapshot> = hasPopupContent
     ? new Map(scopeGroups.map((project) => [project.projectKey, project] as const))
     : EMPTY_PROJECT_GROUP_MAP;
@@ -125,14 +139,15 @@ export function SidebarProjectScopeMenu({
     ? new Set(projectScopeKeys)
     : EMPTY_STRING_SET;
 
+  const selectedScopeKey = areaScopeKey ?? projectScopeKeys[0];
   const selectedKey =
     projectScopeKeys.length > 1
       ? null
-      : (orderedKeys.find((key) => key === (projectScopeKeys[0] ?? ALL_PROJECTS_SCOPE_VALUE)) ??
+      : (orderedKeys.find((key) => key === (selectedScopeKey ?? ALL_PROJECTS_SCOPE_VALUE)) ??
         ALL_PROJECTS_SCOPE_VALUE);
 
   const initialSelectedIndex =
-    hasPopupContent && projectScopeKeys.length > 0 ? orderedKeys.indexOf(projectScopeKeys[0]!) : -1;
+    hasPopupContent && selectedScopeKey !== undefined ? orderedKeys.indexOf(selectedScopeKey) : -1;
 
   const normalizedQuery = hasPopupContent ? menuState.query.trim().normalize("NFC") : "";
   const filteredKeys: readonly string[] =
@@ -141,6 +156,10 @@ export function SidebarProjectScopeMenu({
       : orderedKeys.filter((key) => {
           if (key === ALL_PROJECTS_SCOPE_VALUE || key === ADD_PROJECT_SCOPE_ITEM_VALUE) {
             return false;
+          }
+          const areaItem = areaItemByKey.get(key);
+          if (areaItem !== undefined) {
+            return baseFilter.contains(areaItem.label.normalize("NFC"), normalizedQuery);
           }
           const project = projectGroupByScopeKey.get(key);
           return (
@@ -152,7 +171,7 @@ export function SidebarProjectScopeMenu({
   const labelForKey = (key: string) => {
     if (key === ADD_PROJECT_SCOPE_ITEM_VALUE) return gt`Add project`;
     if (key === ALL_PROJECTS_SCOPE_VALUE) return gt`All projects`;
-    return projectGroupByScopeKey.get(key)?.displayName ?? key;
+    return areaItemByKey.get(key)?.label ?? projectGroupByScopeKey.get(key)?.displayName ?? key;
   };
 
   const pinShortcutLabel = hasPopupContent
@@ -177,7 +196,10 @@ export function SidebarProjectScopeMenu({
       onOpenAddProject();
       return;
     }
-    if (key === ALL_PROJECTS_SCOPE_VALUE) {
+    const areaItem = areaItemByKey.get(key);
+    if (areaItem !== undefined) {
+      onSelectArea(areaItem.area ?? null);
+    } else if (key === ALL_PROJECTS_SCOPE_VALUE) {
       onSetProjectScopeKeys([]);
     } else {
       onSetProjectScopeKeys([key]);
@@ -186,6 +208,7 @@ export function SidebarProjectScopeMenu({
 
   const listExtraData = {
     projectScopeKeys,
+    areaScope,
     showProjectEnvironments,
     primaryEnvironmentId,
     environmentMachineById,
@@ -226,6 +249,7 @@ export function SidebarProjectScopeMenu({
         if (
           key !== ADD_PROJECT_SCOPE_ITEM_VALUE &&
           key !== ALL_PROJECTS_SCOPE_VALUE &&
+          !areaItemByKey.has(key) &&
           eventDetails.event instanceof MouseEvent &&
           eventDetails.event.shiftKey
         ) {
@@ -247,10 +271,13 @@ export function SidebarProjectScopeMenu({
                   }}`
                 : gt`Projects`
             }
+            {...areaButton.props}
           />
         }
       >
-        {scopedProjectGroups.length > 1 ? (
+        {areaButton.badge !== null ? (
+          areaButton.badge
+        ) : scopedProjectGroups.length > 1 ? (
           <span className="flex shrink-0">
             {scopedProjectGroups.slice(0, 2).map((project, index) => (
               <span
@@ -360,9 +387,15 @@ export function SidebarProjectScopeMenu({
               );
             }
             const project = projectGroupByScopeKey.get(key) ?? null;
-            const isSelected = project
+            const areaItem = areaItemByKey.get(key);
+            const isListSelected = project
               ? projectScopeKeySet.has(key)
               : projectScopeKeys.length === 0;
+            const isSelected = Fork.isScopeItemSelected(
+              areaItem ?? { value: key, label },
+              areaScope,
+              isListSelected,
+            );
             return (
               <ComboboxItem
                 key={key}
@@ -386,6 +419,8 @@ export function SidebarProjectScopeMenu({
                       className="size-4 shrink-0"
                       defer
                     />
+                  ) : areaItem !== undefined ? (
+                    <Fork.AreaScopeIcon className="size-4 shrink-0" />
                   ) : (
                     <FolderIcon className="size-4 shrink-0" />
                   )}

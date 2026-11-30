@@ -4,11 +4,11 @@ import {
   isThreadWorking as isSidebarThreadWorking,
   sortInboxThreadsByReturn,
 } from "@t3tools/client-runtime/state/thread-inbox";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-settled";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import { AsyncResult } from "effect/reactivity";
 import {
-  hasUnseenCompletion,
   resolveThreadListStatus,
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";

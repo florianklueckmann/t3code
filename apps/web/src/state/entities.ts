@@ -17,7 +17,9 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 import {
   arrayElementsEqual,
+  parseProjectKey,
   parseThreadKey,
+  projectKey,
   threadKey,
 } from "@t3tools/client-runtime/state/entities";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts";
@@ -421,6 +423,13 @@ export function readEnvironmentThreadGroupsEnabled(environmentId: EnvironmentId)
   );
 }
 
+export function readEnvironmentSupportsConversationRecovery(environmentId: EnvironmentId): boolean {
+  return (
+    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+      .threadConversationRecovery === true
+  );
+}
+
 export function readEnvironmentThreadRefs(
   environmentId: EnvironmentId,
 ): ReadonlyArray<ScopedThreadRef> {
@@ -494,6 +503,48 @@ const relationshipShellsAtomFamily = Atom.family((key: string) => {
     return next;
   }).pipe(Atom.withLabel(`web-thread-relationship-shells:${key}`));
 });
+
+const THREAD_KEY_LIST_SEPARATOR = "\n";
+
+const quietThreadShellsByKeysAtomFamily = Atom.family((keys: string) => {
+  const refs = keys === "" ? [] : keys.split(THREAD_KEY_LIST_SEPARATOR).map(parseThreadKey);
+  let previous: ReadonlyArray<EnvironmentThreadShell | null> = [];
+  return Atom.make((get) => {
+    const next = refs.map((ref) => get(environmentThreadShells.quietThreadShellAtom(ref)));
+    if (arrayElementsEqual(previous, next)) return previous;
+    previous = next;
+    return next;
+  }).pipe(Atom.withLabel(`web-quiet-thread-shells-by-keys:${keys}`));
+});
+
+const projectsByKeysAtomFamily = Atom.family((keys: string) => {
+  const refs = keys === "" ? [] : keys.split(THREAD_KEY_LIST_SEPARATOR).map(parseProjectKey);
+  let previous: ReadonlyArray<EnvironmentProject | null> = [];
+  return Atom.make((get) => {
+    const next = refs.map((ref) => get(environmentProjects.projectAtom(ref)));
+    if (arrayElementsEqual(previous, next)) return previous;
+    previous = next;
+    return next;
+  }).pipe(Atom.withLabel(`web-projects-by-keys:${keys}`));
+});
+
+/** A few known projects in `refs` order, hidden Bot projects included, which lists leave out. */
+export function useProjectsByRefs(
+  refs: ReadonlyArray<ScopedProjectRef>,
+): ReadonlyArray<EnvironmentProject | null> {
+  return useAtomValue(
+    projectsByKeysAtomFamily(refs.map(projectKey).join(THREAD_KEY_LIST_SEPARATOR)),
+  );
+}
+
+/** Quiet shells of a few known threads, in `refs` order, without subscribing to the rest. */
+export function useQuietThreadShellsByRefs(
+  refs: ReadonlyArray<ScopedThreadRef>,
+): ReadonlyArray<EnvironmentThreadShell | null> {
+  return useAtomValue(
+    quietThreadShellsByKeysAtomFamily(refs.map(threadKey).join(THREAD_KEY_LIST_SEPARATOR)),
+  );
+}
 
 export function useThreadRelationshipShells(
   ref: ScopedThreadRef,

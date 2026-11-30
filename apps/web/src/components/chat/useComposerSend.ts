@@ -1622,6 +1622,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,
                       ...(sendGroup ? { group: sendGroup } : {}),
+                      ...(draftThread?.botId === undefined ? {} : { botId: draftThread.botId }),
                     },
                   }
                 : {

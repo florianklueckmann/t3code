@@ -3,7 +3,7 @@ import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { fileDisplayName, foldSearchText } from "@t3tools/shared/path";
 import { CheckIcon, ChevronDownIcon, FolderIcon, LayersIcon } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
 
 import {
   handleHighlightedPinKeyDown,
@@ -72,6 +72,15 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/about",
 ]);
 
+/** Pages whose records belong to one environment, mapped to the label before its picker. */
+export const SETTINGS_ENVIRONMENT_ONLY_PATHS: ReadonlyMap<string, string | Msg> = new Map([
+  ["/settings/bots", msg({ context: "followed by an environment menu" })`Bots on`],
+  [
+    "/settings/mcp-connections",
+    msg({ context: "followed by an environment menu" })`MCP connections on`,
+  ],
+]);
+
 interface SettingsScopeMenuProps {
   readonly value: SettingsScopeSearch;
   readonly groups: readonly SidebarProjectSnapshot[];
@@ -84,6 +93,7 @@ export function SettingsScopeSentence() {
   const scope = useOptionalSettingsScope();
   const pathname = useRenderedSettingsPathname();
   const { environments } = useEnvironments();
+  const messages = useMessages();
   if (scope === null || SETTINGS_DEVICE_ONLY_PATHS.has(pathname)) return null;
   const props: SettingsScopeMenuProps = {
     value: scope.search,
@@ -92,6 +102,15 @@ export function SettingsScopeSentence() {
     environments,
     onChange: scope.selectScope,
   };
+  const environmentOnlyLabel = SETTINGS_ENVIRONMENT_ONLY_PATHS.get(pathname);
+  if (environmentOnlyLabel !== undefined) {
+    return (
+      <p className="flex min-w-0 items-center gap-1.5 px-3 text-sm text-muted-foreground sm:px-4">
+        <span className="shrink-0">{messages(environmentOnlyLabel)}</span>
+        <EnvironmentScopeMenu {...props} />
+      </p>
+    );
+  }
   const group = scope.groups.find((candidate) => candidate.projectKey === scope.search.project);
   const hasCheckouts = group ? settingsScopeCheckoutChoices(group, scope.search).length > 0 : false;
   const project = <ProjectScopeMenu {...props} />;
