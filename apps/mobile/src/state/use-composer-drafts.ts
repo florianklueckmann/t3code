@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-react-native";
 import { m } from "../i18n/messages";
 import {
+  BotId as BotIdSchema,
   EnvironmentId as EnvironmentIdSchema,
   ModelSelection as ModelSelectionSchema,
   ComposerContextId,
@@ -14,6 +15,7 @@ import {
   ProviderInteractionMode as ProviderInteractionModeSchema,
   ProviderOptionSelection as ProviderOptionSelectionSchema,
   RuntimeMode as RuntimeModeSchema,
+  type BotId,
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
@@ -464,6 +466,15 @@ export interface ComposerDraftProject {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly createdAt: string;
+  /** The draft starts a conversation with this Bot, in one of its projects. */
+  readonly botId?: BotId;
+}
+
+/** Where a new-task draft starts; with `botId`, a conversation with that Bot. */
+export interface NewTaskDraftTarget {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly botId?: BotId;
 }
 
 export interface ComposerDraftContent {
@@ -516,6 +527,7 @@ const ComposerDraftProjectSchema = Schema.Struct({
   environmentId: EnvironmentIdSchema,
   projectId: ProjectIdSchema,
   createdAt: Schema.String,
+  botId: Schema.optional(BotIdSchema),
 });
 
 // Recovery can exceed send limits; keep payloads reloadable and let send guards request trimming.
@@ -2069,15 +2081,13 @@ export function removeComposerDraftsForEnvironment(
   );
 }
 
-export function createNewTaskDraft(project: {
-  readonly environmentId: EnvironmentId;
-  readonly projectId: ProjectId;
-}): string {
+export function createNewTaskDraft(project: NewTaskDraftTarget): string {
   const draftKey = newTaskDraftKey(newDraftId());
   const stamp: ComposerDraftProject = {
     environmentId: project.environmentId,
     projectId: project.projectId,
     createdAt: new Date().toISOString(),
+    ...(project.botId === undefined ? {} : { botId: project.botId }),
   };
   updateComposerDrafts((current) => ({
     ...current,
@@ -2086,9 +2096,10 @@ export function createNewTaskDraft(project: {
   return draftKey;
 }
 
+/** Restamps a draft; a target without `botId` makes a Bot conversation an ordinary draft. */
 export function retargetNewTaskDraft(
   draftKey: string,
-  project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
+  project: NewTaskDraftTarget,
   options?: { readonly keepPullRequestWorkspace?: boolean },
 ): void {
   updateComposerDrafts((current) => {
@@ -2097,7 +2108,8 @@ export function retargetNewTaskDraft(
     if (
       stamp !== undefined &&
       stamp.environmentId === project.environmentId &&
-      stamp.projectId === project.projectId
+      stamp.projectId === project.projectId &&
+      stamp.botId === project.botId
     ) {
       return current;
     }
@@ -2124,6 +2136,7 @@ export function retargetNewTaskDraft(
           environmentId: project.environmentId,
           projectId: project.projectId,
           createdAt: stamp?.createdAt ?? new Date().toISOString(),
+          ...(project.botId === undefined ? {} : { botId: project.botId }),
         },
       },
     };

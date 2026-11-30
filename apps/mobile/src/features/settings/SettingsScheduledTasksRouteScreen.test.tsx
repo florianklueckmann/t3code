@@ -148,6 +148,7 @@ vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.ups
 vi.mock("../../state/queries", () => ({
   usePaginatedBranches: () => ({ refs: [], data: null, error: null }),
 }));
+vi.mock("./bot-editor", () => ({ startBotEditor: vi.fn() }));
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { editDraft } from "./scheduledTaskDraft";

@@ -63,6 +63,7 @@ import { useViewabilityAmount, type LegendListRef } from "@legendapp/list/react-
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
 import {
+  automaticCompactionOf,
   IDLE_COMPACTING_LABELS,
   resolveUserMessageFileCards,
   resolveUserMessagePresentation,
@@ -71,7 +72,6 @@ import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thr
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
   AuthFilesystemReadScope,
-  idleCompactionOf,
   isOrchestrationV2WorkActive,
   type OrchestrationMessageContext,
   ThreadId,
@@ -1781,6 +1781,7 @@ function ThreadAutomationMessageRow(props: {
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly scheduledTaskId: ScheduledTaskId | undefined;
+  readonly title: string | undefined;
   readonly timestampLabel: string;
   readonly expanded: boolean;
   readonly onToggle: () => void;
@@ -1802,7 +1803,7 @@ function ThreadAutomationMessageRow(props: {
       : null,
   );
   const taskTitle = tasks.data?.tasks.find((task) => task.id === props.scheduledTaskId)?.title;
-  const summary = taskTitle ?? props.text.trim().split(/\r?\n/, 1)[0] ?? "";
+  const summary = taskTitle ?? props.title ?? props.text.trim().split(/\r?\n/, 1)[0] ?? "";
 
   return (
     <View className="mb-2 items-end">
@@ -2388,7 +2389,7 @@ function renderFeedEntry(
     if (isCompactionCommandFeedEntry(entry)) {
       // Stands in for the compaction item until the provider reports it.
       const active = props.unsettledTurnId !== null && message.runId === props.unsettledTurnId;
-      const reason = idleCompactionOf(message);
+      const reason = automaticCompactionOf(message);
       return (
         <ThreadContextDivider
           label={
@@ -2412,6 +2413,7 @@ function renderFeedEntry(
           text={presentation.text}
           context={message.context}
           scheduledTaskId={presentation.scheduledTaskId}
+          title={presentation.title}
           timestampLabel={props.formatMessageTime(message.createdAt)}
           expanded={props.expandedWorkRows[rowId] ?? false}
           onToggle={() => props.onToggleWorkRow(rowId, entry.id)}

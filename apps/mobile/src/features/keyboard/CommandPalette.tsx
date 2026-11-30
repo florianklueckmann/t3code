@@ -10,6 +10,12 @@ import {
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
+import {
+  activeBotConversations,
+  BOT_OWN_HOME_LABEL,
+  isBotOwnHome,
+  isBotOwnHomeThreadId,
+} from "@t3tools/client-runtime/bots";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts";
 import {
   foldSearchQuery,
@@ -83,6 +89,7 @@ import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
+import { useConnectedBots } from "../bots/bots-across-environments";
 
 const PALETTE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "commandPalette",
@@ -102,6 +109,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   environments: "desktopcomputer",
   usage: "chart.bar.xaxis",
   archive: "archivebox",
+  bots: "brain",
   files: "doc.text",
   terminal: "terminal",
   review: PullRequestGlyph.pullRequest,
@@ -306,6 +314,7 @@ export function CommandPalette(props: {
     triageEnvironmentId !== null &&
     serverConfigs.get(triageEnvironmentId)?.environment.capabilities.triage === true;
   const canShareWithGuest = useCanShareWithGuest(activeThreadRef?.environmentId ?? null);
+  const bots = useConnectedBots();
   const canMoveThreads = useCanMoveThreads(activeThreadRef?.environmentId ?? null);
   const canMoveWorkspace = useCanMoveThreadWorkspace(activeThreadRef?.environmentId ?? null);
   const contentMatchByKey = new Map(
@@ -374,6 +383,20 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsScheduledTasks"),
       },
       {
+        key: "bots",
+        kind: "action",
+        title: gt`Bots`,
+        searchTerms: ["bot", "assistant", "instructions"],
+        run: () => openSettings(navigation, "SettingsBots"),
+      },
+      {
+        key: "mcpConnections",
+        kind: "action",
+        title: gt`MCP connections`,
+        searchTerms: ["mcp", "tool", "account", "credentials"],
+        run: () => openSettings(navigation, "SettingsMcpConnections"),
+      },
+      {
         key: "usage",
         kind: "action",
         title: gt({ context: "command, opens usage settings" })`Usage`,
@@ -430,10 +453,16 @@ export function CommandPalette(props: {
       });
     }
     if (activeThreadRef) {
+      // A Bot's own Home has no project folder to browse, run or review.
+      const projectActions = isBotOwnHomeThreadId(activeThreadRef.threadId)
+        ? []
+        : ([
+            ["files", gt`Go to file`, ["open", "files", "browse", "search"]],
+            ["terminal", gt`Open terminal`, ["shell", "console"]],
+            ["review", gt`Review changes`, ["diff", "git", "pull request"]],
+          ] as const);
       const threadActions = [
-        ["files", gt`Go to file`, ["open", "files", "browse", "search"]],
-        ["terminal", gt`Open terminal`, ["shell", "console"]],
-        ["review", gt`Review changes`, ["diff", "git", "pull request"]],
+        ...projectActions,
         ["copyThreadReference", gt`Copy PR link or thread`, ["reference", "clipboard"]],
       ] as const;
       actions.push(
@@ -510,6 +539,38 @@ export function CommandPalette(props: {
             }),
         };
       });
+    // Listed with projects, so they show once a query matches instead of crowding the open palette.
+    const botItems: CommandPaletteItem[] = bots.flatMap(({ environmentId, bot }) =>
+      activeBotConversations([bot]).flatMap(({ context }) => {
+        const ownHome = isBotOwnHome(context);
+        const project = ownHome
+          ? undefined
+          : projectByKey.get(scopedProjectKey(environmentId, context.projectId));
+        const projectTitle = ownHome
+          ? BOT_OWN_HOME_LABEL
+          : (project?.title ?? gt({ context: "fallback for an unknown project name" })`project`);
+        return [
+          {
+            key: `bot:${scopedThreadKey(environmentId, context.homeThreadId)}`,
+            kind: "project" as const,
+            ...(project ? { project } : {}),
+            title: ownHome
+              ? gt`Open ${{ bot: bot.name }}`
+              : gt`Open ${{ bot: bot.name }} in ${{ project: projectTitle }}`,
+            detail: gt`Bot · ${{ environment: savedConnectionsById[environmentId]?.environmentLabel ?? environmentId }}`,
+            searchTerms: ["bot", bot.name, projectTitle],
+            run: () =>
+              selectDetail({
+                name: "Thread",
+                params: {
+                  environmentId: String(environmentId),
+                  threadId: String(context.homeThreadId),
+                },
+              }),
+          },
+        ];
+      }),
+    );
     const threadItems: CommandPaletteItem[] = filterSearchableThreads(threads).map((thread) => {
       const project = projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId));
       const environment =
@@ -542,11 +603,12 @@ export function CommandPalette(props: {
         (right.threadSearch ? threadRecentUse(right.threadSearch) : 0) -
         (left.threadSearch ? threadRecentUse(left.threadSearch) : 0),
     );
-    return [...actions, ...projectItems, ...threadItems];
+    return [...actions, ...botItems, ...projectItems, ...threadItems];
   }, [
     selectTab,
     activeThread,
     activeThreadRef,
+    bots,
     environments.length,
     canTriage,
     canShareWithGuest,

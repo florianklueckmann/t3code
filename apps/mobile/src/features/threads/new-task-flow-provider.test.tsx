@@ -114,6 +114,7 @@ vi.mock("../../state/workspace", () => ({
   useWorkspaceEnvironments: () => [],
 }));
 vi.mock("../../state/shell", () => ({ useEnvironmentShellReadiness: () => ({}) }));
+vi.mock("./use-bot-conversation-draft", () => ({ useBotConversationDraft: () => null }));
 vi.mock("../../lib/clock", () => ({ useNowMinuteMs: () => 0 }));
 vi.mock("../../lib/appState", () => ({
   subscribeAppActive: (onActive: () => void) => {
