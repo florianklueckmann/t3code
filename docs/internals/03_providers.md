@@ -107,5 +107,20 @@ Traps that have broken multiple adapters:
   settle open tool calls, subagents, and pending requests.
 - **Usage limits.** Classify quota/rate-limit errors as `usage_limit` (with reset time when
   available) rather than generic failures.
+- **Application instructions arrive on every turn.** `applicationInstructions` on the turn input is
+  trusted, user-configured text, such as a Bot's, read fresh for each turn. Deliver it as
+  instructions on that turn, not as quoted context and not only at session start, or edits stop
+  reaching resumed sessions. Where each copy stays in the conversation, an unchanged copy per turn
+  fills the context: `applicationInstructionParts` splits off the part that changes every turn,
+  and the lasting part needs resending only when it changed or the history may have lost it
+  (a new process, a compaction), as the Claude adapter does. Bots run only on the drivers in
+  [`BotProviderSupport`](../../apps/server/src/bots/BotProviderSupport.ts), and every thread of a
+  Bot's lineage on another driver is refused at turn start. A driver joins that list once its
+  adapter delivers these instructions, loads no MCP server but T3 Code's own for a Bot thread, and
+  refuses the sealed run modes and MCP grants it cannot enforce instead of ignoring them. The
+  read-only modes keep T3 Code's MCP server, whose writes the server refuses itself; the Bot-level
+  Home's mode (`readOnlyT3Bot`) must also let the tools in `READ_HOME_T3_TOOLS` run without an
+  approval prompt, because a provider that refuses MCP writes in a read-only turn would stop the
+  Home starting tasks and managing its routines.
 - **Symlinked workspaces.** Test symlinked paths (such as macOS `/tmp`); providers that compare
   canonical paths break if cwd handling disagrees.

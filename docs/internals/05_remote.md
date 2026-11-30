@@ -39,6 +39,22 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   layout command still runs only with a person's approval of its text, and for an agent only from
   a thread in Full access, both checked in
   [`TaskFolders`](../../apps/server/src/workspace/TaskFolders.ts) at every run.
+- **A Bot's work keeps the Bot's limits at any access.** The
+  sending server looks up the calling thread's Bot itself and sends it in
+  `T3-Bot-Origin`, so the Bot's agent can neither set nor drop it, and the
+  receiver reads it only from link sessions. It only narrows: a sender that
+  leaves it out gets what the link gets. Threads that request starts carry it as
+  `botOrigin` beside `linkOrigin`, as do forks it asks for, and
+  [`BotTurnContext`](../../apps/server/src/bots/BotTurnContext.ts) resolves any
+  line through such a thread to a Bot of another machine: Bot runtime policy with
+  no grants here, and no `t3_bot` or scheduled-task writes. The link's own
+  request is held to the same owner checks, since it has no thread to follow. A receiver that does not
+  advertise `botOrigin` would drop the header, so the sender gives a Bot's work
+  only reads and stops there, and it checks again when a lost session makes it
+  reconnect. A message a Bot sends into an existing ordinary thread there still
+  runs under that thread's own policy, as it would on one machine. This covers a
+  confused Bot, not a full-access agent that reads the link's token and calls the
+  peer itself.
 - **Namespace idempotency keys.** All callers on the linking side share one session on the receiving
   side, so idempotency keys must be hashed with the caller's namespace before forwarding.
 - **Clients read linked threads as standard thread streams.**
