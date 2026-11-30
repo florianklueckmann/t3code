@@ -1,3 +1,4 @@
+import * as BotRoutineStore from "../bots/persistence/BotRoutineStore.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no createHmac.
 import * as NodeCrypto from "node:crypto";
 
@@ -90,6 +91,7 @@ const withService = <A, E>(
     readonly service: ScheduledTaskService.ScheduledTaskService["Service"];
     readonly launches: Queue.Queue<LaunchInput>;
     readonly sql: SqlClient.SqlClient;
+    readonly routines: BotRoutineStore.BotRoutineStore["Service"];
     readonly secretsByRef: Map<string, string>;
   }) => Effect.Effect<A, E, never>,
   options: {
@@ -104,6 +106,7 @@ const withService = <A, E>(
     readonly gateForTask?: (input: LaunchInput) => Deferred.Deferred<void> | undefined;
     readonly relayHookBaseUrl?: string;
     readonly sql?: SqlClient.SqlClient;
+    readonly routines?: BotRoutineStore.BotRoutineStore["Service"];
     readonly workers?: Map<string, Effect.Effect<void>>;
     readonly policy?: ManagedPolicyDocument;
   } = {},
@@ -189,7 +192,8 @@ const withService = <A, E>(
     return yield* Effect.gen(function* () {
       const service = yield* ScheduledTaskService.ScheduledTaskService;
       const sql = yield* SqlClient.SqlClient;
-      return yield* body({ service, launches, sql, secretsByRef });
+      const routines = yield* BotRoutineStore.BotRoutineStore;
+      return yield* body({ service, launches, sql, secretsByRef, routines });
     }).pipe(
       Effect.provide(
         Layer.fresh(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))),
@@ -199,7 +203,10 @@ const withService = <A, E>(
     Effect.provide(
       options.sql === undefined
         ? SqlitePersistence.layerMemory
-        : Layer.succeed(SqlClient.SqlClient, options.sql),
+        : Layer.merge(
+            Layer.succeed(SqlClient.SqlClient, options.sql),
+            Layer.succeed(BotRoutineStore.BotRoutineStore, options.routines!),
+          ),
     ),
   );
 
@@ -349,7 +356,7 @@ it.effect("checks the configured signature and keeps the secret write-only", () 
 );
 
 it.effect("a policy without webhook tasks keeps existing ones but refuses saves and requests", () =>
-  withService(({ service, sql }) =>
+  withService(({ service, sql, routines }) =>
     Effect.gen(function* () {
       const { task } = yield* service.upsert(yield* webhookTaskInput());
       const timer = yield* webhookTaskInput({
@@ -393,6 +400,7 @@ it.effect("a policy without webhook tasks keeps existing ones but refuses saves 
           }),
         {
           sql,
+          routines,
           policy: {
             schemaVersion: 1,
             organization: "Example Corp",
@@ -562,7 +570,7 @@ it.effect("a signature can take the user's secret by ref, which works only once"
 
 it.effect("dedupes replay keys per task, persists them, and expires them after seven days", () =>
   withService(
-    ({ service, launches, sql }) =>
+    ({ service, launches, sql, routines }) =>
       Effect.gen(function* () {
         const schedule = { type: "webhook", dedupe: { replayKey: "{{headers.delivery-id}}" } };
         const { task } = yield* service.upsert(yield* webhookTaskInput({ schedule }));
@@ -584,7 +592,7 @@ it.effect("dedupes replay keys per task, persists them, and expires them after s
               const replay = yield* restarted.triggerWebhook(request);
               assert.equal(replay._tag === "accepted" && replay.outcome, "duplicate");
             }),
-          { sql, workers: new Map() },
+          { sql, routines, workers: new Map() },
         );
         yield* TestClock.adjust("7 days");
         const expired = yield* service.triggerWebhook(request);
@@ -683,7 +691,7 @@ it.effect.each([3])(
 it.effect("recovers a persisted coalescing window after restarting the service", () => {
   const workers = new Map<string, Effect.Effect<void>>();
   return withService(
-    ({ service, sql }) =>
+    ({ service, sql, routines }) =>
       Effect.gen(function* () {
         const { task } = yield* service.upsert(
           yield* webhookTaskInput({
@@ -708,7 +716,7 @@ it.effect("recovers a persisted coalescing window after restarting the service",
               assert.equal(yield* Queue.size(launches), 0);
               assert.equal((yield* sql`SELECT * FROM scheduled_task_webhook_pending`).length, 0);
             }),
-          { sql, workers: restartedWorkers },
+          { sql, routines, workers: restartedWorkers },
         );
       }),
     { workers },
@@ -741,6 +749,54 @@ it.effect("queue-full deliveries release replay keys so a later retry runs", () 
       { gate },
     );
   }),
+);
+
+it.effect(
+  "restarting after a coalesced launch before pending deletion does not launch or count it twice",
+  () => {
+    const workers = new Map<string, Effect.Effect<void>>();
+    return withService(
+      ({ service, sql, launches, routines }) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(
+            yield* webhookTaskInput({
+              schedule: {
+                type: "webhook",
+                dedupe: { coalesceKey: "{{body}}", coalesceWindowSeconds: 10 },
+              },
+            }),
+          );
+          const accepted = yield* service.triggerWebhook(requestFor(task));
+          yield* sql`CREATE TRIGGER fail_pending_delete BEFORE DELETE ON scheduled_task_webhook_pending BEGIN SELECT RAISE(FAIL,'crash after launch'); END`;
+          yield* TestClock.adjust("10 seconds");
+          yield* drainPendingDispatch(workers);
+          const launch = yield* Queue.take(launches);
+          assert.equal(
+            launch.commandId,
+            `scheduled-task:${task.id}:webhook:${accepted._tag === "accepted" && accepted.deliveryId}`,
+          );
+          assert.equal((yield* service.list()).tasks[0]!.runCount, 1);
+          assert.equal(
+            (yield* sql`SELECT * FROM scheduled_task_webhook_pending WHERE state = 'completed'`)
+              .length,
+            1,
+          );
+          yield* sql`DROP TRIGGER fail_pending_delete`;
+          const restartedWorkers = new Map<string, Effect.Effect<void>>();
+          yield* withService(
+            ({ service: restarted, launches: secondLaunches }) =>
+              Effect.gen(function* () {
+                yield* drainPendingDispatch(restartedWorkers);
+                assert.equal(yield* Queue.size(secondLaunches), 0);
+                assert.equal((yield* restarted.list()).tasks[0]!.runCount, 1);
+                assert.equal((yield* sql`SELECT * FROM scheduled_task_webhook_pending`).length, 0);
+              }),
+            { sql, routines, workers: restartedWorkers },
+          );
+        }),
+      { workers },
+    );
+  },
 );
 
 it.effect("guards bad-signature floods separately from valid run admission", () =>
@@ -822,6 +878,213 @@ it.effect("main retention keeps fifty runs and preserves filtered and dedupe buc
       ]);
     }),
   ),
+);
+
+it.effect(
+  "recovery finishes failed-window claim cleanup without counting the attempt twice",
+  () => {
+    const workers = new Map<string, Effect.Effect<void>>();
+    return withService(
+      ({ service, sql, launches, routines }) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(
+            yield* webhookTaskInput({
+              schedule: {
+                type: "webhook",
+                dedupe: {
+                  replayKey: "{{headers.delivery-id}}",
+                  coalesceKey: "{{body}}",
+                  coalesceWindowSeconds: 10,
+                },
+              },
+            }),
+          );
+          const request = (id: string) =>
+            requestFor(task, { headers: { "delivery-id": id }, relayDeliveryId: id });
+          yield* service.triggerWebhook(request("A"));
+          yield* service.triggerWebhook(request("B"));
+          yield* sql`CREATE TRIGGER fail_claim_cleanup BEFORE DELETE ON scheduled_task_webhook_relay_deliveries
+      BEGIN SELECT RAISE(FAIL, 'cleanup unavailable'); END`;
+          yield* TestClock.adjust("10 seconds");
+          yield* drainPendingDispatch(workers);
+          yield* Queue.take(launches);
+          assert.equal((yield* service.list()).tasks[0]!.runCount, 1);
+          assert.equal(
+            (yield* sql<{ state: string }>`SELECT state FROM scheduled_task_webhook_pending`)[0]!
+              .state,
+            "failed",
+          );
+          yield* sql`DROP TRIGGER fail_claim_cleanup`;
+          const restartedWorkers = new Map<string, Effect.Effect<void>>();
+          yield* withService(
+            ({ service: restarted, launches: restartedLaunches }) =>
+              Effect.gen(function* () {
+                yield* drainPendingDispatch(restartedWorkers);
+                assert.equal(yield* Queue.size(restartedLaunches), 0);
+                assert.equal((yield* restarted.list()).tasks[0]!.runCount, 1);
+                assert.equal((yield* sql`SELECT 1 FROM scheduled_task_webhook_pending`).length, 0);
+                assert.equal(
+                  (yield* sql`SELECT 1 FROM scheduled_task_webhook_replay_keys`).length,
+                  0,
+                );
+                assert.equal(
+                  (yield* sql`SELECT 1 FROM scheduled_task_webhook_relay_deliveries`).length,
+                  0,
+                );
+                const retry = yield* restarted.triggerWebhook(request("B"));
+                assert.equal(retry._tag === "accepted" && retry.outcome, "accepted");
+                yield* TestClock.adjust("10 seconds");
+                yield* drainPendingDispatch(restartedWorkers);
+                yield* Queue.take(restartedLaunches);
+                assert.equal((yield* restarted.list()).tasks[0]!.runCount, 2);
+              }),
+            { sql, routines, workers: restartedWorkers },
+          );
+        }),
+      { workers, failLaunches: { remaining: 1 } },
+    );
+  },
+);
+
+it.effect("dispatches an overdue window exactly once after its deadline passed while stopped", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const routines = yield* BotRoutineStore.BotRoutineStore;
+    const task = yield* withService(
+      ({ service, launches }) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(
+            yield* webhookTaskInput({
+              schedule: {
+                type: "webhook",
+                dedupe: { coalesceKey: "{{body}}", coalesceWindowSeconds: 10 },
+              },
+            }),
+          );
+          yield* service.triggerWebhook(requestFor(task));
+          assert.equal(yield* Queue.size(launches), 0);
+          return task;
+        }),
+      { sql, routines, workers: new Map() },
+    );
+    // The first service scope is closed before the deadline advances.
+    yield* TestClock.adjust("30 seconds");
+    const restartedWorkers = new Map<string, Effect.Effect<void>>();
+    yield* withService(
+      ({ service, launches }) =>
+        Effect.gen(function* () {
+          yield* drainPendingDispatch(restartedWorkers);
+          yield* Queue.take(launches);
+          for (let i = 0; i < 3; i++) yield* restartedWorkers.get("webhook-coalescing")!;
+          assert.equal(yield* Queue.size(launches), 0);
+          assert.equal((yield* service.list()).tasks[0]!.runCount, 1);
+          assert.equal((yield* sql`SELECT 1 FROM scheduled_task_webhook_pending`).length, 0);
+        }),
+      { sql, routines, workers: restartedWorkers },
+    );
+    const secondRestartWorkers = new Map<string, Effect.Effect<void>>();
+    yield* withService(
+      ({ service, launches }) =>
+        Effect.gen(function* () {
+          yield* secondRestartWorkers.get("webhook-coalescing")!;
+          assert.equal(yield* Queue.size(launches), 0);
+          assert.equal(
+            (yield* service.list()).tasks.find((entry) => entry.id === task.id)!.runCount,
+            1,
+          );
+        }),
+      { sql, routines, workers: secondRestartWorkers },
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each([false, true])(
+  "counts an interrupted immediate run beside an unrelated running window (corrupt task: %s)",
+  (corrupt) => {
+    const workers = new Map<string, Effect.Effect<void>>();
+    const completedLaunches = new Set<string>();
+    return Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      yield* withService(
+        ({ service, sql, launches, routines }) =>
+          Effect.gen(function* () {
+            const { task } = yield* service.upsert(
+              yield* webhookTaskInput({
+                prompt: "{{body.value}}",
+                schedule: {
+                  type: "webhook",
+                  dedupe: { coalesceKey: "{{headers.group}}", coalesceWindowSeconds: 10 },
+                },
+              }),
+            );
+            const window = yield* service.triggerWebhook(
+              requestFor(task, { headers: { group: "old" }, bodyText: '{"value":"old"}' }),
+            );
+            yield* sql`CREATE TRIGGER fail_old_completion BEFORE UPDATE ON scheduled_tasks
+        WHEN NEW.last_run_status = 'succeeded' BEGIN SELECT RAISE(FAIL, 'completion unavailable'); END`;
+            yield* TestClock.adjust("10 seconds");
+            yield* drainPendingDispatch(workers);
+            yield* Queue.take(launches);
+            yield* sql`DROP TRIGGER fail_old_completion`;
+            assert.equal(
+              (yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE state = 'running'`)
+                .length,
+              1,
+            );
+            const immediate = yield* service.triggerWebhook(
+              requestFor(task, { bodyText: '{"value":"immediate"}' }),
+            );
+            yield* Queue.take(launches);
+            const [before] = yield* sql<{
+              last_run_webhook_delivery_id: string;
+              model_selection_json: string;
+              run_count: number;
+            }>`SELECT last_run_webhook_delivery_id, model_selection_json, run_count FROM scheduled_tasks WHERE task_id = ${task.id}`;
+            assert.equal(
+              before!.last_run_webhook_delivery_id,
+              immediate._tag === "accepted" ? immediate.deliveryId : "",
+            );
+            assert.notEqual(
+              before!.last_run_webhook_delivery_id,
+              window._tag === "accepted" ? window.deliveryId : "",
+            );
+            assert.equal(before!.run_count, 0);
+            if (corrupt)
+              yield* sql`UPDATE scheduled_tasks SET model_selection_json = 'broken' WHERE task_id = ${task.id}`;
+            const restartedWorkers = new Map<string, Effect.Effect<void>>();
+            yield* withService(
+              ({ service: restarted, launches: recoveredLaunches }) =>
+                Effect.gen(function* () {
+                  const [recovered] = yield* sql<{
+                    run_count: number;
+                    last_run_status: string;
+                  }>`SELECT run_count, last_run_status FROM scheduled_tasks WHERE task_id = ${task.id}`;
+                  assert.equal(recovered!.run_count, 1);
+                  assert.equal(recovered!.last_run_status, "failed");
+                  if (corrupt)
+                    yield* sql`UPDATE scheduled_tasks SET model_selection_json = ${before!.model_selection_json} WHERE task_id = ${task.id}`;
+                  yield* drainPendingDispatch(restartedWorkers);
+                  assert.equal(yield* Queue.size(recoveredLaunches), 0);
+                  assert.equal((yield* restarted.list()).tasks[0]!.runCount, 2);
+                  assert.equal(
+                    (yield* sql`SELECT 1 FROM scheduled_task_webhook_pending`).length,
+                    0,
+                  );
+                  yield* restartedWorkers.get("webhook-coalescing")!;
+                  assert.equal((yield* restarted.list()).tasks[0]!.runCount, 2);
+                }),
+              { sql, routines, workers: restartedWorkers, completedLaunches },
+            );
+          }),
+        {
+          workers,
+          completedLaunches,
+          gateForTask: (input) =>
+            input.initialMessage?.text.includes(">immediate<") ? gate : undefined,
+        },
+      );
+    });
+  },
 );
 
 it.effect("checks filters after the signature and max age, and runs only matching deliveries", () =>

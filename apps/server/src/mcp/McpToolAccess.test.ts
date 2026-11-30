@@ -1,5 +1,7 @@
+import { layerCallerChangesAllowed } from "./McpToolAccess.testkit.ts";
 import { expect, it } from "@effect/vitest";
 import {
+  BotId,
   EnvironmentId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -18,6 +20,7 @@ import * as Stream from "effect/Stream";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as McpCallerChanges from "./McpCallerChanges.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -31,6 +34,27 @@ const backgroundThreadId = ThreadId.make("thread:background");
 const oldProviderThreadId = ThreadId.make("thread:old-provider-background");
 const archivedThreadId = ThreadId.make("thread:archived-background");
 const unknownOwnerThreadId = ThreadId.make("thread:unknown-background-owner");
+const noChangesThreadId = ThreadId.make("thread:no-changes");
+const noChangesSubagentThreadId = ThreadId.make("thread:no-changes-subagent");
+const unreadableTaskThreadId = ThreadId.make("thread:unreadable-task");
+const plainSubagentThreadId = ThreadId.make("thread:plain-subagent");
+// Recorded parents with no thread shell: one whose task row is restricted, one unrestricted.
+const missingNoChangesParentId = ThreadId.make("thread:missing-no-changes-parent");
+const missingPlainParentId = ThreadId.make("thread:missing-plain-parent");
+const orphanedNoChangesSubagentThreadId = ThreadId.make("thread:orphaned-no-changes-subagent");
+const orphanedPlainSubagentThreadId = ThreadId.make("thread:orphaned-plain-subagent");
+const botHomeThreadId = ThreadId.make("bot-home:mail-bot:project");
+const botSubagentThreadId = ThreadId.make("thread:mail-bot-subagent");
+const readHomeThreadId = ThreadId.make("bot-home:mail-bot:bot-home-mail-bot");
+const readHomeSubagentThreadId = ThreadId.make("thread:mail-bot-read-home-subagent");
+
+const subagentShell = (threadId: ThreadId, parentThreadId: ThreadId) => {
+  const shell = liveThreadShell(threadId);
+  return {
+    ...shell,
+    lineage: { ...shell.lineage, parentThreadId, relationshipToParent: "subagent" as const },
+  };
+};
 
 const backgroundShell = (threadId: ThreadId, providerInstanceId: ProviderInstanceId) => ({
   ...liveThreadShell(threadId, { activeRunId: null }),
@@ -63,7 +87,39 @@ const shells = new Map([
       pendingBackgroundTasks: [{ taskId: "task:unknown", kind: "subagent" as const }],
     },
   ],
+  [noChangesThreadId, liveThreadShell(noChangesThreadId)],
+  [noChangesSubagentThreadId, subagentShell(noChangesSubagentThreadId, noChangesThreadId)],
+  [unreadableTaskThreadId, liveThreadShell(unreadableTaskThreadId)],
+  [plainSubagentThreadId, subagentShell(plainSubagentThreadId, fullAccessThreadId)],
+  [
+    orphanedNoChangesSubagentThreadId,
+    subagentShell(orphanedNoChangesSubagentThreadId, missingNoChangesParentId),
+  ],
+  [
+    orphanedPlainSubagentThreadId,
+    subagentShell(orphanedPlainSubagentThreadId, missingPlainParentId),
+  ],
+  [botHomeThreadId, liveThreadShell(botHomeThreadId)],
+  [botSubagentThreadId, subagentShell(botSubagentThreadId, botHomeThreadId)],
+  [readHomeThreadId, liveThreadShell(readHomeThreadId)],
+  [readHomeSubagentThreadId, subagentShell(readHomeSubagentThreadId, readHomeThreadId)],
 ]);
+
+/** Stands in for the Bot task lookup; an unreadable task answers "none", as the live port does. */
+const layerCallerChanges = Layer.succeed(McpCallerChanges.McpCallerChanges, {
+  canReadThread: (home, target) =>
+    Effect.succeed(home !== readHomeThreadId || target === botSubagentThreadId),
+  forThread: (threadId) =>
+    Effect.succeed(
+      threadId === noChangesThreadId ||
+        threadId === unreadableTaskThreadId ||
+        threadId === missingNoChangesParentId
+        ? "none"
+        : threadId === readHomeThreadId
+          ? "botTasks"
+          : "allowed",
+    ),
+});
 
 const threadCaller = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
   environmentId: EnvironmentId.make("environment"),
@@ -109,10 +165,16 @@ const probe = {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ThreadManagement.ThreadManagementService,
+    McpCallerChanges.McpCallerChanges,
   ],
+};
+const routineProbe = {
+  ...probe,
+  parameters: Schema.Struct({ botRoutine: Schema.optional(Schema.Boolean) }),
 };
 const ProbeToolkit = Toolkit.make(
   Tool.make("reads", probe),
+  Tool.make("reads_thread", { ...probe, parameters: Schema.Struct({ threadId: ThreadId }) }),
   Tool.make("reads_as_caller", probe).annotate(
     McpSchema.EnabledWhen,
     McpInvocationContext.hiddenFromOutsideClients,
@@ -134,12 +196,21 @@ const ProbeToolkit = Toolkit.make(
       interactionMode: Schema.optional(ProviderInteractionMode),
     }),
   }),
+  Tool.make("starts_unstamped", probe),
   Tool.make("writes_environment", probe),
   Tool.make("writes_owner_work", probe),
+  Tool.make("writes_bot_tasks", probe),
+  Tool.make("writes_routine", routineProbe),
+  Tool.make("starts_routine", routineProbe),
+  Tool.make("writes_environment_routine", routineProbe),
 );
 const ran = Effect.succeed({ ran: "ran" });
+/** The rule a scheduled task tool gives the Bot-level Home with read access: its Bot's routines. */
+const botRoutine = (input: { readonly botRoutine?: boolean | undefined }) =>
+  Effect.succeed(input.botRoutine === true);
 const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   reads: McpToolAccess.reads(() => ran),
+  reads_thread: McpToolAccess.readsThread(() => ran),
   reads_as_caller: McpToolAccess.readsAsCaller(() => ran),
   acts_as_caller: McpToolAccess.actsAsCaller(() => ran),
   writes: McpToolAccess.writes(() => ran),
@@ -150,11 +221,34 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   ),
   starts_threads: McpToolAccess.startsThreads(
     (input) => input,
-    (_, modes) => Effect.succeed({ ran: `${modes.runtimeMode}/${modes.interactionMode}` }),
+    (_, modes) =>
+      Effect.succeed({
+        ran: `${modes.runtimeMode}/${modes.interactionMode}${
+          modes.botOrigin === undefined ? "" : ` for ${modes.botOrigin.botName}`
+        }`,
+      }),
     "stamped",
+  ),
+  starts_unstamped: McpToolAccess.startsThreads(
+    () => ({}),
+    () => ran,
+    {
+      refused: "start what cannot carry it",
+    },
   ),
   writes_environment: McpToolAccess.writesEnvironment(() => ran),
   writes_owner_work: McpToolAccess.writesOwnerWork("drive owner work", () => ran),
+  writes_bot_tasks: McpToolAccess.writesBotTasks(() => ran),
+  writes_routine: McpToolAccess.writes(() => ran, { botTasks: botRoutine }),
+  starts_routine: McpToolAccess.startsThreads(
+    () => ({}),
+    () => ran,
+    { refused: "schedule tasks in this environment" },
+    botRoutine,
+  ),
+  writes_environment_routine: McpToolAccess.writesEnvironment(() => ran, {
+    botTasks: botRoutine,
+  }),
 };
 const layerProbeHandlers = McpToolAccess.toLayer(ProbeToolkit, probeHandlers);
 
@@ -193,8 +287,13 @@ export const refusedAtCompileTime = () => {
       writes_with_capability: unchecked,
       writes_threads: unchecked,
       starts_threads: unchecked,
+      starts_unstamped: unchecked,
       writes_environment: unchecked,
       writes_owner_work: unchecked,
+      writes_bot_tasks: unchecked,
+      writes_routine: unchecked,
+      starts_routine: unchecked,
+      writes_environment_routine: unchecked,
     }),
   );
 };
@@ -203,6 +302,7 @@ const probeServer = (threads: Layer.Layer<ThreadManagement.ThreadManagementServi
   McpHttpServer.toolkitRegistration(ProbeToolkit, layerProbeHandlers).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(threads),
+    Layer.provideMerge(layerCallerChanges),
   );
 
 const decodeOutcome = Schema.decodeUnknownEffect(
@@ -259,7 +359,31 @@ const atCeilingClient: McpInvocationContext.McpInvocationScope = {
     narrowedTo: { runtimeMode: "auto", interactionMode: "default" },
   },
 };
+
+// Such a link's request made for its environment's Bot.
+const botLinkedClient: McpInvocationContext.McpInvocationScope = {
+  ...fullAccessLinkedClient,
+  client: {
+    ...fullAccessLinkedClient.client!,
+    botOrigin: {
+      environmentId: EnvironmentId.make("environment-laptop"),
+      botId: BotId.make("researcher"),
+      botName: "Researcher",
+    },
+  },
+};
 const previewOnly = { ...fullAccess, capabilities: new Set(["preview"] as const) };
+const sealedLoad = { ...fullAccess, thread: { ...fullAccess.thread!, sealedLoad: true as const } };
+const noChanges = threadCaller(noChangesThreadId);
+const noChangesSubagent = threadCaller(noChangesSubagentThreadId);
+const unreadableTask = threadCaller(unreadableTaskThreadId);
+const plainSubagent = threadCaller(plainSubagentThreadId);
+const botHome = threadCaller(botHomeThreadId);
+const botSubagent = threadCaller(botSubagentThreadId);
+const readHome = threadCaller(readHomeThreadId);
+const readHomeSubagent = threadCaller(readHomeSubagentThreadId);
+const orphanedNoChangesSubagent = threadCaller(orphanedNoChangesSubagentThreadId);
+const orphanedPlainSubagent = threadCaller(orphanedPlainSubagentThreadId);
 
 it.effect.each([
   ["reads", ended, {}, "ran"],
@@ -291,6 +415,12 @@ it.effect.each([
   ["writes", linkedClient, {}, "capability_denied"],
   ["writes_with_capability", linkedClient, {}, "capability_denied"],
   ["writes", fullAccessLinkedClient, {}, "ran"],
+  ["writes_with_capability", fullAccessLinkedClient, {}, "ran"],
+  // What a link starts for its Bot carries that Bot, or is not started.
+  ["starts_threads", fullAccessLinkedClient, {}, "full-access/default"],
+  ["starts_threads", botLinkedClient, {}, "full-access/default for Researcher"],
+  ["starts_unstamped", fullAccessLinkedClient, {}, "ran"],
+  ["starts_unstamped", botLinkedClient, {}, "capability_denied"],
 
   ["writes_threads", supervised, {}, "ran"],
   ["writes_threads", supervised, { threadId: planThreadId }, "ran"],
@@ -329,6 +459,75 @@ it.effect.each([
   ["writes_owner_work", linkedClient, {}, "capability_denied"],
   ["writes_owner_work", atCeilingClient, {}, "ran"],
   ["writes_environment", atCeilingClient, {}, "capability_denied"],
+
+  // A No changes task reads, and is refused every change however its thread's mode reads.
+  ["reads", noChanges, {}, "ran"],
+  ["reads_as_caller", noChanges, {}, "ran"],
+  ["acts_as_caller", noChanges, {}, "capability_denied"],
+  ["writes", noChanges, {}, "capability_denied"],
+  ["writes_with_capability", noChanges, {}, "capability_denied"],
+  ["writes_threads", noChanges, {}, "capability_denied"],
+  ["writes_threads", noChanges, { threadId: fullAccessThreadId }, "capability_denied"],
+  ["starts_threads", noChanges, {}, "capability_denied"],
+  ["writes_environment", noChanges, {}, "capability_denied"],
+  // Its subagents act for it.
+  ["reads_as_caller", noChangesSubagent, {}, "ran"],
+  ["acts_as_caller", noChangesSubagent, {}, "capability_denied"],
+  ["writes", noChangesSubagent, {}, "capability_denied"],
+  ["starts_threads", noChangesSubagent, {}, "capability_denied"],
+  // A task that cannot be read is treated as restricted.
+  ["writes", unreadableTask, {}, "capability_denied"],
+  // So is a subagent whose recorded parent cannot be found.
+  ["reads_as_caller", orphanedNoChangesSubagent, {}, "ran"],
+  ["writes", orphanedNoChangesSubagent, {}, "capability_denied"],
+  ["acts_as_caller", orphanedNoChangesSubagent, {}, "capability_denied"],
+  ["writes", orphanedPlainSubagent, {}, "capability_denied"],
+  // A restricted Bot run's sealed load reads, and is refused every change a full-access thread makes.
+  ["reads", sealedLoad, {}, "ran"],
+  ["reads_as_caller", sealedLoad, {}, "ran"],
+  ["acts_as_caller", sealedLoad, {}, "capability_denied"],
+  ["writes", sealedLoad, {}, "capability_denied"],
+  ["writes_with_capability", sealedLoad, {}, "capability_denied"],
+  ["writes_threads", sealedLoad, {}, "capability_denied"],
+  ["starts_threads", sealedLoad, {}, "capability_denied"],
+  ["writes_environment", sealedLoad, {}, "capability_denied"],
+  ["writes_owner_work", noChanges, {}, "capability_denied"],
+  ["writes_owner_work", sealedLoad, {}, "capability_denied"],
+  ["writes_owner_work", readHome, {}, "capability_denied"],
+  // The Bot-level Home with read access reads and changes things only through its Bot's tasks.
+  ["reads", readHome, {}, "ran"],
+  ["reads_as_caller", readHome, {}, "ran"],
+  ["acts_as_caller", readHome, {}, "capability_denied"],
+  ["writes", readHome, {}, "capability_denied"],
+  ["writes_with_capability", readHome, {}, "capability_denied"],
+  ["writes_threads", readHome, {}, "capability_denied"],
+  ["starts_threads", readHome, {}, "capability_denied"],
+  ["writes_environment", readHome, {}, "capability_denied"],
+  ["writes_bot_tasks", readHome, {}, "ran"],
+  ["reads_thread", readHome, { threadId: botSubagentThreadId }, "ran"],
+  ["reads_thread", readHome, { threadId: noChangesThreadId }, "capability_denied"],
+  ["writes", readHomeSubagent, {}, "capability_denied"],
+  ["writes_bot_tasks", readHomeSubagent, {}, "ran"],
+  // Bot task writes keep every other check of an environment write.
+  ["writes_bot_tasks", fullAccess, {}, "ran"],
+  ["writes_bot_tasks", supervised, {}, "capability_denied"],
+  ["writes_bot_tasks", noChanges, {}, "capability_denied"],
+  ["writes_bot_tasks", sealedLoad, {}, "capability_denied"],
+  ["writes_bot_tasks", readOnlyClient, {}, "capability_denied"],
+  // Its Bot's routines are tasks too; every other scheduled task stays refused.
+  ["writes_routine", readHome, { botRoutine: true }, "ran"],
+  ["writes_routine", readHome, {}, "capability_denied"],
+  ["starts_routine", readHome, { botRoutine: true }, "ran"],
+  ["starts_routine", readHome, {}, "capability_denied"],
+  ["writes_environment_routine", readHome, { botRoutine: true }, "ran"],
+  ["writes_environment_routine", readHome, {}, "capability_denied"],
+  ["writes_routine", readHomeSubagent, { botRoutine: true }, "ran"],
+  ["writes_routine", noChanges, { botRoutine: true }, "capability_denied"],
+  ["starts_routine", sealedLoad, { botRoutine: true }, "capability_denied"],
+  ["writes_environment_routine", supervised, { botRoutine: true }, "capability_denied"],
+  // Others are unchanged.
+  ["writes", plainSubagent, {}, "ran"],
+  ["writes_environment", fullAccess, {}, "ran"],
 ] as const)("%s from %o with %o: %s", ([tool, scope, args, expected]) =>
   call(tool, scope, args).pipe(
     Effect.map((outcome) => expect(outcome).toBe(expected)),
@@ -354,7 +553,7 @@ const linkedProbe = {
   }),
 };
 const LinkedProbeToolkit = Toolkit.make(
-  Tool.make("reads", linkedProbe),
+  Tool.make("reads", linkedProbe).annotate(Tool.Readonly, true),
   Tool.make("writes", linkedProbe),
   Tool.make("writes_with_capability", linkedProbe),
   Tool.make("writes_threads", linkedProbe),
@@ -382,6 +581,7 @@ const linkedProbeServer = McpHttpServer.toolkitRegistration(
       getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
     }),
   ),
+  Layer.provideMerge(layerCallerChanges),
   // Stands in for the linked environment, answering with where the call went.
   Layer.provide(
     Layer.mock(PeerForwarding.PeerForwarding)({
@@ -414,6 +614,20 @@ it.effect.each([
     { environmentId: box },
     "writes_environment in environment-box",
   ],
+  ["writes_environment", fullAccess, { environmentId: here }, "here"],
+  ["reads", botHome, { environmentId: box }, "reads in environment-box"],
+  ["writes", botHome, { environmentId: box }, "writes in environment-box"],
+  ["writes_environment", botHome, { environmentId: box }, "writes_environment in environment-box"],
+  ["writes_environment", botHome, { environmentId: here }, "here"],
+  ["starts_threads", botSubagent, { environmentId: box }, "starts_threads in environment-box"],
+  // A No changes task cannot reach a linked environment's tools either.
+  ["reads", noChanges, { environmentId: box }, "reads in environment-box"],
+  ["writes", noChanges, { environmentId: box }, "capability_denied"],
+  ["writes_threads", noChanges, { environmentId: box }, "capability_denied"],
+  ["starts_threads", noChanges, { environmentId: box }, "capability_denied"],
+  ["writes_environment", noChanges, { environmentId: box }, "capability_denied"],
+  ["writes", orphanedNoChangesSubagent, { environmentId: box }, "capability_denied"],
+  ["starts_threads", orphanedPlainSubagent, { environmentId: box }, "capability_denied"],
 
   // A thread id names a thread where the call runs, and is checked there.
   [
@@ -465,7 +679,9 @@ it.effect("runs two history reads at a time, so a burst leaves SQLite readers fo
     expect(mostRunning).toBe(2);
   }).pipe(
     Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccessClient),
-    Effect.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+    Effect.provide(
+      Layer.mergeAll(Layer.mock(ThreadManagement.ThreadManagementService)({}), layerCallerChanges),
+    ),
   ),
 );
 
@@ -480,9 +696,17 @@ it.effect.each(["reads_as_caller", "acts_as_caller"] as const)(
         .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption));
       expect(result).toMatchObject({ code: "thread_credential_required" });
     }).pipe(
-      Effect.provide(McpToolAccess.HandlersLayer.layer(layerProbeHandlers)),
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(layerProbeHandlers).pipe(
+          Layer.provideMerge(
+            Layer.merge(
+              layerCallerChangesAllowed,
+              Layer.mock(ThreadManagement.ThreadManagementService)({}),
+            ),
+          ),
+        ),
+      ),
       Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccessClient),
-      Effect.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
     ),
 );
 

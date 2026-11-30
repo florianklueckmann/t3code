@@ -256,6 +256,21 @@ function withoutUnknownSecretProviderConfigs(
   ) as ServerSettings["secretProviders"];
 }
 
+/** Calendar (this Mac) is in the catalog too; an update that leaves it out keeps it. */
+export type McpConnectionCatalog = Pick<
+  ServerSettings,
+  "mcpConnections" | "retiredMcpConnectionIds"
+> &
+  Partial<Pick<ServerSettings, "macCalendar">>;
+
+// A generic settings patch never edits the catalog, whatever keys reach `applyServerSettingsPatch`.
+const withCatalogOf = (current: ServerSettings, next: ServerSettings): ServerSettings => ({
+  ...next,
+  mcpConnections: current.mcpConnections,
+  retiredMcpConnectionIds: current.retiredMcpConnectionIds,
+  macCalendar: current.macCalendar,
+});
+
 export function applyProviderInstanceMutation(
   settings: ServerSettings,
   mutation: ProviderInstanceMutation,
@@ -384,6 +399,18 @@ export class ServerSettingsService extends Context.Service<
       server: McpServerProjectOverride | null,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /**
+     * The only writer of the MCP connection catalog. `update` sees the stored settings under the
+     * write lock, so a revision it checks cannot change before its result is saved. Stored literal
+     * secrets are redacted in `current`; `withSecrets` reads them, from the same snapshot.
+     */
+    readonly updateMcpConnections: <E>(
+      update: (
+        current: ServerSettings,
+        withSecrets: Effect.Effect<ServerSettings, ServerSettingsError>,
+      ) => Effect.Effect<McpConnectionCatalog, E>,
+    ) => Effect.Effect<ServerSettings, E | ServerSettingsError>;
+
     readonly withSettingsSnapshot: <A, E, R>(
       use: (settings: ServerSettings) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | ServerSettingsError, R>;
@@ -420,9 +447,9 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   const writeSemaphore = yield* Semaphore.make(1);
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
 
-  const updateTestSettings = (
-    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
-  ): Effect.Effect<ServerSettings, ServerSettingsError> =>
+  const updateTestSettings = <E = ServerSettingsError>(
+    update: (current: ServerSettings) => Effect.Effect<ServerSettings, E>,
+  ): Effect.Effect<ServerSettings, E | ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Ref.get(currentSettingsRef).pipe(
         Effect.flatMap(update),
@@ -439,19 +466,27 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     getSettings,
     updateSettings: (patch) =>
       updateTestSettings((currentSettings) =>
-        Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+        Effect.succeed(
+          withCatalogOf(currentSettings, applyServerSettingsPatch(currentSettings, patch)),
+        ),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
         Effect.gen(function* () {
           yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
           const patched = applyServerSettingsPatch(currentSettings, patch);
-          return applyProviderInstanceMutation(patched, mutation);
+          return withCatalogOf(currentSettings, applyProviderInstanceMutation(patched, mutation));
         }),
       ),
     updateProjectMcpServer: (projectId, name, server) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
+      ),
+    updateMcpConnections: (update) =>
+      updateTestSettings((currentSettings) =>
+        update(currentSettings, Effect.succeed(currentSettings)).pipe(
+          Effect.map((catalog) => ({ ...currentSettings, ...catalog })),
+        ),
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
@@ -805,6 +840,8 @@ const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "textGenerationModelSelection",
   "fallbackModelSelection",
   "pullRequestMergeMethod",
+  // Decodes only whole: its fields have no defaults of their own.
+  "macCalendar",
   // Empty by default, these hold one whole value, which a managed policy can default.
   ...Object.entries(DEFAULT_SERVER_SETTINGS).flatMap(([key, value]) =>
     value === null ? [key] : [],
@@ -1488,10 +1525,10 @@ const make = Effect.gen(function* () {
     );
   };
 
-  const updateAndPersistSettings = (
+  const updateAndPersistSettings = <E = ServerSettingsError>(
     patch: ServerSettingsPatch,
-    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
-  ): Effect.Effect<ServerSettings, ServerSettingsError> =>
+    update: (current: ServerSettings) => Effect.Effect<ServerSettings, E>,
+  ): Effect.Effect<ServerSettings, E | ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const { settings: current, parseFailure } = yield* reloadSettings;
@@ -1732,7 +1769,7 @@ const make = Effect.gen(function* () {
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.as(applyServerSettingsPatch(current, patch)),
+          Effect.as(withCatalogOf(current, applyServerSettingsPatch(current, patch))),
         ),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
@@ -1741,12 +1778,18 @@ const make = Effect.gen(function* () {
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
           yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
           const patched = applyServerSettingsPatch(current, patch);
-          return applyProviderInstanceMutation(patched, mutation);
+          return withCatalogOf(current, applyProviderInstanceMutation(patched, mutation));
         }),
       ),
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
+      ),
+    updateMcpConnections: (update) =>
+      updateAndPersistSettings({}, (current) =>
+        update(current, materializeSettingsSecrets(current)).pipe(
+          Effect.map((catalog) => ({ ...current, ...catalog })),
+        ),
       ),
     withSettingsSnapshot,
     get streamChanges() {
