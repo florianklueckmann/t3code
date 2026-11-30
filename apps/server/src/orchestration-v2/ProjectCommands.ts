@@ -25,6 +25,7 @@ export interface ProjectCreateCommand {
   readonly workspaceRoot: string;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  readonly area?: string | null;
 }
 
 export interface ProjectMetaUpdateCommand {
@@ -42,6 +43,7 @@ export interface ProjectMetaUpdateCommand {
   readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
   readonly pinned?: boolean;
   readonly archived?: boolean;
+  readonly area?: string | null;
 }
 
 export interface ProjectDeleteCommand {
@@ -169,6 +171,7 @@ export function planProjectCommand(input: {
           ...(command.trackedFolders === undefined || command.trackedFolders.length === 0
             ? {}
             : { trackedFolders: command.trackedFolders }),
+          ...(command.area == null ? {} : { area: command.area }),
           createdAt: occurredAt,
           updatedAt: occurredAt,
         },
@@ -226,6 +229,7 @@ export function planProjectCommand(input: {
           ...(command.archived === undefined
             ? {}
             : { archivedAt: command.archived ? (project.archivedAt ?? occurredAt) : null }),
+          ...(command.area === undefined ? {} : { area: command.area }),
           updatedAt: occurredAt,
         },
       });

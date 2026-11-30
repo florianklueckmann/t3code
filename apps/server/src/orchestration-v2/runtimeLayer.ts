@@ -2,6 +2,22 @@ import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as BotProjectGuard from "../bots/BotProjectGuard.ts";
+import * as BotContinuation from "../bots/BotContinuation.ts";
+import * as BotAttention from "../bots/BotAttention.ts";
+import * as BotHomeCheck from "../bots/BotHomeCheck.ts";
+import * as BotHomeUpdates from "../bots/BotHomeUpdates.ts";
+import * as BotFailureDiagnosis from "../bots/BotFailureDiagnosis.ts";
+import * as BotMaintenance from "../bots/BotMaintenance.ts";
+import * as BotExecutionConstraint from "../bots/BotExecutionConstraint.ts";
+import * as BotHomeFolders from "../bots/BotHomeFolders.ts";
+import * as BotHomes from "../bots/BotHomes.ts";
+import * as BotService from "../bots/BotService.ts";
+import * as BotRuntimePolicy from "../bots/BotRuntimePolicy.ts";
+import * as BotTaskAcceptance from "../bots/BotTaskAcceptance.ts";
+import * as BotTaskService from "../bots/BotTaskService.ts";
+import * as BotTurnContext from "../bots/BotTurnContext.ts";
+import * as BotWorktreePool from "../bots/BotWorktreePool.ts";
 import * as Layer from "effect/Layer";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
@@ -78,9 +94,17 @@ const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
   Layer.provide(Layer.merge(ProjectStore.layer, TaskFolderStore.layer)),
 );
 
-const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
-  Layer.provide(layerWorkspaceFoldersProvided),
-  Layer.provide(ProjectStore.layer),
+const layerRuntimePolicyProvided = BotRuntimePolicy.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      RuntimePolicy.layerFromProjectStore.pipe(
+        Layer.provide(layerWorkspaceFoldersProvided),
+        Layer.provide(ProjectStore.layer),
+      ),
+      BotTurnContext.layer,
+      BotExecutionConstraint.layer,
+    ),
+  ),
 );
 
 const layerEventStoreProvided = EventStore.layerFromOrchestrationEventStore.pipe(
@@ -122,6 +146,7 @@ export const layerProjectService = ProjectService.layer.pipe(
     ),
   ),
 );
+const layerBotWorktreePoolProvided = BotWorktreePool.layer.pipe(Layer.provide(layerProjectService));
 
 const layerProviderEventIngestorProvided = ProviderEventIngestor.layer.pipe(
   Layer.provide(
@@ -130,6 +155,7 @@ const layerProviderEventIngestorProvided = ProviderEventIngestor.layer.pipe(
       IdAllocator.layer,
       ProjectionStore.layer,
       ThreadCommandExecutor.layer,
+      BotHomes.layer,
       GitVcsDriver.layer,
     ),
   ),
@@ -172,6 +198,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       McpAppModelContext.layer,
+      BotTurnContext.layer,
       PreviewAgentActivity.layer,
       layerCheckpointServiceProvided,
       layerEventSink,
@@ -197,6 +224,9 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
       TurnItemPositionStore.layer,
       // The same instance as thread management's, which hands over send-time recreations.
       layerThreadWorktreeRestore,
+      ThreadCommandExecutor.layer,
+      TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer)),
+      BotTurnContext.layer,
     ),
   ),
 );
@@ -208,6 +238,7 @@ const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer
       McpAppModelContext.layer,
       ProjectionStore.layer,
       layerProviderSessionManagerProvided,
+      BotTurnContext.layer,
     ),
   ),
 );
@@ -317,6 +348,8 @@ const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
       layerEventSink,
       ProjectionStore.layer,
       IdAllocator.layer,
+      // Retrying a Bot task's failed setup takes a pooled worktree again.
+      layerThreadWorktreeRestore,
     ).pipe(Layer.provideMerge(layerProjectService)),
   ),
 );
@@ -338,6 +371,16 @@ const layerSecretRequestsProvided = SecretRequests.layer.pipe(
 const layerFeedbackStoreProvided = FeedbackStore.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
 );
+const layerBotTaskProvided = BotTaskService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerThreadLaunchProvided,
+      layerThreadManagementProvided,
+      layerBotWorktreePoolProvided,
+      BotTaskAcceptance.layer.pipe(Layer.provide(layerProjectService)),
+    ),
+  ),
+);
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -345,7 +388,21 @@ const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
       layerThreadManagementProvided,
       layerManagedProjectFoldersProvided,
       layerSecretRequestsProvided,
+      BotTaskService.layerRoutineTarget.pipe(Layer.provide(layerBotTaskProvided)),
     ),
+  ),
+);
+const layerBotHomeFoldersProvided = BotHomeFolders.layer.pipe(Layer.provide(layerProjectService));
+const layerBotServiceProvided = BotService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      BotProjectGuard.layer,
+      layerBotHomeFoldersProvided,
+      layerThreadLaunchProvided,
+      layerThreadManagementProvided,
+      layerScheduledTaskProvided,
+      layerBotTaskProvided,
+    ).pipe(Layer.provideMerge(layerProjectService)),
   ),
 );
 const layerScratchThreadPromotionProvided = ScratchThreadPromotion.layer.pipe(
@@ -413,12 +470,19 @@ const layerMcpAppRequestsProvided = McpAppRequests.layer.pipe(
       layerOrchestratorProvided,
       layerThreadManagementProvided,
       layerProviderSessionManagerProvided,
+      layerRuntimePolicyProvided,
     ),
   ),
 );
 
 const layerMcpSignInProvided = McpSignIn.layer.pipe(
-  Layer.provide(Layer.merge(layerThreadManagementProvided, layerProviderSessionManagerProvided)),
+  Layer.provide(
+    Layer.mergeAll(
+      layerThreadManagementProvided,
+      layerProviderSessionManagerProvided,
+      layerRuntimePolicyProvided,
+    ),
+  ),
 );
 
 export const layer = Layer.mergeAll(
@@ -444,6 +508,37 @@ export const layerProduction = Layer.mergeAll(
   layerThreadLaunchProvided,
   layerScheduledTaskProvided,
   layerWorkflowsProvided,
+  layerBotServiceProvided,
+  layerBotHomeFoldersProvided,
+  BotContinuation.layer,
+  // The Orchestrator's executor reference, so the baseline snapshot takes the same Home lock.
+  BotMaintenance.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerEventStoreProvided,
+        layerEventSink,
+        ThreadCommandExecutor.layer,
+        layerProviderSessionManagerProvided,
+        layerThreadManagementProvided,
+        layerBotServiceProvided,
+        layerBotTaskProvided,
+        BotContinuation.layer,
+        // The same memoized outbox as the effect worker, so a settle wakes the refresh loop.
+        EffectOutbox.layer,
+      ),
+    ),
+  ),
+  BotHomeCheck.layer.pipe(
+    Layer.provide(Layer.merge(layerThreadManagementProvided, layerBotTaskProvided)),
+  ),
+  BotHomeUpdates.layer.pipe(
+    Layer.provide(Layer.merge(layerThreadManagementProvided, layerBotTaskProvided)),
+  ),
+  BotFailureDiagnosis.layer,
+  BotAttention.layer,
+  layerBotTaskProvided,
+  // The MCP schedule tool reads it to set up routines on a Bot's model.
+  BotTaskService.layerRoutineTarget.pipe(Layer.provide(layerBotTaskProvided)),
   layerScratchThreadPromotionProvided,
   layerSecretRequestsProvided,
   layerFeedbackStoreProvided,
@@ -465,7 +560,10 @@ export const layerProduction = Layer.mergeAll(
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
+  // Turn start and send read it when present to restore a released Bot task worktree from the pool.
+  Layer.provide(layerBotWorktreePoolProvided),
   Layer.provideMerge(layerProjectService),
-  Layer.provide(Scheduler.layer),
+  // Merged so the relay's digest registers with the same scheduler as the Bot sources.
+  Layer.provideMerge(Scheduler.layer),
   Layer.provideMerge(layerEventInfrastructure),
 );

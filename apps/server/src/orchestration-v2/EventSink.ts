@@ -90,6 +90,13 @@ const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =
       : [event.threadId],
   );
 
+export interface EffectsCancellation {
+  readonly effectTypes: ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
+  readonly reason: string;
+  /** Threads besides the command's own, such as the side chats an archive or delete takes. */
+  readonly alsoThreadIds?: ReadonlyArray<ThreadId>;
+}
+
 export interface EventSinkV2Shape {
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
   readonly consumeProviderEvents: <A extends { readonly type: string }, E, R, E2, R2>(
@@ -174,6 +181,7 @@ export interface EventSinkV2Shape {
   /** Commits only if the full provider row equals expected; some writers do not advance updatedAt. */
   readonly writeIfProviderThreadUnchanged: (input: {
     readonly expected: OrchestrationV2ProviderThread;
+    readonly onlyWhileSelectedBy?: ThreadId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   }) => Effect.Effect<
     {
@@ -211,10 +219,7 @@ export interface EventSinkV2Shape {
     readonly acceptedAt: DateTime.Utc;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
-    readonly cancelUnsettledEffects?: {
-      readonly effectTypes: ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
-      readonly reason: string;
-    };
+    readonly cancelUnsettledEffects?: EffectsCancellation;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
   }) => Effect.Effect<
@@ -287,6 +292,13 @@ const layerBase: Layer.Layer<
     const threadViewers = yield* ThreadViewers.ThreadViewers;
     const commandReceipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
     const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
+    const cancelUnsettledEffects = (
+      threadId: ThreadId,
+      { alsoThreadIds = [], ...cancellation }: EffectsCancellation,
+    ) =>
+      Effect.forEach([threadId, ...alsoThreadIds], (target) =>
+        effectOutbox.cancelUnsettled({ threadId: target, ...cancellation }),
+      ).pipe(Effect.map((ids) => ids.flat()));
     const eventStore = yield* EventStore.EventStoreV2;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -722,6 +734,10 @@ const layerBase: Layer.Layer<
           SELECT payload_json
           FROM orchestration_v2_projection_provider_threads
           WHERE provider_thread_id = ${input.expected.id}
+            AND (${input.onlyWhileSelectedBy ?? null} IS NULL OR provider_thread_id = (
+              SELECT active_provider_thread_id FROM orchestration_v2_projection_threads
+              WHERE thread_id = ${input.onlyWhileSelectedBy ?? null}
+            ))
           LIMIT 1
         `,
         expectedJson,
@@ -873,10 +889,7 @@ const layerBase: Layer.Layer<
           const cancelledEffectIds =
             input.cancelUnsettledEffects === undefined
               ? []
-              : yield* effectOutbox.cancelUnsettled({
-                  threadId: input.threadId,
-                  ...input.cancelUnsettledEffects,
-                });
+              : yield* cancelUnsettledEffects(input.threadId, input.cancelUnsettledEffects);
           return { receipt, storedEvents, outcomes, committed: true as const, cancelledEffectIds };
         }),
         (result) =>

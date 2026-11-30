@@ -3,6 +3,7 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  MessageId,
   NodeId,
   ProjectId,
   ProviderInstanceId,
@@ -36,6 +37,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as Orchestrator from "./Orchestrator.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
@@ -92,6 +94,7 @@ function layerExecutorFor(input: {
   readonly threads?: Partial<ThreadManagementService.ThreadManagementService["Service"]>;
   readonly continueAfterRestart?: boolean;
   readonly interrupt?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["interrupt"];
+  readonly steer?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["steer"];
   readonly rollback?: CheckpointRollbackService.CheckpointRollbackServiceV2Shape["execute"];
   readonly respond?: RuntimeRequestService.RuntimeRequestServiceV2["Service"]["respond"];
 }) {
@@ -101,7 +104,7 @@ function layerExecutorFor(input: {
       ProviderTurnControlService.ProviderTurnControlServiceV2,
       ProviderTurnControlService.ProviderTurnControlServiceV2.of({
         interrupt: input.interrupt ?? (() => Effect.void),
-        steer: () => Effect.void,
+        steer: input.steer ?? (() => Effect.succeed(true)),
         applyModelSelection: () => Effect.void,
         applyThreadTitle: () => Effect.void,
         interruptAndAwaitTerminal: (request) =>
@@ -133,6 +136,7 @@ function layerExecutorFor(input: {
       ProviderTurnStartService.ProviderTurnStartServiceV2,
       ProviderTurnStartService.ProviderTurnStartServiceV2.of({
         failStartingRun: () => Effect.void,
+        prepareFreshConversation: () => Effect.undefined,
         start: () =>
           Effect.gen(function* () {
             yield* record("start");
@@ -231,6 +235,104 @@ it.effect.each([
       });
     }).pipe(Effect.provide(layer));
     assert.deepEqual(yield* Ref.get(events), dispatched);
+  }),
+);
+
+const steerControlFailure = (turnCompleted: boolean) =>
+  new ProviderTurnControlService.ProviderTurnControlError({
+    threadId,
+    operation: "steer",
+    providerTurnId,
+    turnCompleted,
+    cause: "The provider turn ended before the steering message was delivered.",
+  });
+
+it.effect.each([
+  {
+    name: "records acceptance once the provider takes a steer",
+    steer: () => Effect.succeed(true),
+    dispatched: ["message.steer.accept"],
+  },
+  {
+    name: "retries a lost acceptance record without steering again",
+    steer: () => Effect.succeed(true),
+    acceptFailures: 2,
+    dispatched: ["message.steer.accept", "message.steer.accept", "message.steer.accept"],
+  },
+  {
+    name: "records nothing when the control service attempted no delivery",
+    steer: () => Effect.succeed(false),
+    dispatched: [],
+  },
+  {
+    name: "records nothing when the steer fails",
+    steer: () => steerControlFailure(false),
+    dispatched: [],
+  },
+  {
+    name: "records nothing when the steer is cancelled",
+    steer: () => Effect.interrupt,
+    dispatched: [],
+  },
+  {
+    name: "marks the message not sent when the turn ended first and the follow-up is refused",
+    steer: () => steerControlFailure(true),
+    dispatched: ["message.dispatch", "message.delivery.fail"],
+  },
+])("$name", ({ steer, acceptFailures = 0, dispatched }) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
+    const steers = yield* Ref.make(0);
+    const failures = yield* Ref.make(acceptFailures);
+    const messageId = MessageId.make("message:effect-worker-steer");
+    const layer = layerExecutorFor({
+      events,
+      steer: () => Ref.update(steers, (n) => n + 1).pipe(Effect.andThen(steer())),
+      threads: {
+        getThreadRecords: () =>
+          Effect.succeed({
+            messages: [{ id: messageId, runId, text: "Also list the loot.", attachments: [] }],
+            runs: [{ id: runId }],
+          } as never),
+        dispatch: (command) =>
+          Effect.gen(function* () {
+            yield* Ref.update(events, (current) => [...current, command.type]);
+            if (command.type === "message.dispatch")
+              return yield* new ThreadManagementService.ThreadManagementProviderInstanceDisabledError(
+                {
+                  projectId: ProjectId.make("project:effect-worker-steer"),
+                  instanceId: ProviderInstanceId.make("codex"),
+                },
+              );
+            if ((yield* Ref.getAndUpdate(failures, (n) => n - 1)) > 0)
+              return yield* new Orchestrator.OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+              });
+            return { sequence: 1, storedEvents: [] };
+          }),
+      },
+    });
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      const run = yield* executor
+        .execute({
+          ...restartEffect(now, { type: "detach" }),
+          request: {
+            type: "provider-turn.steer",
+            providerSessionId: oldSessionId,
+            providerThreadId,
+            providerTurnId,
+            messageId,
+          },
+        })
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("1 minute");
+      yield* Fiber.join(run);
+    }).pipe(Effect.provide(layer));
+    assert.deepEqual(yield* Ref.get(events), dispatched);
+    assert.equal(yield* Ref.get(steers), 1);
   }),
 );
 

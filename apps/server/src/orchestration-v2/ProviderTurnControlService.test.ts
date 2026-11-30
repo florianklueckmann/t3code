@@ -24,6 +24,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
+import * as BotTurnContext from "../bots/BotTurnContext.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
@@ -147,7 +148,7 @@ function layerProjectionStore(
       getThreadShell: () => Effect.die("unused getThreadShell"),
       hasProviderThread: () => Effect.die("unused hasProviderThread"),
       getForkSourceRunIds: () => Effect.die("unused getForkSourceRunIds"),
-      getThreadTitles: () => Effect.die("unused getThreadTitles"),
+      getThreadTitles: () => Effect.succeed({}),
       getThreadLinkMetadata: () => Effect.die("unused getThreadLinkMetadata"),
       findGuestShareThreadId: () => Effect.die("unused findGuestShareThreadId"),
       getThread: () => Effect.die("unused getThread"),
@@ -331,6 +332,7 @@ it.effect(
             layerSessionManager,
             Layer.mock(EventSink.EventSinkV2)({}),
             McpAppModelContext.layerEmpty,
+            BotTurnContext.layerEmpty,
           ),
         ),
       );
@@ -443,6 +445,7 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
                 },
               ]),
           }),
+          BotTurnContext.layerEmpty,
         ),
       ),
     );
@@ -470,5 +473,72 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
         updatedAt: "2026-11-23T14:02:17.000Z",
       },
     ]);
+  }),
+);
+
+it.effect("steers another Bot's message into a turn named by that Bot, not as the user", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:steer-sender");
+    const sender = ThreadId.make("bot-home:mail-bot:project");
+    const sessionId = ProviderSessionId.make("provider-session:steer-sender");
+    const providerTurnId = ProviderTurnId.make("provider-turn:steer-sender");
+    const steered: Array<ProviderAdapter.ProviderAdapterV2SteerInput> = [];
+    const layerControl = ProviderTurnControlService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getProviderControlContext: () =>
+              Effect.succeed({
+                providerThread: { id: "provider-thread", providerSessionId: sessionId },
+                providerTurn: {
+                  id: providerTurnId,
+                  providerThreadId: "provider-thread",
+                  status: "running",
+                },
+                run: { id: RunId.make("run:steer-sender"), status: "running" },
+                message: {
+                  id: "message:steer-sender",
+                  text: "What is on today's agenda?",
+                  attachments: [],
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  senderThreadId: sender,
+                },
+              } as never),
+            getThreadTitles: () => Effect.succeed({ [sender]: "Mail" }),
+          }),
+          Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+            get: () =>
+              Effect.succeedSome({
+                steerTurn: (input: ProviderAdapter.ProviderAdapterV2SteerInput) =>
+                  Effect.sync(() => void steered.push(input)),
+              } as never),
+          }),
+          Layer.mock(EventSink.EventSinkV2)({}),
+          McpAppModelContext.layerEmpty,
+          Layer.mock(BotTurnContext.BotTurnContext)({
+            botNameOfThread: (id) => Effect.succeed(id === sender ? "Mail Bot" : undefined),
+          }),
+        ),
+      ),
+    );
+
+    yield* Effect.gen(function* () {
+      const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+      yield* control.steer({
+        threadId,
+        providerSessionId: sessionId,
+        providerThreadId: ProviderThreadId.make("provider-thread"),
+        providerTurnId,
+        messageId: MessageId.make("message:steer-sender"),
+      });
+    }).pipe(Effect.provide(layerControl));
+
+    assert.deepEqual(
+      steered.map((input) => input.message.text),
+      [
+        `[T3 Code: the Bot "Mail Bot", from its T3 thread "Mail" (threadId "${sender}"), sent this message, not the user.]\n\nWhat is on today's agenda?`,
+      ],
+    );
   }),
 );
