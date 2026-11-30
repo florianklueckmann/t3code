@@ -1,4 +1,4 @@
-import { ThreadId } from "@t3tools/contracts";
+import { BotId, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -10,6 +10,7 @@ import {
   persistState,
   reorderProjects,
   type UiState,
+  useUiStateStore,
 } from "./uiStateStore";
 
 function makeUiState(overrides: Partial<UiState> = {}): UiState {
@@ -17,6 +18,8 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     projectExpandedById: {},
     projectOrder: [],
     sidebarProjectScopeKeys: [],
+    sidebarAreaScope: null,
+    sidebarBotFocus: null,
     threadLastVisitedAtById: {},
     defaultAdvertisedEndpointKey: null,
     pullRequestMergeMethod: "merge",
@@ -87,6 +90,8 @@ describe("parsePersistedState", () => {
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
+      sidebarAreaScope: null,
+      sidebarBotFocus: null,
       pullRequestMergeMethod: "merge",
     });
   });
@@ -152,11 +157,51 @@ describe("uiStateStore persistence", () => {
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
+      sidebarAreaScope: null,
+      sidebarBotFocus: null,
       sidebarProjectScopeKey: null,
       pullRequestMergeMethod: "merge",
     });
     expect(parsePersistedState(persisted)).toEqual({
       ...state,
     });
+  });
+
+  it("restores an area scope across reloads, and a project scope replaces it", () => {
+    for (const scope of [{ area: "Work" }, { area: null }]) {
+      persistState(makeUiState({ sidebarAreaScope: scope }));
+      const persisted = JSON.parse(
+        localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
+      ) as PersistedUiState;
+      expect(parsePersistedState(persisted).sidebarAreaScope).toEqual(scope);
+    }
+    expect(parsePersistedState({ sidebarAreaScope: { area: "" } }).sidebarAreaScope).toBeNull();
+
+    const store = useUiStateStore.getState();
+    store.setSidebarProjectScopeKeys(["github.com/pingdotgg/t3code"]);
+    store.setSidebarAreaScope({ area: "Work" });
+    expect(useUiStateStore.getState()).toMatchObject({
+      sidebarProjectScopeKeys: [],
+      sidebarAreaScope: { area: "Work" },
+    });
+    store.setSidebarProjectScopeKeys(["github.com/pingdotgg/t3code"]);
+    expect(useUiStateStore.getState()).toMatchObject({
+      sidebarProjectScopeKeys: ["github.com/pingdotgg/t3code"],
+      sidebarAreaScope: null,
+    });
+  });
+
+  it("restores the Bot focus across reloads until it is cleared", () => {
+    const focus = { environmentId: EnvironmentId.make("env-1"), botId: BotId.make("bot-1") };
+    const reload = () =>
+      parsePersistedState(
+        JSON.parse(localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}") as PersistedUiState,
+      ).sidebarBotFocus;
+
+    persistState(makeUiState({ sidebarBotFocus: focus }));
+    expect(reload()).toEqual(focus);
+    persistState(makeUiState({ sidebarBotFocus: null }));
+    expect(reload()).toBeNull();
+    expect(parsePersistedState({ sidebarBotFocus: { botId: "bot-1" } }).sidebarBotFocus).toBeNull();
   });
 });

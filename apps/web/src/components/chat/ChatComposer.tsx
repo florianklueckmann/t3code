@@ -9,10 +9,12 @@ import {
   draftRuntimeModeLimitsInstance,
   draftSupportedRuntimeModes,
   resolveCompatibleRuntimeMode,
+  taskRuntimeModeOptions,
   runtimeModeConfig,
   resolveRuntimeModeOptions,
   runtimeModeDenial,
 } from "./runtimeModeConfig";
+import { useWorkThreadChanges } from "../useWorkThreadBot";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -1115,12 +1117,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     );
   // Modes above an administrator's ceiling, or that the provider cannot run in this folder,
   // stay listed, disabled with the reason.
-  const compatibleRuntimeModeOptions = resolveRuntimeModeOptions(
-    compatibleRuntimeModes,
-    managedPolicy,
-    m,
-    runtimeModeLimits,
-  );
+  const taskChanges = useWorkThreadChanges({ environmentId, id: activeThread?.id ?? "" });
+  const compatibleRuntimeModeOptions =
+    taskChanges === null
+      ? resolveRuntimeModeOptions(compatibleRuntimeModes, managedPolicy, m, runtimeModeLimits)
+      : taskRuntimeModeOptions(compatibleRuntimeMode, taskChanges, m);
   // A thread or draft already above the ceiling would be refused; offer the broadest mode left.
   const runtimeModeCeilingDenial = runtimeModeDenial(managedPolicy, compatibleRuntimeMode, m);
   const runtimeModeCeilingFallback =
@@ -2915,7 +2916,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         promptUltrathink={promptUltrathink}
         onPromptEdit={editPromptFromTraitsStable}
         compatibleRuntimeMode={compatibleRuntimeMode}
-        defaultRuntimeMode={props.defaultRuntimeMode}
+        // A task's fixed or unknown permission always shows, whatever the user's default mode.
+        defaultRuntimeMode={taskChanges === null ? props.defaultRuntimeMode : undefined}
         compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
         handleRuntimeModeChange={handleRuntimeModeChange}
         composerControlsCollapsed={composerControlsCollapsed}

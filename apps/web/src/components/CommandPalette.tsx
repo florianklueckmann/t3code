@@ -109,6 +109,7 @@ import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstraps";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { useNewProjectArea } from "../hooks/useAreaScopedProjectKeys";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
@@ -262,6 +263,7 @@ import {
   remoteProjectSourceIcon,
   sourceControlHostIcon,
 } from "./CommandPaletteAddProject";
+import { useCommandPaletteBotItems } from "./CommandPaletteBotItems";
 import { useCommandPaletteThreadActions } from "./CommandPaletteThreadActions";
 import {
   CommandPaletteThreadQueryContext,
@@ -525,6 +527,7 @@ function OpenCommandPaletteDialog(props: {
   const createProject = useAtomCommand(projectEnvironment.create, {
     reportFailure: false,
   });
+  const newProjectArea = useNewProjectArea();
   const updateProject = useOrchestrationCommand(projectEnvironment.update, {
     label: "project unarchive",
   });
@@ -892,6 +895,16 @@ function OpenCommandPaletteDialog(props: {
   const canTriage =
     useAtomValue(serverEnvironment.prepareTriage.permissionAtom(triageEnvironmentId)) &&
     supportsTriage(triageEnvironmentId);
+  const botEnvironment = environments.find(
+    (environment) =>
+      environment.environmentId === (currentProjectEnvironmentId ?? primaryEnvironmentId),
+  );
+  const botItems = useCommandPaletteBotItems(
+    botEnvironment?.connection.phase === "connected" &&
+      botEnvironment.serverConfig?.environment.capabilities.bots === true
+      ? botEnvironment.environmentId
+      : null,
+  );
   const currentProject = resolveCommandPaletteProject(
     projectByKey,
     currentProjectEnvironmentId,
@@ -1894,6 +1907,8 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  actionItems.push(...botItems.actions);
+
   actionItems.push({
     kind: "action",
     value: "action:use-in-another-app",
@@ -2078,7 +2093,10 @@ function OpenCommandPaletteDialog(props: {
           }
         : {}),
       projectSearchItems: projectSearchItems,
-      settingsSearchItems,
+      settingsSearchItems:
+        botItems.settings.length === 0
+          ? settingsSearchItems
+          : [...settingsSearchItems, ...botItems.settings],
       threadSearchItems:
         isLinkedThreadSearch && linkedThreadSearch?.linkedThreads
           ? buildLinkedThreadActionItems(
@@ -2298,6 +2316,7 @@ function OpenCommandPaletteDialog(props: {
     using projectOpen = captureProjectOpen();
     onProjectOpen(projectOpen.claim);
     const projectId = newProjectId();
+    const area = newProjectArea(input.environmentId);
     const createResult = await createProject({
       environmentId: input.environmentId,
       input: {
@@ -2306,6 +2325,7 @@ function OpenCommandPaletteDialog(props: {
         workspaceRoot: cwd,
         createWorkspaceRootIfMissing: true,
         defaultModelSelection: null,
+        ...(area === undefined ? {} : { area }),
       },
     });
     if (createResult._tag === "Failure") {
@@ -2618,6 +2638,7 @@ function OpenCommandPaletteDialog(props: {
     const flowGeneration = cloneLookupGeneration.current;
     using projectOpen = captureProjectOpen();
     setIsRemoteProjectCloning(true);
+    const cloneArea = newProjectArea(addProjectCloneFlow.environmentId);
     const startResult = await startProjectClone({
       environmentId: addProjectCloneFlow.environmentId,
       input: {
@@ -2626,6 +2647,7 @@ function OpenCommandPaletteDialog(props: {
         createdAt: new Date().toISOString(),
         remoteUrl: addProjectCloneFlow.remoteUrl,
         destinationPath,
+        ...(cloneArea === undefined ? {} : { area: cloneArea }),
       },
     });
     setIsRemoteProjectCloning(false);

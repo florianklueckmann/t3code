@@ -22,6 +22,7 @@ export type ThreadActionMenuId =
   | "unsnooze"
   | "rename"
   | "regenerate-title"
+  | "fresh-conversation"
   | "mark-unread"
   | "share-guest"
   | "move-workspace"
@@ -123,6 +124,7 @@ export interface ThreadActionMenuState {
     readonly snooze: boolean;
     readonly pinning: boolean;
     readonly titleRegeneration: boolean;
+    readonly conversationRecovery?: boolean;
   };
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
   /** Guest links need their own grant, so the caller checks it instead of `canOperate`. */
@@ -245,6 +247,16 @@ export function buildThreadActionMenuItems(
               : resolve(msg("Regenerate title")),
             icon: "refresh-cw",
             disabled: state.isRegeneratingTitle,
+          },
+        ]
+      : []),
+    ...(state.supports.conversationRecovery
+      ? [
+          {
+            id: "fresh-conversation" as const,
+            label: resolve(msg("Start fresh conversation")),
+            icon: "refresh-cw",
+            disabled: state.isRunning,
           },
         ]
       : []),
