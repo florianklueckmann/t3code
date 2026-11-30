@@ -86,6 +86,47 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.scheduledTasksDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRunNow]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
+  // Bot instructions steer provider turns, so editing a Bot is operating it.
+  [WS_METHODS.botsCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsSetArchived]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsAttachProject]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsUpdateProjectContext]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsDetachProject]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsOpenHome]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsRemoveHome]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsStartTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsCancelTask]: AuthOrchestrationOperateScope,
+  // Clearing removes worktrees, as removing one by hand does.
+  [WS_METHODS.botsClearWorktreePool]: AuthSourceControlWriteScope,
+  [WS_METHODS.botsRecordLearning]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsDecideLearning]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsRetireLearning]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsRestoreLearning]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsDecideLearningSuggestion]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsSaveContinuation]: AuthOrchestrationOperateScope,
+  // MCP connection definitions hold credential bindings, like other settings secrets.
+  [WS_METHODS.mcpConnectionsCreate]: AuthSettingsWriteScope,
+  [WS_METHODS.mcpConnectionsUpdate]: AuthSettingsWriteScope,
+  [WS_METHODS.mcpConnectionsRemove]: AuthSettingsWriteScope,
+  // A grant hands a Bot those credentials, so it needs the authority that manages them.
+  [WS_METHODS.botsSetMcpGrants]: AuthSettingsWriteScope,
+  // Refreshing may read secrets from a secret provider, which can prompt an unlock.
+  [WS_METHODS.mcpConnectionsRefresh]: AuthSettingsWriteScope,
+  // Signing in or out changes which account the connection's credentials reach.
+  [WS_METHODS.mcpConnectionsOAuthStart]: AuthSettingsWriteScope,
+  [WS_METHODS.mcpConnectionsOAuthComplete]: AuthSettingsWriteScope,
+  [WS_METHODS.mcpConnectionsOAuthCancel]: AuthSettingsWriteScope,
+  [WS_METHODS.mcpConnectionsOAuthDisconnect]: AuthSettingsWriteScope,
+  // The calendar list names accounts; setup raises a macOS prompt; the selection is what Bots read.
+  [WS_METHODS.mcpConnectionsCalendarInspect]: AuthSettingsWriteScope,
+  [WS_METHODS.mcpConnectionsCalendarSetup]: AuthSettingsWriteScope,
+  [WS_METHODS.mcpConnectionsCalendarUpdate]: AuthSettingsWriteScope,
+  [WS_METHODS.botsConfigureMaintenance]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsRunMaintenance]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsConfigureHomeCheck]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsConfigureAttention]: AuthOrchestrationOperateScope,
+  [WS_METHODS.botsConfigureFailureDiagnosis]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,
   // An answer, a resume and a cancel each decide what a run's agents do next.
   [WS_METHODS.workflowsAnswer]: AuthOrchestrationOperateScope,
