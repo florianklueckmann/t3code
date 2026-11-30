@@ -46,6 +46,7 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -530,6 +531,9 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> = () => Effect.void,
   extraAdapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]> = [],
   needsOwnTurn?: ProviderAdapter.ProviderAdapterV2["Service"]["needsOwnTurn"],
+  wrapProjectionStore?: NonNullable<
+    Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2]
+  >["wrapProjectionStore"],
 ) {
   const driver = ProviderDriverKind.make(nativeGoals === undefined ? "codex" : "opencode");
   const cwd = yield* checkpointWorkspace(name);
@@ -668,7 +672,10 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   const layer = ProviderReplayHarness.layerWithRegistry(
     { name },
     ProviderAdapterRegistry.layerFromAdapters([adapter, ...extraAdapters]),
-    { runEffectWorker: false },
+    {
+      runEffectWorker: false,
+      ...(wrapProjectionStore === undefined ? {} : { wrapProjectionStore }),
+    },
   );
   const startFirstTurn = Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2971,6 +2978,273 @@ it.effect.each([true])(
     }),
 );
 
+it.effect.each(
+  (["thread.stop", "run.interrupt"] as const).flatMap((type) =>
+    (["alive", "lost before stop", "lost after stop"] as const).map((session) => ({
+      type,
+      session,
+    })),
+  ),
+)(
+  "$type during a steering restart returns the provider thread to idle once the superseded turn stops (session $session)",
+  ({ type, session }) =>
+    Effect.gen(function* () {
+      const { started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        `stop-during-restart-${type}-${session.replaceAll(" ", "-")}`,
+        true,
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = yield* startFirstTurn;
+        const first = started[0]!;
+        // The process exits before the superseded turn reports an end, so no terminal follows.
+        const loseSession = providerSessions.release({
+          providerSessionId: first.providerThread.providerSessionId!,
+          reason: "runtime_error",
+          detail: "Provider process exited.",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("restart"),
+          threadId,
+          messageId: MessageId.make("message:restart"),
+          text: "restart",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "restart_active", targetRunId: first.runId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const idle = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-thread.updated" && event.payload.status === "idle",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        if (session === "lost before stop") yield* loseSession;
+        // Stop lands before the worker runs the restart, while the superseded turn still runs.
+        const stop = { commandId: CommandId.make("stop"), threadId };
+        yield* orchestrator.dispatch(
+          type === "run.interrupt" ? { ...stop, type, runId: first.runId } : { ...stop, type },
+        );
+        if (session !== "lost before stop") {
+          assert.deepEqual(
+            (yield* orchestrator.getThreadProjection(threadId)).providerThreads.map(
+              (providerThread) => providerThread.status,
+            ),
+            ["active"],
+          );
+        }
+        if (session === "lost after stop") yield* loseSession;
+        yield* worker.drain();
+        yield* Fiber.join(idle);
+
+        const stopped = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          started.map((turn) => turn.message.text),
+          ["first"],
+        );
+        assert.deepEqual(
+          stopped.runs.map((run) => run.status),
+          ["interrupted"],
+        );
+        // A turn its lost session never ended is repaired by the thread's next start.
+        assert.deepEqual(
+          stopped.providerTurns.map((turn) => turn.status),
+          [session === "lost after stop" ? "running" : "interrupted"],
+        );
+        assert.deepEqual(
+          stopped.providerThreads.map((providerThread) => providerThread.status),
+          ["idle"],
+        );
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+const claudeSelection = {
+  instanceId: ProviderInstanceId.make("claudeAgent"),
+  model: "claude-test",
+};
+const claudeAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+  instanceId: claudeSelection.instanceId,
+  driver: ProviderDriverKind.make("claudeAgent"),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+  openSession: () => Effect.die("the Claude instance never starts a turn here"),
+};
+
+it.effect.each([{ check: "terminal selection", session: "alive" }] as const)(
+  "cross-provider restart Stop: $check (original session $session)",
+  ({ check }) =>
+    Effect.gen(function* () {
+      const settlementRead = yield* Deferred.make<void>();
+      const { started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        `handoff-stop-${check.replaceAll(" ", "-")}`,
+        true,
+        true,
+        Effect.void,
+        true,
+        undefined,
+        undefined,
+        [claudeAdapter],
+        undefined,
+        (store) => ({
+          ...store,
+          getThreadRecords: (threadId, records, scope) =>
+            store
+              .getThreadRecords(threadId, records, scope)
+              .pipe(
+                Effect.tap(() =>
+                  scope?.providerTurnThreadIds === undefined
+                    ? Effect.void
+                    : Deferred.succeed(settlementRead, undefined),
+                ),
+              ),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = yield* startFirstTurn;
+        const first = started[0]!;
+        const oldThread = first.providerThread;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("restart-to-claude"),
+          threadId,
+          messageId: MessageId.make("message:restart-to-claude"),
+          text: "restart on Claude",
+          attachments: [],
+          modelSelection: claudeSelection,
+          dispatchMode: { type: "restart_active", targetRunId: first.runId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const handedOff = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(handedOff.runs[0]?.status, "starting");
+        assert.notEqual(handedOff.runs[0]?.providerThreadId, oldThread.id);
+        assert.equal(handedOff.thread.activeProviderThreadId, handedOff.runs[0]?.providerThreadId);
+
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop"),
+          threadId,
+        });
+        yield* worker.drain();
+        yield* Deferred.await(settlementRead);
+        yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
+        const stopped = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(stopped.runs[0]?.status, "interrupted");
+        assert.equal(
+          stopped.thread.activeProviderThreadId,
+          handedOff.thread.activeProviderThreadId,
+        );
+        assert.equal(started.length, 1);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect("Stop terminal settlement preserves a provider selected after its guard read", () =>
+  Effect.gen(function* () {
+    const competingWriteCommitted = yield* Deferred.make<void>();
+    let writeCompetingSnapshot: Effect.Effect<void> | undefined;
+    const { started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "stop-terminal-settlement-selection-race",
+      true,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      undefined,
+      [],
+      undefined,
+      (store) => ({
+        ...store,
+        getThreadRecords: (threadId, records, scope) =>
+          store.getThreadRecords(threadId, records, scope).pipe(
+            Effect.tap(() => {
+              if (
+                scope?.providerTurnThreadIds === undefined ||
+                writeCompetingSnapshot === undefined
+              ) {
+                return Effect.void;
+              }
+              const write = writeCompetingSnapshot;
+              writeCompetingSnapshot = undefined;
+              return write.pipe(
+                Effect.andThen(Deferred.succeed(competingWriteCommitted, undefined)),
+              );
+            }),
+          ),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const commands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const threadId = yield* startFirstTurn;
+      const first = started[0]!;
+      const otherThreadId = ProviderThreadId.make("provider-thread:competing-snapshot");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("restart"),
+        threadId,
+        messageId: MessageId.make("message:restart"),
+        text: "restart",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "restart_active", targetRunId: first.runId },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("stop"),
+        threadId,
+      });
+      const stopped = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(stopped.runs[0]?.status, "interrupted");
+      assert.equal(stopped.thread.activeProviderThreadId, first.providerThread.id);
+      assert.equal(stopped.providerThreads[0]?.status, "active");
+
+      writeCompetingSnapshot = Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("competing-provider-thread-update"),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...first.providerThread,
+                id: otherThreadId,
+                status: "idle",
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(threadId)).thread.activeProviderThreadId,
+          otherThreadId,
+        );
+      }).pipe(Effect.orDie);
+
+      yield* worker.drain();
+      yield* Deferred.await(competingWriteCommitted);
+      yield* commands.withLock(threadId, Effect.void);
+      const settled = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(settled.thread.activeProviderThreadId, otherThreadId);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 // regression: #32891 a restart that arrives after the turn ended is lost
 it.effect.each([
   { status: "completed", settled: true },
@@ -3675,4 +3949,119 @@ it.effect("an agent's auto send steers past its own explicitly queued message", 
       ),
     );
   }),
+);
+
+it.effect("shows a steer that could not be delivered as not sent, next to the message", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { layer, started, startFirstTurn } =
+        yield* nextTurnSelectionHarness("steering-delivery-fail");
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = yield* startFirstTurn;
+        const messageId = MessageId.make("message:undelivered-steer");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("steer"),
+          threadId,
+          messageId,
+          text: "late steer",
+          attachments: [],
+          dispatchMode: { type: "steer_active", targetRunId: started[0]!.runId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const failure = {
+          class: "validation_error",
+          message: "codex is turned off for this project, so this message was not sent.",
+          code: "provider_instance_disabled",
+          retryable: false,
+        } as const;
+        yield* orchestrator.dispatch({
+          type: "message.delivery.fail",
+          commandId: CommandId.make("steer-failed"),
+          threadId,
+          messageId,
+          failure,
+        });
+
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const steer = projection.turnItems.find(
+          (item) => item.type === "user_message" && item.messageId === messageId,
+        );
+        const notSent = projection.turnItems.find((item) => item.type === "error");
+        assert.equal(steer?.type === "user_message" ? steer.text : undefined, "late steer");
+        assert.deepEqual(
+          notSent?.type === "error"
+            ? { runId: notSent.runId, title: notSent.title, failure: notSent.failure }
+            : undefined,
+          { runId: steer?.runId ?? null, title: "Message not sent", failure },
+        );
+      }).pipe(Effect.provide(layer));
+    }),
+  ),
+);
+
+it.effect("a Bot maintenance compaction still starting gives way to a message, which runs", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cwd, layer, send, started } = yield* goalHarness("compact-during-start");
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = ThreadId.make("thread:compact-during-start");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:compact-during-start"),
+          title: "Compaction during start",
+          modelSelection: runSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const messageStarting = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.status === "starting" &&
+              event.payload.userMessageId === "message:after",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const compactionId = `bot-maintenance:compact:${threadId}:1`;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(compactionId),
+          threadId,
+          messageId: MessageId.make(compactionId),
+          text: "/compact",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "system",
+          creationSource: "server",
+        });
+        yield* send("after", "Plan tomorrow.", "auto");
+        yield* worker.drain();
+        yield* Fiber.join(messageStarting);
+        yield* worker.drain();
+
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          projection.runs.find((run) => run.userMessageId === compactionId)?.status,
+          "interrupted",
+        );
+        // The provider never compacted; its one turn is the message, after the usual history.
+        assert.lengthOf(started, 1);
+        assert.isTrue(started[0]!.message.text.endsWith("User message:\nPlan tomorrow."));
+      }).pipe(Effect.provide(layer));
+    }),
+  ),
 );

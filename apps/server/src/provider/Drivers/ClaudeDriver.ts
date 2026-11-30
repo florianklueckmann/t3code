@@ -16,6 +16,7 @@ import { HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 
+import { makeClaudeSealedGeneration } from "../../textGeneration/ClaudeSealedGeneration.ts";
 import { makeClaudeTextGeneration } from "../../textGeneration/ClaudeTextGeneration.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -453,15 +454,25 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     );
     readCurrentSnapshot = snapshot.getSnapshot;
 
+    const claudeEnvironment = yield* makeClaudeEnvironment(effectiveConfig, processEnv);
     const auth = yield* makeClaudeAuth({
       instanceId,
       credentialKey: continuationGroupKey,
       binaryPath: effectiveConfig.binaryPath,
-      environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
+      environment: claudeEnvironment,
       onChanged: Cache.invalidateAll(capabilitiesProbeCache).pipe(
         Effect.andThen(snapshot.refresh),
         Effect.ignore,
       ),
+    });
+
+    const sealedGeneration = yield* makeClaudeSealedGeneration({
+      getSnapshot: snapshot.getSnapshot,
+      settings: effectiveConfig,
+      environment: claudeEnvironment,
+      configDir,
+      modelCatalog: (cwd) =>
+        modelCatalog.pipe(Effect.flatMap((catalog) => modelRoutes.route(catalog, cwd))),
     });
 
     // Same rules as Codex: serialised on the config directory that holds the
@@ -573,6 +584,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       orchestrationAdapter,
       textGeneration,
+      sealedGeneration,
       consumeResetCredit,
       auth,
     } satisfies ProviderInstance;
