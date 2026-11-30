@@ -1,6 +1,7 @@
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -9,6 +10,8 @@ import {
   type ModelSelection,
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
+  type OrchestrationV2BotOrigin,
+  type BotId,
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2WorkflowOrigin,
   type OrchestrationV2LinkOrigin,
@@ -26,6 +29,7 @@ import {
   type GitManagerServiceError,
   TaskFolderError,
   ThreadId,
+  mayBeBotWorkThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -118,6 +122,12 @@ export interface ThreadLaunchInput {
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
+  /**
+   * "skip" leaves out the project's setup script: the worktree already has what it installs.
+   * "await" runs it in an existing worktree, and the agent starts only once it succeeded, even
+   * when the script is async.
+   */
+  readonly setupScript?: "skip" | "await";
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
     readonly ref: {
@@ -135,11 +145,16 @@ export interface ThreadLaunchInput {
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   /** The workflow run this thread is an agent step of. */
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
+  readonly botOrigin?: OrchestrationV2BotOrigin;
+  /** The Bot whose Home, conversation or task work thread this is. */
+  readonly botId?: BotId;
+  /** The thread whose agent launched this one, if one did. */
+  readonly createdByThreadId?: ThreadId;
 }
 
 type PreparationInput = Pick<
   ThreadLaunchInput,
-  "commandId" | "projectId" | "workspaceStrategy" | "initialMessage" | "linkOrigin"
+  "commandId" | "projectId" | "workspaceStrategy" | "initialMessage" | "linkOrigin" | "setupScript"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string };
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
@@ -338,6 +353,7 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const worktreeRestore = yield* Effect.serviceOption(ThreadWorktreeRestore);
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -660,7 +676,10 @@ const make = Effect.gen(function* () {
     );
 
     const reused = input.reusedWorktree;
-    const tracked = input.workspaceStrategy.type === "worktree" || reused !== undefined;
+    const tracked =
+      input.workspaceStrategy.type === "worktree" ||
+      reused !== undefined ||
+      input.setupScript === "await";
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
     let createdTaskFolder: string | null = null;
@@ -678,11 +697,11 @@ const make = Effect.gen(function* () {
         stages: ["fetch", "checkout", "submodules", "setup-script", "agent"],
         fiber: yield* Effect.fiber,
       });
-    } else if (reused !== undefined) {
+    } else if (reused !== undefined || input.setupScript === "await") {
       yield* setupTracker.begin({
         threadId,
         branch: input.workspaceStrategy.branch ?? null,
-        baseRef: reused.baseRef,
+        baseRef: reused?.baseRef ?? null,
         stages: ["setup-script", "agent"],
         fiber: yield* Effect.fiber,
       });
@@ -1146,7 +1165,9 @@ const make = Effect.gen(function* () {
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
       const setup =
-        worktreePath === null || (yield* projectCommandsNow) !== "permitted"
+        worktreePath === null ||
+        input.setupScript === "skip" ||
+        (yield* projectCommandsNow) !== "permitted"
           ? ({ status: "no-script" } as const)
           : yield* setupScripts
               .runForThread({
@@ -1185,6 +1206,8 @@ const make = Effect.gen(function* () {
           },
         }));
         if (setup.completion) {
+          // An awaited setup holds the agent back even when the script itself runs async.
+          const background = setup.async && input.setupScript !== "await";
           const awaitCompletion = Effect.gen(function* () {
             const completion = yield* setup.completion!;
             if (completion.skipped) {
@@ -1197,14 +1220,14 @@ const make = Effect.gen(function* () {
               completion.exitCode === 0 ? "done" : "failed",
               `exited with ${completion.exitCode ?? "no exit code"}`,
             );
-            if (completion.exitCode !== 0 && !setup.async)
+            if (completion.exitCode !== 0 && !background)
               return yield* mapError(
                 input,
                 "run-setup-script",
                 threadId,
               )(`Setup script exited with ${completion.exitCode ?? "no exit code"}.`);
           });
-          if (setup.async) {
+          if (background) {
             // Record the result when the script ends, not after the agent starts.
             const asyncSetup = yield* awaitCompletion.pipe(
               Effect.catchCause((cause) =>
@@ -1455,7 +1478,9 @@ const make = Effect.gen(function* () {
       const prepare = prepareInBackground(input, threadId, runId, releaseWorkspace);
       if (
         runId === null ||
-        (input.workspaceStrategy.type !== "worktree" && input.reusedWorktree === undefined)
+        (input.workspaceStrategy.type !== "worktree" &&
+          input.reusedWorktree === undefined &&
+          input.setupScript !== "await")
       ) {
         return yield* prepare;
       }
@@ -1639,6 +1664,11 @@ const make = Effect.gen(function* () {
                   ? {}
                   : { delegatedFrom: input.delegatedFrom }),
                 ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
+                ...(input.botOrigin === undefined ? {} : { botOrigin: input.botOrigin }),
+                ...(input.botId === undefined ? {} : { botId: input.botId }),
+                ...(input.createdByThreadId === undefined
+                  ? {}
+                  : { createdByThreadId: input.createdByThreadId }),
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
                 ...(initialMessage === undefined
@@ -1914,6 +1944,12 @@ const make = Effect.gen(function* () {
             reusedWorktree: { baseRef: workspacePreparation.baseRef },
           }
         : null;
+    // A Bot task's worktree went back to the pool when its setup failed, whether the task made it
+    // or took it from the pool; a retry takes one again and waits for setup, as the launch did.
+    const botPooled =
+      mayBeBotWorkThreadId(thread.id) &&
+      (reuse !== null || workspacePreparation.type === "existing_worktree");
+    if (botPooled && Option.isSome(worktreeRestore)) yield* worktreeRestore.value.restore(thread);
     return yield* schedulePreparation(
       {
         commandId: input.commandId,
@@ -1922,6 +1958,7 @@ const make = Effect.gen(function* () {
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
         ...askedByAgent(thread, message),
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
+        ...(botPooled ? { setupScript: "await" as const } : {}),
         ...(message === undefined
           ? {}
           : {
