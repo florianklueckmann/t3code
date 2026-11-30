@@ -18,6 +18,8 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import {
+  BotId,
+  botHomeProjectId,
   defaultInstanceIdForDriver,
   DEFAULT_MODEL_BY_PROVIDER,
   EnvironmentId,
@@ -58,6 +60,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createMemoryStorage } from "./lib/storage";
 
 import {
+  botConversationDraftKey,
   COMPOSER_DRAFT_STORAGE_KEY,
   subscribeComposerDraftModelReconciliation,
   deriveEffectiveComposerModelState,
@@ -1816,5 +1819,39 @@ describe("composerDraftStore checkout pull request", () => {
     liveBranchSync("main");
 
     expect(toLink()).toBeNull();
+  });
+});
+
+describe("composerDraftStore Bot conversation drafts", () => {
+  const botId = BotId.make("bot-ada");
+  const projectRef = scopeProjectRef(TEST_ENVIRONMENT_ID, ProjectId.make("project-bot"));
+  const ownHomeRef = scopeProjectRef(TEST_ENVIRONMENT_ID, botHomeProjectId(botId));
+  const draftId = DraftId.make("draft-bot");
+  const draftKey = botConversationDraftKey(TEST_ENVIRONMENT_ID, botId);
+
+  beforeEach(() => {
+    resetComposerDraftStore();
+  });
+
+  const store = () => useComposerDraftStore.getState();
+
+  it("keeps the Bot as the draft moves between its projects and through a save", () => {
+    store().setLogicalProjectDraftThreadId(draftKey, ownHomeRef, draftId, {
+      threadId: ThreadId.make("thread-bot"),
+      botId,
+    });
+    store().setLogicalProjectDraftThreadId(draftKey, projectRef, draftId);
+    store().setDraftThreadContext(draftId, { envMode: "worktree" });
+
+    expect(store().getDraftSession(draftId)).toMatchObject({
+      botId,
+      projectId: projectRef.projectId,
+      logicalProjectKey: draftKey,
+    });
+    // The project's own draft is a different one.
+    expect(store().getDraftSessionByLogicalProjectKey(scopedProjectKey(projectRef))).toBeNull();
+    expect(
+      partializeComposerDraftStoreState(store()).draftThreadsByThreadKey[draftId],
+    ).toMatchObject({ botId });
   });
 });

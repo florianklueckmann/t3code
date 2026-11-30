@@ -16,6 +16,7 @@ import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import type { MessageResolver } from "../../i18n/messages";
 import { commandLabel } from "./KeybindingsSettings.logic";
 import type { ResolvedSettingsScope } from "./settingsScope";
+import { BOT_GENERAL_SETTINGS_SEARCH_ITEMS, BOT_SETTINGS_SEARCH_ITEMS } from "./settingsSearchFork";
 
 export type SettingsPath =
   | "/settings/projects"
@@ -33,6 +34,8 @@ export type SettingsPath =
   | "/settings/browser"
   | "/settings/devices"
   | "/settings/scheduled-tasks"
+  | "/settings/bots"
+  | "/settings/mcp-connections"
   | "/settings/source-control"
   | "/settings/worktrees"
   | "/settings/connections"
@@ -125,6 +128,8 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/about": msg("About"),
   "/settings/voice": msg("Voice"),
   "/settings/archived": msg("Archive"),
+  "/settings/bots": msg("Bots"),
+  "/settings/mcp-connections": msg("MCP connections"),
 };
 
 /** Sidebar labels; an entry of its own lets a translator shorten one below its page title. */
@@ -164,6 +169,8 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/browser",
       "/settings/devices",
       "/settings/scheduled-tasks",
+      "/settings/bots",
+      "/settings/mcp-connections",
     ],
   },
   {
@@ -546,6 +553,7 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/general",
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
+  ...BOT_GENERAL_SETTINGS_SEARCH_ITEMS,
   {
     id: "boring-sidebar",
     title: msg("Boring sidebar (group by project)"),
@@ -1629,6 +1637,7 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("new 1password vault op cli account")],
     secretProvidersOnly: true,
   },
+  ...BOT_SETTINGS_SEARCH_ITEMS,
   {
     id: "archive",
     title: msg("Archived threads"),
@@ -1662,6 +1671,8 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
   "/settings/tools": null,
+  "/settings/bots": null,
+  "/settings/mcp-connections": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,

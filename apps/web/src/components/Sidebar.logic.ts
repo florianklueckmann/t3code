@@ -1,16 +1,20 @@
+import type { BotMood } from "@t3tools/client-runtime/bot-appearance";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   resolveThreadConnectionStatus,
   resolveThreadWorkingStartedAt,
+  type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import {
   filterVisibleThreadListThreads,
+  resolveProjectFolderDot as resolveSidebarFolderDot,
   type ThreadListSection,
+  type VisibleThreadListThread,
 } from "@t3tools/client-runtime/state/thread-list";
 import {
-  hasUnseenCompletion,
+  resolveThreadListRowStatus,
   resolveThreadListStatus,
   type ThreadListStatusInput,
 } from "@t3tools/client-runtime/state/thread-status";
@@ -24,7 +28,9 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { defaultAnimateLayoutChanges, type AnimateLayoutChanges } from "@dnd-kit/sortable";
+import { threadsHiddenByProjectScope } from "@t3tools/client-runtime/state/project-areas";
 import {
+  mayBeBotHomeThreadId,
   type ContextMenuItem,
   type EnvironmentId,
   type ProjectId,
@@ -36,6 +42,7 @@ import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/c
 import type { AsyncResult } from "effect/reactivity";
 import {
   effectiveSnoozed,
+  hasUnseenCompletion,
   hasUnseenRunFailure,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
@@ -423,7 +430,7 @@ type SidebarThreadDropPlan =
     }
   | {
       readonly kind: "move-active";
-      readonly order: readonly string[];
+      readonly order: readonly string[] | null;
       readonly assignments: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>;
       readonly unpin: boolean;
       readonly unsettle: boolean;
@@ -531,8 +538,11 @@ export function planSidebarGroupMove(input: {
   readonly target: Pick<SidebarDropTarget, "section" | "bounds">;
   readonly keysById: ReadonlyMap<string, string | null | undefined>;
   readonly reorderableKeys: ReadonlySet<string>;
+  /** See `planSidebarThreadDrop`. A group stays in its section, so a move in Active is a no-op. */
+  readonly activeTimeOrdered?: boolean;
 }): ReadonlyArray<{ readonly id: string; readonly orderKey: string }> | null {
   const { members, target } = input;
+  if (input.activeTimeOrdered && target.section === "active") return null;
   if (!target.bounds || members.some((key) => !input.reorderableKeys.has(key))) return null;
   const keys = orderKeysWithin(target.bounds, input.keysById, members.length, target.section);
   return keys && keys.map((orderKey, index) => ({ id: members[index]!, orderKey }));
@@ -553,6 +563,8 @@ export function planSidebarThreadDrop(input: {
   readonly reorderableKeys: ReadonlySet<string>;
   readonly activeOrder: readonly string[];
   readonly activeKeysById: ReadonlyMap<string, string | null | undefined>;
+  /** Active follows a Bot focus, so a drop there must not persist that order. */
+  readonly activeTimeOrdered?: boolean;
 }): SidebarThreadDropPlan {
   const {
     activeKey,
@@ -631,6 +643,18 @@ export function planSidebarThreadDrop(input: {
   };
   switch (target.section) {
     case "active": {
+      if (input.activeTimeOrdered) {
+        return activeSection === "active"
+          ? { kind: "none" }
+          : {
+              kind: "move-active",
+              order: null,
+              assignments: [],
+              unpin: activePinned,
+              unsettle: activeSettled,
+              unsnooze: activeSection === "snoozed",
+            };
+      }
       const order = target.activeOrder;
       if (
         activeSection === "active" &&
@@ -773,6 +797,18 @@ export async function deleteSelectedThreadEntries<
   return { deletedThreadKeys, firstFailure };
 }
 
+/** The shared list filter without Bot home conversations, which live in the Bot rail instead. */
+export function filterSidebarV2VisibleThreads<T extends VisibleThreadListThread>(
+  threads: readonly T[],
+  scopedProjectKeys: ReadonlySet<string> | null,
+  delegatedUnderParent: ReadonlySet<string>,
+): T[] {
+  return filterVisibleThreadListThreads(
+    threads.filter((thread) => !mayBeBotHomeThreadId(thread.id)),
+    { scopedProjectKeys, delegatedUnderParent },
+  );
+}
+
 export function buildBulkTitleRegenerationContextMenuItem(input: {
   supportedCount: number;
   actionableCount: number;
@@ -815,6 +851,7 @@ type ThreadStatusInput = Pick<
   | "pendingGuestMessageCount"
   | "interactionMode"
   | "latestRun"
+  | "markedUnreadAt"
   | "runtime"
   | "connectionPhase"
   | "remoteWorking"
@@ -1084,7 +1121,63 @@ export function resolveWindowTitleThreadStatus(
   }
 }
 
-export { resolveProjectFolderDot as resolveSidebarFolderDot } from "@t3tools/client-runtime/state/thread-list";
+export { resolveSidebarFolderDot };
+
+/** A Bot's face for one of its conversations. A usage limit shares the attention dot, but
+ * nothing there is for the user to answer, so the Bot keeps its idle face. */
+export function resolveBotThreadMood(thread: ThreadStatusInput & ThreadListStatusInput): BotMood {
+  switch (resolveSidebarFolderDot([thread])) {
+    case "attention":
+      return resolveThreadListRowStatus(thread) === "limited" ? "idle" : "attention";
+    case "failed":
+      return "failed";
+    case "unread":
+      return "done";
+    case "working":
+      return "working";
+    case null:
+      return "idle";
+  }
+}
+
+/**
+ * The dot on the filter button while an area hides part of the list: the most
+ * urgent state among hidden threads and the homes of Bots the rail hides.
+ * Settled, snoozed and working threads stay quiet.
+ */
+export function resolveOutOfScopeDot(input: {
+  readonly threads: readonly EnvironmentThreadShell[];
+  readonly scopedProjectKeys: ReadonlySet<string>;
+  /** `environmentId:botId` of the Bots the rail shows, from `botRailKeys`. */
+  readonly railBotKeys: ReadonlySet<string>;
+  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly localLastVisitedAtById: Readonly<Record<string, string>>;
+  readonly now: string;
+}): "attention" | "failed" | "unread" | null {
+  const hidden = threadsHiddenByProjectScope(
+    input.threads,
+    input.scopedProjectKeys,
+    input.railBotKeys,
+  ).filter(
+    (thread) =>
+      thread.settledOverride !== "settled" &&
+      !effectiveSnoozed(thread, { now: input.now }) &&
+      (mayBeBotHomeThreadId(thread.id) ||
+        filterSidebarV2VisibleThreads([thread], null, input.delegatedUnderParent).length === 1),
+  );
+  const dot = resolveSidebarFolderDot(
+    hidden.map((thread) => ({
+      ...thread,
+      lastVisitedAt: resolveThreadLastVisitedAt(
+        thread.lastVisitedAt,
+        input.localLastVisitedAtById[
+          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
+        ],
+      ),
+    })),
+  );
+  return dot === "working" ? null : dot;
+}
 
 /**
  * Keys the old per-project sidebar saved folder open state under, most
@@ -1460,7 +1553,7 @@ export function sortSidebarV2ProjectGroups<
 ): TProject[] {
   return sortLogicalProjectsForSidebar(
     projects,
-    filterVisibleThreadListThreads(threads, { delegatedUnderParent }),
+    filterSidebarV2VisibleThreads(threads, null, delegatedUnderParent),
     sortOrder,
   );
 }

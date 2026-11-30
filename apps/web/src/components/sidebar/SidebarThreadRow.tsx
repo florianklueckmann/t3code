@@ -2,6 +2,7 @@ import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
+import { resolveBotAppearance } from "@t3tools/client-runtime/bot-appearance";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
@@ -17,6 +18,7 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   canSnooze,
   hasQueuedTurnStart,
+  hasUnseenCompletion,
   QUEUED_TURN_START_GRACE_MS,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -101,7 +103,6 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import {
-  hasUnseenCompletion,
   resolveThreadListRowStatus,
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";
@@ -133,6 +134,8 @@ import {
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { useThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
+import { BotAvatar } from "../BotAvatar";
+import { useWorkThreadBot } from "../useWorkThreadBot";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
 import { preloadThreadPullRequestsPanel } from "../chat/rightPanelSurfacePreload";
@@ -348,6 +351,7 @@ function SidebarThreadTooltip({
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
   const gt = useGT();
   const m = useMessages();
+  const workBot = useWorkThreadBot(thread);
   return (
     <>
       <ThreadHoverCard
@@ -364,6 +368,14 @@ function SidebarThreadTooltip({
           ) : null
         }
       >
+        {workBot ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <BotAvatar appearance={resolveBotAppearance(workBot)} size={12} className="shrink-0" />
+            <div className="min-w-0 truncate text-foreground/75">
+              {gt`Task of ${{ bot: workBot.name }}`}
+            </div>
+          </div>
+        ) : null}
         {projectDisplayName ? (
           <div className="flex min-w-0 items-center gap-2">
             {project ? (
@@ -840,6 +852,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   } = props;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
+  const workBot = useWorkThreadBot(thread);
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const canTriageThread = !useEnvironmentScopeDenied(
     thread.environmentId,
@@ -1455,13 +1468,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   );
   // Components are created here rather than in itemNode, where the compiler cannot cache them:
   // a fresh element would re-render each one whenever the row does.
-  const projectFavicon = props.project ? (
+  const projectFavicon = workBot ? (
+    <BotAvatar appearance={resolveBotAppearance(workBot)} size={16} className="shrink-0" />
+  ) : props.project ? (
     <ProjectFavicon
       project={props.project}
       fallbackProjects={projectIconFallbacks}
       className="size-4 shrink-0"
     />
   ) : null;
+  const projectNameLabel = [workBot?.name, props.projectDisplayName].filter(Boolean).join(" · ");
   const compactEnvironment =
     props.environmentLabel === null ? null : (
       <SharedTooltipTrigger
@@ -1589,14 +1605,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "projectIcon":
         return projectFavicon;
       case "projectName":
-        return props.projectDisplayName ? (
+        return projectNameLabel ? (
           <span
             className={cn(
               "truncate font-normal text-secondary-label text-xs",
               sidebarRowItemFlexClassName(token, titleStretches),
             )}
           >
-            {props.projectDisplayName}
+            {projectNameLabel}
           </span>
         ) : null;
       case "environment":
@@ -1867,7 +1883,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           {/* `contents` keeps one-line rows a single flex row. */}
           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
-            {inFolder ? null : (
+            {workBot ? (
+              // A Bot's work thread keeps its avatar in folders too, so it reads as the Bot's.
+              <span className="flex shrink-0 items-center">
+                <BotAvatar appearance={resolveBotAppearance(workBot)} size={16} />
+                <span className="sr-only">
+                  <T>
+                    Task of the Bot <Var>{workBot.name}</Var>
+                  </T>
+                </span>
+              </span>
+            ) : inFolder ? null : (
               <span
                 className={cn(
                   "flex shrink-0 items-center transition-opacity",

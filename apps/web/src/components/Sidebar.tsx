@@ -297,6 +297,7 @@ import {
   SidebarThreadGroup,
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
+import * as Fork from "./sidebar/SidebarFork";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
@@ -424,6 +425,7 @@ interface SidebarThreadPartitionInput {
   readonly workingShelfEnabled: boolean;
   /** Boring mode: folders list active threads by the user's latest message. */
   readonly sortActiveBySend: boolean;
+  readonly botFocus: Fork.BotFocus | null;
   // Snooze wakes, the queued-turn grace and the Working shelf's exit grace depend
   // on the clock, so the minute tick, the precise snooze-wake tick and the inbox
   // tracker's expiry version are inputs: a new key repartitions.
@@ -519,6 +521,7 @@ function useSidebarThreads(input: {
   // Shared with the old per-project sidebar, so folders keep their open state.
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
+  const botFocus = useUiStateStore((store) => store.sidebarBotFocus);
   const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [settledTail, setSettledTail] = useState({
     scopeKey: projectScopeKey,
@@ -541,6 +544,7 @@ function useSidebarThreads(input: {
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend: folderGroups !== null,
+    botFocus,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 
@@ -576,10 +580,11 @@ function useSidebarThreads(input: {
     visibleSnoozedThreads,
     visibleWorkingThreads,
   } = shelves;
+  const botFolderGroups = Fork.useBotFolderGroups(folderGroups, activeThreads, botFocus);
   const projectFolders =
     folderGroups === null
       ? null
-      : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
+      : groupSidebarThreadsByProject(botFolderGroups, activeThreads, keepEmpty).map((folder) => {
           const collapsed = !resolveProjectExpanded(
             projectExpandedById,
             sidebarFolderExpansionKeys(folder.group),
@@ -625,6 +630,10 @@ function useSidebarThreads(input: {
   return {
     ...partition,
     threads,
+    workingShelfEnabled,
+    botFocus,
+    // The focus decides the Active order, so a drag there would persist it as the manual order.
+    activeTimeOrdered: botFocus !== null,
     searchableThreads: [
       ...pinnedThreads,
       ...activeThreads,
@@ -698,7 +707,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
   // Availability gates dragging only; sorting stays consistent across clients.
   const partition = partitionThreadList({
-    threads,
+    threads: Fork.withoutBotHomeThreads(threads),
     now: preciseNow,
     scopedProjectKeys,
     delegatedUnderParent,
@@ -743,6 +752,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     serverConfigs,
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
+  const activeThreads = Fork.botFocusActiveThreads(partition.activeThreads, input);
   return {
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
@@ -755,9 +765,9 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     draggableThreadKeys,
     activeThreads:
       optimisticDrop?.section !== "active" || optimisticDrop.order === null
-        ? partition.activeThreads
+        ? activeThreads
         : orderItemsByPreferredIds({
-            items: partition.activeThreads,
+            items: activeThreads,
             preferredIds: optimisticDrop.order,
             getId: threadShellKey,
           }),
@@ -859,6 +869,7 @@ function useSidebarLookups() {
   const projectGroups = useSidebarProjectGroups();
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const projectAreaScope = Fork.useProjectAreaScopeItems(projectGroups);
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
@@ -893,9 +904,10 @@ function useSidebarLookups() {
       });
     }),
   );
-  const projectScopeItems = [
+  const projectScopeItems: Fork.SidebarScopeItem[] = [
     { value: ADD_PROJECT_SCOPE_ITEM_VALUE, label: gt`Add project` },
     { value: "all", label: gt`All projects` },
+    ...projectAreaScope.items,
     ...pickableProjectGroups(projectGroups).map((project) => ({
       value: project.projectKey,
       label: project.displayName,
@@ -911,6 +923,7 @@ function useSidebarLookups() {
     projectDisplayNameByKey,
     projectGroupByScopeKey,
     projectIconFallbacksByKey,
+    projectAreas: projectAreaScope.areas,
     projectScopeItems,
   };
 }
@@ -985,6 +998,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectDisplayNameByKey,
     projectGroupByScopeKey,
     projectIconFallbacksByKey,
+    projectAreas,
     projectScopeItems: lookupProjectScopeItems,
   } = useSidebarLookups();
   const delegatedUnderParent = useDelegatedUnderParent();
@@ -1012,7 +1026,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     markThreadUnread,
     archiveThread,
     deleteThread,
+    startFreshConversation: startFreshConversationCommand,
   } = useThreadActions();
+  const startFreshConversation = Fork.useFreshConversationAction(startFreshConversationCommand);
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -1177,15 +1193,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const archivedProjectKeys = new Set(
     projectGroups.filter((project) => project.archived).map((project) => project.projectKey),
   );
+  const chosenArea = Fork.useSidebarAreaScope({
+    scopeGroups,
+    projectAreas,
+    routeReveal,
+    routeThreadRef,
+    onChange: () => scrollSidebarToTop(sidebarContentRef.current),
+  });
   const chosenProjectScopeKeys = resolveSidebarProjectScopeKeys({
     groups: projectGroups,
-    keys: persistedProjectScopeKeys,
+    keys: chosenArea.persisted === null ? persistedProjectScopeKeys : [],
     settings: projectGroupingSettings,
     canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
   }).filter((key) => !archivedProjectKeys.has(key));
-  const chosenProjectGroups = scopeGroups.filter((project) =>
+  const listedProjectGroups = scopeGroups.filter((project) =>
     chosenProjectScopeKeys.includes(project.projectKey),
   );
+  const chosenProjectGroups = chosenArea.chosenGroups ?? listedProjectGroups;
   const chosenScopeProjectKeys =
     chosenProjectGroups.length === 0
       ? null
@@ -1229,7 +1253,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // scrolled away; a remount starts at the top, so each mount scrolls to the open
   // thread once. Render decides the widening, so the first frame of the new route
   // already lists the row; the active row's ref callback scrolls to it.
-  const { widensScope: revealWidensScope } = resolveSidebarRouteReveal({
+  const listReveal = resolveSidebarRouteReveal({
     reveal: routeReveal,
     routeKey: routeRevealKey,
     routeKeyInPlace,
@@ -1242,6 +1266,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ? threads.find((candidate) => threadShellKey(candidate) === key)
         : undefined,
   });
+  const areaReveal = Fork.useSidebarAreaReveal({
+    listReveal,
+    routeReveal,
+    routeThreadRef,
+    area: chosenArea,
+    scopedProjectKeys: chosenScopeProjectKeys,
+    projectsReady: allProjectSnapshotsReady && allProjectConfigsReady,
+  });
+  const revealWidensScope = areaReveal.widensScope;
   const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
   const projectScopeKey = projectScopeKeys.length === 0 ? null : projectScopeKeys.join("\n");
   const toggleProjectScopeKey = (key: string) =>
@@ -1276,10 +1309,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     (item) => item.value,
     projectScopeMenuState.open,
   );
+  const selectedScopeValue = areaReveal.scopeKey ?? projectScopeKeys[0] ?? "all";
   const selectedProjectScopeItem =
     projectScopeKeys.length > 1
       ? null
-      : (projectScopeItems.find((item) => item.value === (projectScopeKeys[0] ?? "all")) ??
+      : (projectScopeItems.find((item) => item.value === selectedScopeValue) ??
         projectScopeItems.find((item) => item.value === "all")!);
   const filteredProjectScopeItems = filterSidebarProjectScopeItems({
     items: projectScopeItems,
@@ -1345,8 +1379,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       openProjectSettings(projectGroup);
     },
   );
+  const forkFolderMenu = Fork.useProjectFolderMenu(projectAreas);
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
     if (isMobile) setOpenMobile(false);
+    if (Fork.startBotFolderThread(group, handleNewThread)) return;
     const [entry] = buildSidebarProjectPickerEntries({
       groups: [group],
       preferredProjectRef: resolveThreadActionProjectRef({
@@ -1365,6 +1401,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ) => {
       const api = readLocalApi();
       if (!api) return;
+      if (forkFolderMenu.showBotMenu(api, group, position, source, startThreadInProjectFolder)) {
+        return;
+      }
+      const areaMenu = forkFolderMenu.areaMenu(group);
       void (async () => {
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
@@ -1378,13 +1418,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       : { id: "pin", label: gt`Pin project`, icon: "pin" },
                   ]
                 : []),
+              ...areaMenu.items,
               { id: "project-settings", label: gt`Project settings`, icon: "settings" },
             ],
             position,
             source,
           ),
         );
-        if (clicked._tag === "Failure") return;
+        if (clicked._tag === "Failure" || areaMenu.choose(clicked.value)) return;
         switch (clicked.value) {
           case "new-thread":
             startThreadInProjectFolder(group);
@@ -1405,6 +1446,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
 
   const {
+    workingShelfEnabled,
+    botFocus,
+    activeTimeOrdered,
     pinnedThreads,
     draggableThreadKeys,
     activeThreads,
@@ -1440,7 +1484,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     pinnedKeysById,
     activeKeysById,
   } = useSidebarThreads({
-    projectScopeKey,
+    projectScopeKey: areaReveal.scopeKey ?? projectScopeKey,
     scopedProjectKeys,
     serverConfigs,
     connectedEnvironmentIds,
@@ -1457,6 +1501,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : null,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+  });
+  const areaButton = Fork.useSidebarAreaScopeButton({
+    scope: areaReveal.scope,
+    threads,
+    scopedProjectKeys,
+    delegatedUnderParent,
+    now: snoozeNow,
   });
 
   const setThreadGroups = useSetThreadGroups();
@@ -2390,10 +2441,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     dragState === null
       ? NO_DRAGGED_ORDER
       : resolveDraggedSettledOrder(dragState, threadByKey, settledThreads);
+  const draggedActiveOrder =
+    dragState === null
+      ? undefined
+      : Fork.resolveDraggedActiveOrder({
+          drag: dragState,
+          threadByKey,
+          activeThreads,
+          workingShelfEnabled,
+          botFocus,
+          observedReturnAt: inboxReturns.returnedAt,
+          threadKey: threadShellKey,
+        });
   const sidebarSortingStrategy = createSidebarSortingStrategy({
     items: sidebarListItems,
     enabled: !isContextDrag,
     settledOrder: draggedSettledOrder,
+    ...(draggedActiveOrder === undefined ? {} : { activeOrder: draggedActiveOrder }),
     settledExpanded: settledShelfExpanded,
     settledVisibleCount,
     routeThreadKey: routeRowThreadKey,
@@ -2428,6 +2492,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         target,
         keysById: pinned ? pinnedKeysById : activeKeysById,
         reorderableKeys,
+        activeTimeOrdered,
       });
       const thread = members[0];
       if (!assignments || !thread) return null;
@@ -2465,6 +2530,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       reorderableKeys,
       activeOrder: activeKeys,
       activeKeysById,
+      activeTimeOrdered,
     });
     const from = thread.group?.id ?? null;
     const to = target.group === null ? null : groupOutlinesByGroup.get(target.group)?.group;
@@ -3169,6 +3235,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 snooze: configLoaded,
                 pinning: configLoaded,
                 titleRegeneration: configLoaded,
+                conversationRecovery: Fork.recoverySupported(serverConfigs, thread.environmentId),
               },
               snoozePresets,
             }),
@@ -3325,6 +3392,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             if (toast) toastManager.add(toast);
             return;
           }
+          case "fresh-conversation":
+            await startFreshConversation(threadRef);
+            return;
           case "mark-unread":
             markThreadUnread(threadRef);
             return;
@@ -3539,6 +3609,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
+      <Fork.SidebarBotBar position="top" />
       <SidebarContent
         ref={sidebarContentRef}
         className="min-h-full"
@@ -3574,6 +3645,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       openAddProjectCommandPalette();
                     } else if (item.value === "all") {
                       setProjectScopeKeys([]);
+                    } else if (item.area !== undefined) {
+                      chosenArea.setAreaScope(item.area);
                     } else if (
                       eventDetails.event instanceof MouseEvent &&
                       eventDetails.event.shiftKey
@@ -3598,10 +3671,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               }}`
                             : gt`Projects`
                         }
+                        {...areaButton.props}
                       />
                     }
                   >
-                    {scopedProjectGroups.length > 1 ? (
+                    {areaButton.badge !== null ? (
+                      areaButton.badge
+                    ) : scopedProjectGroups.length > 1 ? (
                       <span className="flex shrink-0">
                         {scopedProjectGroups.slice(0, 2).map((project, index) => (
                           <span
@@ -3706,9 +3782,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           );
                         }
                         const project = projectGroupByScopeKey.get(item.value) ?? null;
-                        const isSelected = project
+                        const isListSelected = project
                           ? projectScopeKeys.includes(item.value)
                           : projectScopeKeys.length === 0;
+                        const isSelected = Fork.isScopeItemSelected(
+                          item,
+                          areaReveal.scope,
+                          isListSelected,
+                        );
                         return (
                           <ComboboxItem
                             key={item.value}
@@ -3731,6 +3812,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   )}
                                   className="size-4 shrink-0"
                                 />
+                              ) : item.area !== undefined ? (
+                                <Fork.AreaScopeIcon className="size-4 shrink-0" />
                               ) : (
                                 <FolderIcon className="size-4 shrink-0" />
                               )}
@@ -3809,6 +3892,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            <Fork.SidebarBotFocusChip />
           </SidebarGroup>
         }
       >
@@ -4415,6 +4499,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ) : null}
         </SidebarGroup>
       </SidebarContent>
+      <Fork.SidebarBotBar position="bottom" />
       <SidebarChromeFooter />
     </SidebarFolderDrop>
   );
