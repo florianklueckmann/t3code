@@ -1,0 +1,82 @@
+---
+name: sync-upstream
+description: Sync the fork branch t3bot onto upstream pingdotgg/t3code main by folding, rebasing, checking and replacing t3bot. Use when asked to sync, update or rebase t3bot onto upstream.
+---
+
+# Sync t3bot with upstream
+
+`t3bot` is upstream `main` plus ten area chunks (`1/10` to `10/10`) and one
+F3 Code branding commit. Work that lands on top is folded back into them at
+every sync: into the branding commit when its subject contains `F3 Code`, into
+the chunks otherwise. `scripts/sync.py` runs the fixed steps. You are needed
+only for conflicts and failing checks.
+
+## Run order
+
+Work in a dedicated worktree, never in the main checkout:
+
+```sh
+git worktree add --detach ../t3code-worktrees/sync-<YYYYMMDD> origin/t3bot
+cd ../t3code-worktrees/sync-<YYYYMMDD>
+python3 .agents/skills/sync-upstream/scripts/sync.py start
+```
+
+`start` copies the script to the git common dir. The rebase swaps the
+worktree's own copy, so run every later step through that copy:
+
+```sh
+S="$(git rev-parse --path-format=absolute --git-common-dir)/sync-upstream/sync.py"
+python3 "$S" continue   # after resolving and staging a conflict
+python3 "$S" check      # fast: files that had a conflict, i18n:check
+python3 "$S" verify     # vp run check:changed on the final commit
+python3 "$S" push       # backup tag, then replaces t3bot
+python3 "$S" status     # recorded state and timings
+```
+
+`start` and `continue` exit 3 when the rebase stops on conflicts. Resolve,
+`git add`, run `continue`, and repeat until the rebase finishes. `start
+--onto <sha>` syncs onto an upstream commit other than `upstream/main`.
+
+## Resolving conflicts
+
+- Fork behavior wins on overlaps. Keep what the fork does and build it on
+  upstream's new code; do not drop upstream changes the fork does not contradict.
+- rerere replays earlier resolutions without staging them; the conflict list
+  marks those files. Before staging one, read what upstream changed in it this
+  time (`git diff <base> <target> -- <file>`, both shas from `status`) and make
+  sure the reused resolution still fits.
+- Translation catalogs merge per key on their own. A conflict left in one means
+  both sides changed the same key: keep the fork's translation.
+- Fixes after the rebase are normal commits on top. The next sync folds them.
+
+## Checks and failures
+
+`check` runs `vp i`, `vp run i18n:check`, the typecheck of the packages the
+conflicted files belong to (and their dependents), and the tests beside those
+files. `verify` runs the broad `vp run check:changed` once and records the
+commit it passed on. `push` accepts only that exact commit.
+
+If `i18n:check` fails because upstream deleted a key the fork still uses, run
+`vp run i18n:generate` in the app and copy the lost translations back from the
+backup tag (`git show <tag>:<catalog>`).
+
+Builds are not part of the sync. Build only when an install is wanted.
+
+## After the push
+
+- Main checkout on `t3bot`: `git fetch origin && git reset --keep origin/t3bot`.
+- Open feature branch: `git rebase --onto origin/t3bot <backup-tag> <branch>`.
+- Remove the sync worktree.
+
+## When the script refuses
+
+It names the reason. Fix that and run the step again; never work around it.
+
+- Main checkout, `t3bot` checked out, dirty tree, or a rebase in progress:
+  use a clean dedicated worktree, or finish with `continue` or
+  `git rebase --abort` first. A new `start` replaces the old sync state.
+- `t3bot` does not have the chunk and branding layout, or reverting the
+  branding commit for the fold conflicts: the fork's shape needs a decision.
+  Stop and ask the user.
+- `push` refuses without a `verify` pass on HEAD. A rejected lease means
+  `t3bot` moved since `start`: run `start` again, which folds the new commits.
