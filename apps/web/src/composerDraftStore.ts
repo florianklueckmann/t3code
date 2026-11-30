@@ -5,6 +5,7 @@ import {
 } from "./components/chat/composerAttachmentFiles";
 import { elementContextToPreviewAnnotation } from "./lib/elementContext";
 import {
+  BotId,
   ResponseContextRecord,
   ElementContextDetails,
   DEFAULT_MODEL,
@@ -424,6 +425,7 @@ const PersistedDraftThreadState = Schema.Struct({
   ),
   worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
   group: Schema.optionalKey(ThreadGroup),
+  botId: Schema.optionalKey(BotId),
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -534,6 +536,8 @@ export interface DraftSessionState {
    * own draft for the project: it is never the one an ordinary New thread opens.
    */
   group?: ThreadGroup;
+  /** A conversation with this Bot: fixed for the draft's life and sent with its first turn. */
+  botId?: BotId;
   promotedTo?: ScopedThreadRef | null;
 }
 
@@ -613,6 +617,7 @@ interface ComposerDraftStoreState {
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
       /** Omitted keeps the draft's group. */
       group?: ThreadGroup | null;
+      botId?: BotId;
     },
   ) => void;
   setProjectDraftThreadId: (
@@ -1581,6 +1586,14 @@ function projectDraftKey(projectRef: ScopedProjectRef): string {
   return scopedProjectKey(projectRef);
 }
 
+/**
+ * A Bot conversation's draft is keyed by its Bot, apart from its project's own draft, so
+ * neither replaces the other and the Bot keeps one draft as the user changes its project.
+ */
+export function botConversationDraftKey(environmentId: EnvironmentId, botId: BotId): string {
+  return `bot-conversation:${environmentId}:${botId}`;
+}
+
 function logicalProjectDraftKey(logicalProjectKey: string): string {
   return logicalProjectKey.trim();
 }
@@ -1771,6 +1784,7 @@ function createDraftThreadState(
     loadBalancedEnvironmentId?: EnvironmentId | null;
     checkoutPullRequest?: DraftCheckoutPullRequest | null;
     group?: ThreadGroup | null;
+    botId?: BotId;
   },
 ): DraftThreadState {
   const projectChanged =
@@ -1801,6 +1815,7 @@ function createDraftThreadState(
     projectChanged,
   );
   const group = options?.group === undefined ? existingThread?.group : options.group;
+  const botId = options?.botId ?? existingThread?.botId;
   return {
     threadId,
     environmentId: projectRef.environmentId,
@@ -1833,6 +1848,7 @@ function createDraftThreadState(
       ? { worktreeRepositories: existingThread.worktreeRepositories }
       : {}),
     ...(group ? { group } : {}),
+    ...(botId === undefined ? {} : { botId }),
     promotedTo: null,
   };
 }
@@ -1898,6 +1914,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
     left.group?.id === right.group?.id &&
     left.group?.name === right.group?.name &&
+    left.botId === right.botId &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -2080,6 +2097,9 @@ function normalizePersistedDraftThreads(
             }
           : {}),
         ...(isThreadGroup(candidateDraftThread.group) ? { group: candidateDraftThread.group } : {}),
+        ...(typeof candidateDraftThread.botId === "string" && candidateDraftThread.botId.length > 0
+          ? { botId: candidateDraftThread.botId as BotId }
+          : {}),
         promotedTo,
       };
     }
@@ -2871,6 +2891,7 @@ function toHydratedDraftThreadState(
       ? { worktreeRepositories: persistedDraftThread.worktreeRepositories }
       : {}),
     ...(persistedDraftThread.group ? { group: persistedDraftThread.group } : {}),
+    ...(persistedDraftThread.botId ? { botId: persistedDraftThread.botId } : {}),
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
           persistedDraftThread.promotedTo.environmentId as EnvironmentId,
@@ -3171,6 +3192,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
               ...(worktreeRepositories ? { worktreeRepositories } : {}),
               ...(existing.group ? { group: existing.group } : {}),
+              ...(existing.botId === undefined ? {} : { botId: existing.botId }),
               promotedTo: existing.promotedTo ?? null,
             };
             const isUnchanged =

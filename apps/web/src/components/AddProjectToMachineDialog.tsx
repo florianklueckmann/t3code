@@ -252,6 +252,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
           remoteUrl,
           destinationPath: destinationPath.trim(),
           files: [...selectedFiles.keys()],
+          ...(project.area ? { area: project.area } : {}),
         },
         request.onReady ? { waitUntilReady: true } : undefined,
       );

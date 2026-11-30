@@ -159,6 +159,8 @@ export function createSidebarSortingStrategy(input: {
   items: readonly SidebarListItem[];
   enabled?: boolean;
   settledOrder: readonly string[];
+  /** Where a drop lands in an Active that follows a Bot focus, not the pointer. */
+  activeOrder?: readonly string[];
   settledExpanded: boolean;
   settledVisibleCount?: number;
   routeThreadKey?: string | null;
@@ -232,17 +234,19 @@ export function createSidebarSortingStrategy(input: {
     cardHeight ??= 82 * scale;
     slimHeight ??= 36 * scale;
     const group = groups[target.section];
-    const order = target.section === "settled" ? input.settledOrder : target.rows;
+    const focusOrder = target.section === "active" ? input.activeOrder : undefined;
+    const order = target.section === "settled" ? input.settledOrder : (focusOrder ?? target.rows);
     const ranks = new Map(order.map((key, index) => [key, index]));
     const rank = ranks.get(active.key) ?? Number.POSITIVE_INFINITY;
-    // The settled order has no headings. There, a thread that sorts first in a group goes above it.
+    // The settled and focus orders have no headings. There, a thread that sorts first in a group
+    // goes above it.
     let index = group.findIndex(
       (item) =>
         (ranks.get(item.key) ?? (item.kind === "group" ? -1 : Number.POSITIVE_INFINITY)) > rank,
     );
     const heading = group[index - 1];
-    if (target.section === "settled" && heading?.kind === "group" && heading.group !== target.group)
-      index -= 1;
+    const threadsOnly = target.section === "settled" || focusOrder !== undefined;
+    if (threadsOnly && heading?.kind === "group" && heading.group !== target.group) index -= 1;
     group.splice(
       index < 0 ? group.length : index,
       0,
