@@ -220,6 +220,8 @@ vi.mock("../composerDraftStore", () => {
     getState: () => testState.draftStore,
   });
   return {
+    botConversationDraftKey: (environmentId: string, botId: string) =>
+      `bot-conversation:${environmentId}:${botId}`,
     composerDraftHasUserContent: () => false,
     markPromotedDraftThreadByRef: vi.fn(),
     useComposerDraftStore,
@@ -340,6 +342,38 @@ describe("useNewThreadHandler", () => {
       "Read the playbook. ",
     );
   });
+
+  it("opens a Bot conversation as the Bot's own draft, on the Bot's model", async () => {
+    testState.reset(null);
+    testState.draftStore.setModelSelection.mockClear();
+    const modelSelection = { instanceId: "codex", model: "gpt-5" };
+
+    const opened = await useNewThreadHandler()(
+      { environmentId: "environment-ssh", projectId: "project-remote" } as never,
+      { bot: { id: "ada", modelSelection } as never },
+    );
+
+    expect(testState.draftStore.setLogicalProjectDraftThreadId).toHaveBeenCalledWith(
+      "bot-conversation:environment-ssh:ada",
+      { environmentId: "environment-ssh", projectId: "project-remote" },
+      opened?.draftId,
+      expect.objectContaining({ botId: "ada" }),
+    );
+    expect(testState.draftStore.setModelSelection).toHaveBeenCalledWith(
+      opened?.draftId,
+      modelSelection,
+      { replaceOptions: true },
+    );
+  });
+});
+
+describe("useNewThreadHandler with an empty draft that has a model pick", () => {
+  const storedDraft = {
+    draftId: "draft-existing",
+    environmentId: "environment-ssh",
+    promotedTo: null,
+    threadId: "thread-existing",
+  };
 });
 
 describe("default project selection", () => {

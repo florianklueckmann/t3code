@@ -1,16 +1,18 @@
+import type { BotMood } from "@t3tools/client-runtime/bot-appearance";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   resolveThreadConnectionStatus,
   resolveThreadWorkingStartedAt,
+  type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import {
   filterVisibleThreadListThreads,
   type ThreadListSection,
+  type VisibleThreadListThread,
 } from "@t3tools/client-runtime/state/thread-list";
 import {
-  hasUnseenCompletion,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
   type ThreadListStatusInput,
@@ -25,7 +27,9 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { defaultAnimateLayoutChanges, type AnimateLayoutChanges } from "@dnd-kit/sortable";
+import { threadsHiddenByProjectScope } from "@t3tools/client-runtime/state/project-areas";
 import {
+  mayBeBotHomeThreadId,
   type ContextMenuItem,
   type EnvironmentId,
   type ResolvedKeybindingsConfig,
@@ -35,6 +39,7 @@ import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/c
 import type { AsyncResult } from "effect/reactivity";
 import {
   effectiveSnoozed,
+  hasUnseenCompletion,
   hasUnseenRunFailure,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
@@ -585,6 +590,18 @@ export async function deleteSelectedThreadEntries<
   return { deletedThreadKeys, firstFailure };
 }
 
+/** The shared list filter without Bot home conversations, which live in the Bot rail instead. */
+export function filterSidebarV2VisibleThreads<T extends VisibleThreadListThread>(
+  threads: readonly T[],
+  scopedProjectKeys: ReadonlySet<string> | null,
+  delegatedUnderParent: ReadonlySet<string>,
+): T[] {
+  return filterVisibleThreadListThreads(
+    threads.filter((thread) => !mayBeBotHomeThreadId(thread.id)),
+    { scopedProjectKeys, delegatedUnderParent },
+  );
+}
+
 export function buildBulkTitleRegenerationContextMenuItem(input: {
   supportedCount: number;
   actionableCount: number;
@@ -627,6 +644,7 @@ type ThreadStatusInput = Pick<
   | "pendingGuestMessageCount"
   | "interactionMode"
   | "latestRun"
+  | "markedUnreadAt"
   | "runtime"
   | "connectionPhase"
   | "remoteWorking"
@@ -920,6 +938,62 @@ export function resolveSidebarFolderDot(
   if (hasUnread) return "unread";
   if (statuses.has("working") || statuses.has("preparing")) return "working";
   return null;
+}
+
+/** A Bot's face for one of its conversations. A usage limit shares the attention dot, but
+ * nothing there is for the user to answer, so the Bot keeps its idle face. */
+export function resolveBotThreadMood(thread: ThreadStatusInput & ThreadListStatusInput): BotMood {
+  switch (resolveSidebarFolderDot([thread])) {
+    case "attention":
+      return resolveThreadListRowStatus(thread) === "limited" ? "idle" : "attention";
+    case "failed":
+      return "failed";
+    case "unread":
+      return "done";
+    case "working":
+      return "working";
+    case null:
+      return "idle";
+  }
+}
+
+/**
+ * The dot on the filter button while an area hides part of the list: the most
+ * urgent state among hidden threads and the homes of Bots the rail hides.
+ * Settled, snoozed and working threads stay quiet.
+ */
+export function resolveOutOfScopeDot(input: {
+  readonly threads: readonly EnvironmentThreadShell[];
+  readonly scopedProjectKeys: ReadonlySet<string>;
+  /** `environmentId:botId` of the Bots the rail shows, from `botRailKeys`. */
+  readonly railBotKeys: ReadonlySet<string>;
+  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly localLastVisitedAtById: Readonly<Record<string, string>>;
+  readonly now: string;
+}): "attention" | "failed" | "unread" | null {
+  const hidden = threadsHiddenByProjectScope(
+    input.threads,
+    input.scopedProjectKeys,
+    input.railBotKeys,
+  ).filter(
+    (thread) =>
+      thread.settledOverride !== "settled" &&
+      !effectiveSnoozed(thread, { now: input.now }) &&
+      (mayBeBotHomeThreadId(thread.id) ||
+        filterSidebarV2VisibleThreads([thread], null, input.delegatedUnderParent).length === 1),
+  );
+  const dot = resolveSidebarFolderDot(
+    hidden.map((thread) => ({
+      ...thread,
+      lastVisitedAt: resolveThreadLastVisitedAt(
+        thread.lastVisitedAt,
+        input.localLastVisitedAtById[
+          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
+        ],
+      ),
+    })),
+  );
+  return dot === "working" ? null : dot;
 }
 
 /**
@@ -1298,7 +1372,7 @@ export function sortSidebarV2ProjectGroups<
 ): TProject[] {
   return sortLogicalProjectsForSidebar(
     projects,
-    filterVisibleThreadListThreads(threads, { delegatedUnderParent }),
+    filterSidebarV2VisibleThreads(threads, null, delegatedUnderParent),
     sortOrder,
   );
 }

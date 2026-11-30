@@ -32,6 +32,7 @@ import {
   type OrchestrationV2TurnItem,
   type TerminalMetadataStreamEvent,
   type ResolvedKeybindingsConfig,
+  type ServerConfigStreamEvent,
 } from "@t3tools/contracts";
 import type {
   ConnectionAttemptError,
@@ -400,19 +401,6 @@ let pendingDispatches: Array<{
   readonly reply: Deferred.Deferred<never, OrchestrationV2DispatchCommandError>;
 }> = [];
 let sequence = 1;
-const configSnapshot = () => ({
-  version: 1 as const,
-  type: "snapshot" as const,
-  config: serverConfig(),
-});
-let configSubscriber: Queue.Queue<ReturnType<typeof configSnapshot>> | null = null;
-const subscribeConfig = () =>
-  subscribe([configSnapshot()], (queue) => {
-    configSubscriber = queue;
-    return () => {
-      if (configSubscriber === queue) configSubscriber = null;
-    };
-  });
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
@@ -426,6 +414,18 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
       }
       return Stream.fromQueue(queue);
     }),
+  );
+
+const serverConfigSubscribers = new Set<Queue.Queue<ServerConfigStreamEvent>>();
+const subscribeConfig = () =>
+  subscribe<ServerConfigStreamEvent>(
+    [{ version: 1, type: "snapshot", config: serverConfig() }],
+    (queue) => {
+      serverConfigSubscribers.add(queue);
+      return () => {
+        serverConfigSubscribers.delete(queue);
+      };
+    },
   );
 
 const handlers: Record<string, (input: never) => unknown> = {
@@ -608,9 +608,13 @@ export function installFakeEnvironment(
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
-  if (configSubscriber !== null) {
-    Effect.runSync(Queue.offer(configSubscriber, configSnapshot()));
-  }
+  Effect.runSync(
+    Effect.forEach(
+      serverConfigSubscribers,
+      (queue) => Queue.offer(queue, { version: 1, type: "snapshot", config: serverConfig() }),
+      { discard: true },
+    ),
+  );
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [

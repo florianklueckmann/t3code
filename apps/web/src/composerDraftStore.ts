@@ -5,6 +5,7 @@ import {
 } from "./components/chat/composerAttachmentFiles";
 import { elementContextToPreviewAnnotation } from "./lib/elementContext";
 import {
+  BotId,
   ResponseContextRecord,
   ElementContextDetails,
   DEFAULT_MODEL,
@@ -422,6 +423,7 @@ const PersistedDraftThreadState = Schema.Struct({
     Schema.Struct({ url: Schema.String, branch: Schema.String }),
   ),
   worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
+  botId: Schema.optionalKey(BotId),
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -527,6 +529,8 @@ export interface DraftSessionState {
    * until the user chooses, which leaves the choice to the server's default.
    */
   worktreeRepositories?: ReadonlyArray<string>;
+  /** A conversation with this Bot: fixed for the draft's life and sent with its first turn. */
+  botId?: BotId;
   promotedTo?: ScopedThreadRef | null;
 }
 
@@ -601,6 +605,7 @@ interface ComposerDraftStoreState {
       environmentSelection?: "auto" | "manual";
       loadBalancedEnvironmentId?: EnvironmentId | null;
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
+      botId?: BotId;
     },
   ) => void;
   setProjectDraftThreadId: (
@@ -1569,6 +1574,14 @@ function projectDraftKey(projectRef: ScopedProjectRef): string {
   return scopedProjectKey(projectRef);
 }
 
+/**
+ * A Bot conversation's draft is keyed by its Bot, apart from its project's own draft, so
+ * neither replaces the other and the Bot keeps one draft as the user changes its project.
+ */
+export function botConversationDraftKey(environmentId: EnvironmentId, botId: BotId): string {
+  return `bot-conversation:${environmentId}:${botId}`;
+}
+
 function logicalProjectDraftKey(logicalProjectKey: string): string {
   return logicalProjectKey.trim();
 }
@@ -1746,6 +1759,7 @@ function createDraftThreadState(
     environmentSelection?: "auto" | "manual";
     loadBalancedEnvironmentId?: EnvironmentId | null;
     checkoutPullRequest?: DraftCheckoutPullRequest | null;
+    botId?: BotId;
   },
 ): DraftThreadState {
   const projectChanged =
@@ -1775,6 +1789,7 @@ function createDraftThreadState(
     options?.checkoutPullRequest,
     projectChanged,
   );
+  const botId = options?.botId ?? existingThread?.botId;
   return {
     threadId,
     environmentId: projectRef.environmentId,
@@ -1806,6 +1821,7 @@ function createDraftThreadState(
     ...(!projectChanged && existingThread?.worktreeRepositories !== undefined
       ? { worktreeRepositories: existingThread.worktreeRepositories }
       : {}),
+    ...(botId === undefined ? {} : { botId }),
     promotedTo: null,
   };
 }
@@ -1869,6 +1885,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     left.workspaceExplicit === right.workspaceExplicit &&
     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
+    left.botId === right.botId &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -2049,6 +2066,9 @@ function normalizePersistedDraftThreads(
                 (path): path is string => typeof path === "string",
               ),
             }
+          : {}),
+        ...(typeof candidateDraftThread.botId === "string" && candidateDraftThread.botId.length > 0
+          ? { botId: candidateDraftThread.botId as BotId }
           : {}),
         promotedTo,
       };
@@ -2837,6 +2857,7 @@ function toHydratedDraftThreadState(
     ...(persistedDraftThread.worktreeRepositories
       ? { worktreeRepositories: persistedDraftThread.worktreeRepositories }
       : {}),
+    ...(persistedDraftThread.botId ? { botId: persistedDraftThread.botId } : {}),
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
           persistedDraftThread.promotedTo.environmentId as EnvironmentId,
@@ -3135,6 +3156,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 : {}),
               ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
               ...(worktreeRepositories ? { worktreeRepositories } : {}),
+              ...(existing.botId === undefined ? {} : { botId: existing.botId }),
               promotedTo: existing.promotedTo ?? null,
             };
             const isUnchanged =

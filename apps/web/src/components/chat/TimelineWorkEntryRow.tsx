@@ -28,6 +28,7 @@ import {
   turnItemNeedsDetailFetch,
 } from "@t3tools/client-runtime/work-log/item-detail";
 import { claudeSkillInvocation } from "@t3tools/shared/toolActivity";
+import { isSafetyBlockFailure } from "@t3tools/shared/conversationRecovery";
 import { msg, T, useGT, useMessages, Var, select, part } from "gt-react";
 import { memo, use, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
@@ -454,6 +455,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       item.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE
         ? item.runId
         : null;
+    const recovery =
+      isSafetyBlockFailure(item.failure) && ctx.conversationRecovery?.runId === item.runId
+        ? ctx.conversationRecovery
+        : null;
     return (
       <WorkLogRow
         data-v2-item-type="error"
@@ -506,6 +511,20 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             >
               <RotateCcwIcon aria-hidden />
               <T>Retry</T>
+            </Button>
+          </div>
+        ) : null}
+        {recovery !== null ? (
+          <div className="ms-7 pb-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={recovery.pending}
+              onClick={recovery.recover}
+            >
+              <RotateCcwIcon aria-hidden />
+              {recovery.mode === "rewind" ? gt`Rewind conversation` : gt`Start fresh conversation`}
             </Button>
           </div>
         ) : null}
