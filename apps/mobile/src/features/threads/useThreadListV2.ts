@@ -1,3 +1,4 @@
+import type { BotFocus } from "@t3tools/client-runtime/bots";
 import {
   buildBoringProjectFolderScopes,
   resolveProjectFolderNewThreadProject,
@@ -12,7 +13,7 @@ import {
   resolveOlderSettledScopes,
   type ThreadListV2ProjectFolders,
 } from "@t3tools/client-runtime/state/thread-list";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { mayBeBotHomeThreadId, type EnvironmentId } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { useLocale, useMessages } from "gt-react-native";
 import { useMemo, useState, useSyncExternalStore } from "react";
@@ -189,11 +190,19 @@ export function useThreadListV2(input: {
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
   readonly selectedThreadKey: string | null;
+  readonly botFocus: BotFocus | null;
 }) {
   // Rows hold resolved text, so two builds of an unchanged row compare equal; a language switch rebuilds them.
   const messages = useMessages();
-  const { threads, workingShelfEnabled, projectFolders = null } = input;
-  const activeReorderDisabled = workingShelfEnabled || projectFolders !== null;
+  const { threads: allThreads, workingShelfEnabled, projectFolders = null } = input;
+  // Bot home conversations open from the Bot row above the list instead.
+  const threads = useMemo(
+    () => allThreads.filter((thread) => !mayBeBotHomeThreadId(thread.id)),
+    [allThreads],
+  );
+  // The focus decides the Active order, so a move there would persist it as the manual order.
+  const activeReorderDisabled =
+    workingShelfEnabled || projectFolders !== null || input.botFocus !== null;
   const layoutTime = useMemo(
     () => threadListV2LayoutTime({ threads, now: input.now, searchQuery: input.searchQuery }),
     [threads, input.now, input.searchQuery],
@@ -327,6 +336,7 @@ export function useThreadListV2(input: {
         snoozedShelfExpanded: input.snoozedShelfExpanded,
         settledShelfExpanded: input.settledShelfExpanded,
         selectedThreadKey: input.selectedThreadKey,
+        botFocus: input.botFocus,
         isListedSettled: isListed,
         unloadedSettledCount: unloadedCount(
           threads.filter(
@@ -362,6 +372,7 @@ export function useThreadListV2(input: {
       input.snoozedShelfExpanded,
       input.settledShelfExpanded,
       input.selectedThreadKey,
+      input.botFocus,
       isListed,
       unloadedCount,
       scopes,

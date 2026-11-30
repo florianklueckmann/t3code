@@ -3,6 +3,7 @@ import {
   canSnooze,
   effectiveSnoozed,
   hasQueuedTurnStart,
+  hasUnseenCompletion,
   pickSnoozePreset,
   QUEUED_TURN_START_GRACE_MS,
   resolveSnoozePresets,
@@ -18,6 +19,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
 import { createInboxReturnTracker } from "@t3tools/client-runtime/state/thread-inbox";
+import { type BotFocus, botFocusThreadsFirst } from "@t3tools/client-runtime/bots";
 import {
   buildProjectFolderSections,
   createMemoizedSettledThreadSorter,
@@ -37,7 +39,6 @@ import {
   type ThreadListV2Variant,
 } from "@t3tools/client-runtime/state/thread-list";
 import {
-  hasUnseenCompletion,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
   type ThreadListStatus,
@@ -336,6 +337,48 @@ export function threadListV2RowAccessibilityLabel(
 }
 
 export const resolveThreadListV2RowStatus = resolveThreadListRowStatus;
+
+type ThreadListV2ConnectionStatus = "connecting" | "reconnecting" | "offline";
+
+/** What a thread asks of the user, or null; a connection state is the machine's, not the thread's. */
+export type ThreadListV2Attention =
+  | Exclude<ThreadListV2Status, "waiting" | "ready" | "preparing" | ThreadListV2ConnectionStatus>
+  | "done";
+
+export function resolveThreadListV2Attention(
+  thread: Parameters<typeof resolveThreadListV2Status>[0] &
+    Parameters<typeof hasUnseenCompletion>[0],
+): ThreadListV2Attention | null {
+  const status = resolveThreadListV2Status(thread);
+  switch (status) {
+    case "ready":
+      return hasUnseenCompletion(thread) ? "done" : null;
+    case "preparing":
+      return "working";
+    case "waiting":
+    case "connecting":
+    case "reconnecting":
+    case "offline":
+      return null;
+    default:
+      return status;
+  }
+}
+
+const THREAD_LIST_V2_ATTENTION_URGENCY: Record<ThreadListV2Attention, number> = {
+  approval: 4,
+  input: 4,
+  request: 4,
+  failed: 3,
+  limited: 3,
+  done: 2,
+  working: 1,
+};
+
+/** Higher needs the user sooner: a request, then a failure, then unread work, then work. */
+export function threadListV2AttentionUrgency(attention: ThreadListV2Attention | null): number {
+  return attention === null ? 0 : THREAD_LIST_V2_ATTENTION_URGENCY[attention];
+}
 
 export function getThreadListV2OrderedSection(input: {
   readonly threads: readonly EnvironmentThreadShell[];
@@ -714,6 +757,8 @@ export function buildThreadListV2Items(input: {
   readonly isListedSettled?: (thread: EnvironmentThreadShell) => boolean;
   /** Settled threads in scope that are not local (older settled threads not loaded). */
   readonly unloadedSettledCount?: number;
+  /** Lists this Bot's open threads before the others. */
+  readonly botFocus?: BotFocus | null;
 }): ThreadListV2Layout {
   const now = input.now;
   const pending =
@@ -804,10 +849,12 @@ export function buildThreadListV2Items(input: {
   }
 
   const orderedPinned = applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending);
-  const orderedActive =
+  const orderedActive = botFocusThreadsFirst(
     projectFolders !== null || workingShelfEnabled
       ? partition.activeThreads
-      : applyPendingThreadOrder(partition.activeThreads, "active", pending);
+      : applyPendingThreadOrder(partition.activeThreads, "active", pending),
+    input.botFocus ?? null,
+  );
   const selectedThreadKey = input.selectedThreadKey ?? null;
   const shelves = deriveThreadListShelves({
     workingThreads: partition.workingThreads,

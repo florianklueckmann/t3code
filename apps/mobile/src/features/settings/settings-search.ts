@@ -1,3 +1,4 @@
+import { BOT_EDITOR_SECTIONS } from "@t3tools/client-runtime/bots";
 import { foldSearchQuery, rankSearchItems, scoreSearchTerms } from "@t3tools/shared/paletteSearch";
 import { msg, type Msg } from "gt-react-native";
 
@@ -107,6 +108,23 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`delete project`,
     msg({ context: "settings search keyword" })`pin`,
     msg({ context: "settings search keyword" })`pinned projects`,
+  ],
+  SettingsBots: [
+    msg({ context: "settings search keyword" })`bot`,
+    msg({ context: "settings search keyword" })`assistant`,
+    msg({ context: "settings search keyword" })`instructions`,
+    msg({ context: "settings search keyword" })`learning`,
+    msg({ context: "settings search keyword" })`preferred sources`,
+    msg({ context: "settings search keyword" })`session preparation`,
+    ...BOT_EDITOR_SECTIONS.flatMap((section) => [section.title, ...section.searchTerms]),
+  ],
+  SettingsMcpConnections: [
+    "mcp",
+    msg({ context: "settings search keyword" })`mcp server`,
+    msg({ context: "settings search keyword" })`tool`,
+    msg({ context: "settings search keyword" })`account`,
+    msg({ context: "settings search keyword" })`credentials`,
+    msg({ context: "settings search keyword" })`header`,
   ],
   SettingsOrganization: [
     msg({ context: "settings search keyword" })`language`,

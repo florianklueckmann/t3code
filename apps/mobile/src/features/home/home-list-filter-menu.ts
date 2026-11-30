@@ -36,14 +36,76 @@ export interface HomeListFilterMenuProject {
   readonly label: string;
 }
 
+export type HomeProjectFilterChoice =
+  | { readonly kind: "all" }
+  | { readonly kind: "project"; readonly key: string }
+  /** `null` is "No area". */
+  | { readonly kind: "area"; readonly area: string | null };
+
+export interface HomeProjectFilterMenu {
+  readonly areas: readonly string[];
+  /** Offered only when it narrows the list. */
+  readonly noArea: boolean;
+  readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
+  readonly selected: HomeProjectFilterChoice;
+}
+
+export interface HomeProjectFilterRow {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly selected: boolean;
+  readonly choice: HomeProjectFilterChoice;
+}
+
+/** The project filter's rows: all projects, each area, No area, then each project. */
+export function homeProjectFilterRows(
+  menu: HomeProjectFilterMenu,
+  resolve: MessageResolver = m,
+): HomeProjectFilterRow[] {
+  const { selected } = menu;
+  return [
+    {
+      id: "project:all",
+      title: resolve(msg("All projects")),
+      subtitle: resolve(msg("Show threads from every project")),
+      selected: selected.kind === "all",
+      choice: { kind: "all" },
+    },
+    ...menu.areas.map((area, index) => ({
+      id: `area:${index}`,
+      title: area,
+      subtitle: resolve(msg({ context: "a named group of projects" })`Area`),
+      selected: selected.kind === "area" && selected.area === area,
+      choice: { kind: "area", area } as const,
+    })),
+    ...(menu.noArea
+      ? [
+          {
+            id: "area:none",
+            title: resolve(msg("No area")),
+            subtitle: resolve(msg("Projects without an area")),
+            selected: selected.kind === "area" && selected.area === null,
+            choice: { kind: "area", area: null } as const,
+          },
+        ]
+      : []),
+    ...menu.projects.map((project) => ({
+      id: `project:${project.key}`,
+      title: project.label,
+      selected: selected.kind === "project" && selected.key === project.key,
+      choice: { kind: "project", key: project.key } as const,
+    })),
+  ];
+}
+
 export function buildHomeListFilterMenuItems(
   props: {
     readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
-    readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
+    readonly projectFilter: HomeProjectFilterMenu;
     readonly selectedEnvironmentId: EnvironmentId | null;
-    readonly selectedProjectKey: string | null;
     readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
-    readonly onProjectChange: (projectKey: string | null) => void;
+    readonly onProjectFilterChange: (choice: HomeProjectFilterChoice) => void;
     readonly onSelectThreads?: () => void;
   },
   resolve: MessageResolver = m,
@@ -80,25 +142,14 @@ export function buildHomeListFilterMenuItems(
     },
   ];
 
-  if (props.projects.length > 0) {
+  if (props.projectFilter.projects.length > 0) {
     items.push({
       id: "project",
       title: resolve(msg({ context: "filter menu heading" })`Project`),
-      items: [
-        {
-          id: "project:all",
-          title: resolve(msg("All projects")),
-          subtitle: resolve(msg("Show threads from every project")),
-          selected: props.selectedProjectKey === null,
-          onPress: () => props.onProjectChange(null),
-        },
-        ...props.projects.map((project) => ({
-          id: `project:${project.key}`,
-          title: project.label,
-          selected: props.selectedProjectKey === project.key,
-          onPress: () => props.onProjectChange(project.key),
-        })),
-      ],
+      items: homeProjectFilterRows(props.projectFilter, resolve).map(({ choice, ...row }) => ({
+        ...row,
+        onPress: () => props.onProjectFilterChange(choice),
+      })),
     });
   }
 

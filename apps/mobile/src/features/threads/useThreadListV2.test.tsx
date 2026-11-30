@@ -64,6 +64,7 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
     snoozedShelfExpanded: false,
     settledShelfExpanded: true,
     selectedThreadKey: null,
+    botFocus: null,
   };
   const seen: Array<ReturnType<typeof useThreadListV2>> = [];
   function Probe(props: { input: typeof input; tab: string }) {
@@ -344,6 +345,7 @@ it("keeps list layout, resolvers, and unaffected rows stable across 12 hosts bec
       snoozedShelfExpanded: false,
       settledShelfExpanded: false,
       selectedThreadKey: null,
+      botFocus: null,
     });
     useLayoutEffect(() => {
       seen.push({ list, snoozePresets, providerResolver, firstProvider });
@@ -549,6 +551,7 @@ it("computes per-row reorderSupported accurately across single pinned, active, s
       snoozedShelfExpanded: true,
       settledShelfExpanded: true,
       selectedThreadKey: null,
+      botFocus: null,
     });
     useLayoutEffect(() => {
       latest = result;

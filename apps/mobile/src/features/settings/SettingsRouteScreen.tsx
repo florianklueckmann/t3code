@@ -269,6 +269,8 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
         serverPage("SettingsThreads", "text.bubble", gt`Threads`),
         page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
+        page("SettingsBots", "brain", gt`Bots`),
+        page("SettingsMcpConnections", "cable.connector", gt`MCP connections`),
       ],
     },
     {
