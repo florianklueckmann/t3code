@@ -1,4 +1,34 @@
 import {
+  BotContinuationScope,
+  BotContinuationReadInput,
+  BotContinuationView,
+  BotContinuationHistory,
+  BotSaveContinuationInput,
+  BotSaveContinuationResult,
+} from "./botContinuation.ts";
+import {
+  BotConfigureMaintenanceInput,
+  BotConfigureMaintenanceResult,
+  BotMaintenanceRunResult,
+  BotMaintenanceView,
+} from "./botMaintenance.ts";
+import {
+  BotAttentionInput,
+  BotAttentionView,
+  BotConfigureAttentionInput,
+  BotConfigureAttentionResult,
+} from "./botAttention.ts";
+import {
+  BotConfigureHomeCheckInput,
+  BotConfigureHomeCheckResult,
+  BotHomeCheckView,
+} from "./botHomeCheck.ts";
+import {
+  BotConfigureFailureDiagnosisInput,
+  BotConfigureFailureDiagnosisResult,
+  BotFailureDiagnosisView,
+} from "./botFailureDiagnosis.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -462,8 +492,64 @@ import {
   ScheduledTaskUpsertInput,
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
+import {
+  BotAttachProjectInput,
+  BotCreateInput,
+  BotDecideLearningInput,
+  BotDetachProjectInput,
+  BotDetail,
+  BotError,
+  BotOpenHomeInput,
+  BotRemoveHomeInput,
+  BotDecideLearningSuggestionInput,
+  BotGetInput,
+  BotListInput,
+  BotListResult,
+  BotLearningNoticesInput,
+  BotLearningNoticesResult,
+  BotRecordLearningInput,
+  BotRestoreLearningInput,
+  BotRetireLearningInput,
+  BotSetArchivedInput,
+  BotSetMcpGrantsInput,
+  BotUpdateInput,
+  BotUpdateProjectContextInput,
+  BotCancelTaskInput,
+  BotStartTaskInput,
+  BotTaskResultInput,
+  BotTaskResult,
+  BotTaskListInput,
+  BotTaskListResult,
+  BotTaskSummary,
+  BotWorktreePool,
+  BotWorktreePoolInput,
+  BotClearWorktreePoolResult,
+} from "./bot.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
+import {
+  McpConnectionCreateInput,
+  McpConnectionError,
+  McpConnectionListInput,
+  McpConnectionListResult,
+  McpConnectionOAuthCancelInput,
+  McpConnectionOAuthCompleteInput,
+  McpConnectionOAuthConnectionInput,
+  McpConnectionOAuthError,
+  McpConnectionOAuthStartInput,
+  McpConnectionOAuthStartResult,
+  McpConnectionOAuthState,
+  McpConnectionRefreshInput,
+  McpConnectionRemoveInput,
+  McpConnectionRemoveResult,
+  McpConnectionSummary,
+  McpConnectionUpdateInput,
+  MacCalendarError,
+  MacCalendarInspectResult,
+  MacCalendarSetupResult,
+  MacCalendarSummary,
+  MacCalendarUpdateInput,
+} from "./mcpConnection.ts";
 import {
   ProjectCloneActionInput,
   ProjectCloneActionResult,
@@ -668,6 +754,56 @@ export const WS_METHODS = {
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
+
+  botsSubscribe: "bots.subscribe",
+  botsGet: "bots.get",
+  botsGetContinuation: "bots.getContinuation",
+  botsListContinuationRevisions: "bots.listContinuationRevisions",
+  botsSaveContinuation: "bots.saveContinuation",
+  botsGetMaintenance: "bots.getMaintenance",
+  botsConfigureMaintenance: "bots.configureMaintenance",
+  botsRunMaintenance: "bots.runMaintenance",
+  botsGetHomeCheck: "bots.getHomeCheck",
+  botsConfigureHomeCheck: "bots.configureHomeCheck",
+  botsGetAttention: "bots.getAttention",
+  botsConfigureAttention: "bots.configureAttention",
+  botsGetFailureDiagnosis: "bots.getFailureDiagnosis",
+  botsConfigureFailureDiagnosis: "bots.configureFailureDiagnosis",
+  botsCreate: "bots.create",
+  botsUpdate: "bots.update",
+  botsSetArchived: "bots.setArchived",
+  botsSetMcpGrants: "bots.setMcpGrants",
+  botsAttachProject: "bots.attachProject",
+  botsUpdateProjectContext: "bots.updateProjectContext",
+  botsDetachProject: "bots.detachProject",
+  botsOpenHome: "bots.openHome",
+  botsRemoveHome: "bots.removeHome",
+  botsSubscribeTasks: "bots.subscribeTasks",
+  botsGetTaskResult: "bots.getTaskResult",
+  botsStartTask: "bots.startTask",
+  botsCancelTask: "bots.cancelTask",
+  botsGetWorktreePool: "bots.getWorktreePool",
+  botsClearWorktreePool: "bots.clearWorktreePool",
+  botsRecordLearning: "bots.recordLearning",
+  botsDecideLearning: "bots.decideLearning",
+  botsRetireLearning: "bots.retireLearning",
+  botsRestoreLearning: "bots.restoreLearning",
+  botsDecideLearningSuggestion: "bots.decideLearningSuggestion",
+  botsSubscribeLearningNotices: "bots.subscribeLearningNotices",
+
+  mcpConnectionsList: "mcpConnections.list",
+  mcpConnectionsCreate: "mcpConnections.create",
+  mcpConnectionsUpdate: "mcpConnections.update",
+  mcpConnectionsRemove: "mcpConnections.remove",
+  mcpConnectionsRefresh: "mcpConnections.refresh",
+  mcpConnectionsOAuthStart: "mcpConnections.oauthStart",
+  mcpConnectionsOAuthComplete: "mcpConnections.oauthComplete",
+  mcpConnectionsOAuthCancel: "mcpConnections.oauthCancel",
+  mcpConnectionsOAuthDisconnect: "mcpConnections.oauthDisconnect",
+  mcpConnectionsOAuthSubscribe: "mcpConnections.oauthSubscribe",
+  mcpConnectionsCalendarInspect: "mcpConnections.calendarInspect",
+  mcpConnectionsCalendarSetup: "mcpConnections.calendarSetup",
+  mcpConnectionsCalendarUpdate: "mcpConnections.calendarUpdate",
 
   cloudGetRelayClientStatus: "cloud.getRelayClientStatus",
   cloudInstallRelayClient: "cloud.installRelayClient",
@@ -2493,6 +2629,285 @@ const WsScheduledTasksGetWebhookDeliveryRpc = Rpc.make(
   },
 );
 
+const BotRpcError = Schema.Union([BotError, EnvironmentAuthorizationError]);
+
+const WsBotsSubscribeRpc = Rpc.make(WS_METHODS.botsSubscribe, {
+  payload: BotListInput,
+  success: BotListResult,
+  error: BotRpcError,
+  stream: true,
+});
+
+const WsBotsGetRpc = Rpc.make(WS_METHODS.botsGet, {
+  payload: BotGetInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsGetContinuationRpc = Rpc.make(WS_METHODS.botsGetContinuation, {
+  payload: BotContinuationReadInput,
+  success: BotContinuationView,
+  error: BotRpcError,
+});
+const WsBotsListContinuationRevisionsRpc = Rpc.make(WS_METHODS.botsListContinuationRevisions, {
+  payload: BotContinuationScope,
+  success: BotContinuationHistory,
+  error: BotRpcError,
+});
+const WsBotsSaveContinuationRpc = Rpc.make(WS_METHODS.botsSaveContinuation, {
+  payload: BotSaveContinuationInput,
+  success: BotSaveContinuationResult,
+  error: BotRpcError,
+});
+const WsBotsGetMaintenanceRpc = Rpc.make(WS_METHODS.botsGetMaintenance, {
+  payload: BotContinuationScope,
+  success: BotMaintenanceView,
+  error: BotRpcError,
+});
+const WsBotsConfigureMaintenanceRpc = Rpc.make(WS_METHODS.botsConfigureMaintenance, {
+  payload: BotConfigureMaintenanceInput,
+  success: BotConfigureMaintenanceResult,
+  error: BotRpcError,
+});
+const WsBotsRunMaintenanceRpc = Rpc.make(WS_METHODS.botsRunMaintenance, {
+  payload: BotContinuationScope,
+  success: BotMaintenanceRunResult,
+  error: BotRpcError,
+});
+const WsBotsGetHomeCheckRpc = Rpc.make(WS_METHODS.botsGetHomeCheck, {
+  payload: BotContinuationScope,
+  success: BotHomeCheckView,
+  error: BotRpcError,
+});
+const WsBotsConfigureHomeCheckRpc = Rpc.make(WS_METHODS.botsConfigureHomeCheck, {
+  payload: BotConfigureHomeCheckInput,
+  success: BotConfigureHomeCheckResult,
+  error: BotRpcError,
+});
+const WsBotsGetAttentionRpc = Rpc.make(WS_METHODS.botsGetAttention, {
+  payload: BotAttentionInput,
+  success: BotAttentionView,
+  error: BotRpcError,
+});
+const WsBotsConfigureAttentionRpc = Rpc.make(WS_METHODS.botsConfigureAttention, {
+  payload: BotConfigureAttentionInput,
+  success: BotConfigureAttentionResult,
+  error: BotRpcError,
+});
+const WsBotsGetFailureDiagnosisRpc = Rpc.make(WS_METHODS.botsGetFailureDiagnosis, {
+  payload: BotContinuationScope,
+  success: BotFailureDiagnosisView,
+  error: BotRpcError,
+});
+const WsBotsConfigureFailureDiagnosisRpc = Rpc.make(WS_METHODS.botsConfigureFailureDiagnosis, {
+  payload: BotConfigureFailureDiagnosisInput,
+  success: BotConfigureFailureDiagnosisResult,
+  error: BotRpcError,
+});
+
+const WsBotsCreateRpc = Rpc.make(WS_METHODS.botsCreate, {
+  payload: BotCreateInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsUpdateRpc = Rpc.make(WS_METHODS.botsUpdate, {
+  payload: BotUpdateInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsSetArchivedRpc = Rpc.make(WS_METHODS.botsSetArchived, {
+  payload: BotSetArchivedInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsSetMcpGrantsRpc = Rpc.make(WS_METHODS.botsSetMcpGrants, {
+  payload: BotSetMcpGrantsInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsAttachProjectRpc = Rpc.make(WS_METHODS.botsAttachProject, {
+  payload: BotAttachProjectInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsUpdateProjectContextRpc = Rpc.make(WS_METHODS.botsUpdateProjectContext, {
+  payload: BotUpdateProjectContextInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsDetachProjectRpc = Rpc.make(WS_METHODS.botsDetachProject, {
+  payload: BotDetachProjectInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsOpenHomeRpc = Rpc.make(WS_METHODS.botsOpenHome, {
+  payload: BotOpenHomeInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsRemoveHomeRpc = Rpc.make(WS_METHODS.botsRemoveHome, {
+  payload: BotRemoveHomeInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsSubscribeTasksRpc = Rpc.make(WS_METHODS.botsSubscribeTasks, {
+  payload: BotTaskListInput,
+  success: BotTaskListResult,
+  error: BotRpcError,
+  stream: true,
+});
+
+const WsBotsGetTaskResultRpc = Rpc.make(WS_METHODS.botsGetTaskResult, {
+  payload: BotTaskResultInput,
+  success: BotTaskResult,
+  error: BotRpcError,
+});
+
+const WsBotsStartTaskRpc = Rpc.make(WS_METHODS.botsStartTask, {
+  payload: BotStartTaskInput,
+  success: BotTaskSummary,
+  error: BotRpcError,
+});
+
+const WsBotsCancelTaskRpc = Rpc.make(WS_METHODS.botsCancelTask, {
+  payload: BotCancelTaskInput,
+  success: BotTaskSummary,
+  error: BotRpcError,
+});
+
+const WsBotsGetWorktreePoolRpc = Rpc.make(WS_METHODS.botsGetWorktreePool, {
+  payload: BotWorktreePoolInput,
+  success: BotWorktreePool,
+  error: BotRpcError,
+});
+
+const WsBotsClearWorktreePoolRpc = Rpc.make(WS_METHODS.botsClearWorktreePool, {
+  payload: BotWorktreePoolInput,
+  success: BotClearWorktreePoolResult,
+  error: BotRpcError,
+});
+
+const WsBotsRecordLearningRpc = Rpc.make(WS_METHODS.botsRecordLearning, {
+  payload: BotRecordLearningInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsDecideLearningRpc = Rpc.make(WS_METHODS.botsDecideLearning, {
+  payload: BotDecideLearningInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsRetireLearningRpc = Rpc.make(WS_METHODS.botsRetireLearning, {
+  payload: BotRetireLearningInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsRestoreLearningRpc = Rpc.make(WS_METHODS.botsRestoreLearning, {
+  payload: BotRestoreLearningInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsDecideLearningSuggestionRpc = Rpc.make(WS_METHODS.botsDecideLearningSuggestion, {
+  payload: BotDecideLearningSuggestionInput,
+  success: BotDetail,
+  error: BotRpcError,
+});
+
+const WsBotsSubscribeLearningNoticesRpc = Rpc.make(WS_METHODS.botsSubscribeLearningNotices, {
+  payload: BotLearningNoticesInput,
+  success: BotLearningNoticesResult,
+  error: BotRpcError,
+  stream: true,
+});
+
+const McpConnectionRpcError = Schema.Union([McpConnectionError, EnvironmentAuthorizationError]);
+
+const WsMcpConnectionsListRpc = Rpc.make(WS_METHODS.mcpConnectionsList, {
+  payload: McpConnectionListInput,
+  success: McpConnectionListResult,
+  error: McpConnectionRpcError,
+});
+const WsMcpConnectionsCreateRpc = Rpc.make(WS_METHODS.mcpConnectionsCreate, {
+  payload: McpConnectionCreateInput,
+  success: McpConnectionSummary,
+  error: McpConnectionRpcError,
+});
+const WsMcpConnectionsUpdateRpc = Rpc.make(WS_METHODS.mcpConnectionsUpdate, {
+  payload: McpConnectionUpdateInput,
+  success: McpConnectionSummary,
+  error: McpConnectionRpcError,
+});
+const WsMcpConnectionsRemoveRpc = Rpc.make(WS_METHODS.mcpConnectionsRemove, {
+  payload: McpConnectionRemoveInput,
+  success: McpConnectionRemoveResult,
+  error: McpConnectionRpcError,
+});
+const WsMcpConnectionsRefreshRpc = Rpc.make(WS_METHODS.mcpConnectionsRefresh, {
+  payload: McpConnectionRefreshInput,
+  success: McpConnectionListResult,
+  error: McpConnectionRpcError,
+});
+const MacCalendarRpcError = Schema.Union([MacCalendarError, EnvironmentAuthorizationError]);
+const WsMcpConnectionsCalendarInspectRpc = Rpc.make(WS_METHODS.mcpConnectionsCalendarInspect, {
+  payload: Schema.Struct({}),
+  success: MacCalendarInspectResult,
+  error: MacCalendarRpcError,
+});
+/** Raises the macOS Calendar prompt on the host Mac when access was never decided. */
+const WsMcpConnectionsCalendarSetupRpc = Rpc.make(WS_METHODS.mcpConnectionsCalendarSetup, {
+  payload: Schema.Struct({}),
+  success: MacCalendarSetupResult,
+  error: MacCalendarRpcError,
+});
+const WsMcpConnectionsCalendarUpdateRpc = Rpc.make(WS_METHODS.mcpConnectionsCalendarUpdate, {
+  payload: MacCalendarUpdateInput,
+  success: MacCalendarSummary,
+  error: MacCalendarRpcError,
+});
+const McpConnectionOAuthRpcError = Schema.Union([
+  McpConnectionOAuthError,
+  EnvironmentAuthorizationError,
+]);
+const WsMcpConnectionsOAuthStartRpc = Rpc.make(WS_METHODS.mcpConnectionsOAuthStart, {
+  payload: McpConnectionOAuthStartInput,
+  success: McpConnectionOAuthStartResult,
+  error: McpConnectionOAuthRpcError,
+});
+const WsMcpConnectionsOAuthCompleteRpc = Rpc.make(WS_METHODS.mcpConnectionsOAuthComplete, {
+  payload: McpConnectionOAuthCompleteInput,
+  success: McpConnectionOAuthState,
+  error: McpConnectionOAuthRpcError,
+});
+const WsMcpConnectionsOAuthCancelRpc = Rpc.make(WS_METHODS.mcpConnectionsOAuthCancel, {
+  payload: McpConnectionOAuthCancelInput,
+  success: McpConnectionOAuthState,
+  error: McpConnectionOAuthRpcError,
+});
+const WsMcpConnectionsOAuthDisconnectRpc = Rpc.make(WS_METHODS.mcpConnectionsOAuthDisconnect, {
+  payload: McpConnectionOAuthConnectionInput,
+  success: McpConnectionOAuthState,
+  error: McpConnectionOAuthRpcError,
+});
+const WsMcpConnectionsOAuthSubscribeRpc = Rpc.make(WS_METHODS.mcpConnectionsOAuthSubscribe, {
+  payload: McpConnectionOAuthConnectionInput,
+  success: McpConnectionOAuthState,
+  error: McpConnectionOAuthRpcError,
+  stream: true,
+});
+
 const WsSubscribeAuthAccessRpc = Rpc.make(WS_METHODS.subscribeAuthAccess, {
   payload: Schema.Struct({}),
   success: AuthAccessStreamEvent,
@@ -2616,6 +3031,54 @@ export const WsRpcGroup = RpcGroup.make(
   WsAgentFeedbackAnswerRequestRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
+  WsBotsSubscribeRpc,
+  WsBotsGetRpc,
+  WsBotsGetContinuationRpc,
+  WsBotsListContinuationRevisionsRpc,
+  WsBotsSaveContinuationRpc,
+  WsBotsGetMaintenanceRpc,
+  WsBotsConfigureMaintenanceRpc,
+  WsBotsRunMaintenanceRpc,
+  WsBotsGetHomeCheckRpc,
+  WsBotsConfigureHomeCheckRpc,
+  WsBotsGetAttentionRpc,
+  WsBotsConfigureAttentionRpc,
+  WsBotsGetFailureDiagnosisRpc,
+  WsBotsConfigureFailureDiagnosisRpc,
+  WsBotsCreateRpc,
+  WsBotsUpdateRpc,
+  WsBotsSetArchivedRpc,
+  WsBotsSetMcpGrantsRpc,
+  WsBotsAttachProjectRpc,
+  WsBotsUpdateProjectContextRpc,
+  WsBotsDetachProjectRpc,
+  WsBotsOpenHomeRpc,
+  WsBotsRemoveHomeRpc,
+  WsBotsSubscribeTasksRpc,
+  WsBotsGetTaskResultRpc,
+  WsBotsStartTaskRpc,
+  WsBotsCancelTaskRpc,
+  WsBotsGetWorktreePoolRpc,
+  WsBotsClearWorktreePoolRpc,
+  WsBotsRecordLearningRpc,
+  WsBotsDecideLearningRpc,
+  WsBotsRetireLearningRpc,
+  WsBotsRestoreLearningRpc,
+  WsBotsDecideLearningSuggestionRpc,
+  WsBotsSubscribeLearningNoticesRpc,
+  WsMcpConnectionsListRpc,
+  WsMcpConnectionsCreateRpc,
+  WsMcpConnectionsUpdateRpc,
+  WsMcpConnectionsRemoveRpc,
+  WsMcpConnectionsRefreshRpc,
+  WsMcpConnectionsOAuthStartRpc,
+  WsMcpConnectionsOAuthCompleteRpc,
+  WsMcpConnectionsOAuthCancelRpc,
+  WsMcpConnectionsOAuthDisconnectRpc,
+  WsMcpConnectionsOAuthSubscribeRpc,
+  WsMcpConnectionsCalendarInspectRpc,
+  WsMcpConnectionsCalendarSetupRpc,
+  WsMcpConnectionsCalendarUpdateRpc,
   WsServerReportClientActivityRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,

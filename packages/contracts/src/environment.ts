@@ -129,6 +129,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadForceStop: Schema.optionalKey(Schema.Boolean),
   /** Sends `hostPressureUpdated` to config subscribers that ask for it. */
   hostPressure: Schema.optionalKey(Schema.Boolean),
+  /** Accepts `thread.conversation.recover`; hide Rewind and Start fresh conversation where absent. */
+  threadConversationRecovery: Schema.optionalKey(Schema.Boolean),
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   environmentThemes: Schema.optionalKey(Schema.Boolean),
   usageLimitSources: Schema.optionalKey(Schema.Boolean),
@@ -168,6 +170,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   projectCloneTracking: Schema.optionalKey(Schema.Boolean),
   /** Server keeps `pinned` and `archived` from project.update. Older servers drop them. */
   projectOrganization: Schema.optionalKey(Schema.Boolean),
+  /** Server keeps `area` from project.create and project.update. Older servers drop it. */
+  projectAreas: Schema.optionalKey(Schema.Boolean),
   /** Server answers projects.listIgnoredFiles. */
   ignoredFileListing: Schema.optionalKey(Schema.Boolean),
   /** projects.listIgnoredFiles honors `query`. Older servers ignore it. */
@@ -200,6 +204,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   linkClientPairing: Schema.optionalKey(Schema.Boolean),
   /** The same route also mints a pairing code for a link from another environment. */
   linkPairingForLink: Schema.optionalKey(Schema.Boolean),
+  /** Work a linked environment's Bot starts here keeps that Bot's limits
+      (`T3-Bot-Origin`). Without it, a Bot's work there takes only reads. */
+  botOrigin: Schema.optionalKey(Schema.Boolean),
   /** Mints pairing codes that approve one agent sign-in at a set level (`AUTO-…`). */
   mcpApprovalCodes: Schema.optionalKey(Schema.Boolean),
   peerLinkPairingCodes: Schema.optionalKey(Schema.Boolean),
@@ -230,6 +237,35 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
   /** Keeps more than one account per standalone issue tracker; older servers keep one. */
   issueTrackerAccounts: Schema.optionalKey(Schema.Boolean),
+  /** Server answers the `bots.*` RPCs. Older servers have no Bots. */
+  bots: Schema.optionalKey(Schema.Boolean),
+  /** Provider drivers a Bot may run on. Servers without it run Bots on Codex only. */
+  botProviders: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Server stores Bot appearance; clients send it only when this is set. */
+  botAppearance: Schema.optionalKey(Schema.Boolean),
+  /** Server runs Bot tasks and routines (`bots.*Task*`, scheduled tasks with a `bot` target). */
+  botRoutines: Schema.optionalKey(Schema.Boolean),
+  /** Server reads a Bot task's saved final result on demand. */
+  botTaskResults: Schema.optionalKey(Schema.Boolean),
+  botContinuation: Schema.optionalKey(Schema.Boolean),
+  /** Serves `mcpConnections.*`; older servers have no MCP connection catalog. */
+  mcpConnections: Schema.optionalKey(Schema.Boolean),
+  /** Serves `mcpConnections.oauth*` and OAuth connections; older servers read them as plain HTTP. */
+  mcpConnectionsOAuth: Schema.optionalKey(Schema.Boolean),
+  /** Server answers bots.getMaintenance and bots.configureMaintenance. */
+  botMaintenance: Schema.optionalKey(Schema.Boolean),
+  /** Server answers bots.runMaintenance. */
+  botMaintenanceRun: Schema.optionalKey(Schema.Boolean),
+  /** Server answers bots.getHomeCheck and bots.configureHomeCheck. */
+  botHomeCheck: Schema.optionalKey(Schema.Boolean),
+  /** Server answers bots.getAttention and bots.configureAttention. */
+  botAttention: Schema.optionalKey(Schema.Boolean),
+  /** Server answers bots.getFailureDiagnosis and bots.configureFailureDiagnosis. */
+  botFailureDiagnosis: Schema.optionalKey(Schema.Boolean),
+  /** Server answers bots.subscribeLearningNotices. */
+  botLearningNotices: Schema.optionalKey(Schema.Boolean),
+  /** Server runs writing Bot tasks in pooled worktrees and answers bots.getWorktreePool and bots.clearWorktreePool. */
+  botWorktreePool: Schema.optionalKey(Schema.Boolean),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
 
@@ -241,6 +277,8 @@ export const ExecutionEnvironmentDescriptor = Schema.Struct({
   orchestrationProtocolVersion: Schema.optionalKey(Schema.Int),
   /** Highest migration this server's database holds; absent on older servers. */
   databaseMigration: Schema.optionalKey(Schema.Int),
+  /** IANA zone that fixed-time schedules run in; absent on older servers. */
+  timeZone: Schema.optionalKey(TrimmedNonEmptyString),
   capabilities: ExecutionEnvironmentCapabilities,
 });
 export type ExecutionEnvironmentDescriptor = typeof ExecutionEnvironmentDescriptor.Type;

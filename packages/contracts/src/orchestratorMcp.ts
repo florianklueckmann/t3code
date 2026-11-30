@@ -20,6 +20,7 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./baseSchemas.ts";
+import { BotId } from "./bot.ts";
 import {
   ScheduledTaskRunStatus,
   ScheduledTaskSchedule,
@@ -742,6 +743,25 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
         "Runs share one thread but each starts a fresh session. Unbound: the first run makes the thread.",
     }),
   ),
+  botId: Schema.optional(
+    BotId.annotate({
+      description:
+        "Run as this Bot's routine: each run is a Bot task in a new work thread, in full access. Not with a webhook, freshSession or bindToCurrentThread: true.",
+    }),
+  ),
+  sessionAt: Schema.optional(
+    IsoDateTime.annotate({
+      description: "With botId and a 'once' schedule: when the event being prepared for starts.",
+    }),
+  ),
+  allowChanges: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Bot routines only: allow requested file/data edits and messages. Default false; omitted on update keeps the saved choice.",
+  }),
+  watch: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Bot routines without allowChanges: a standing watch. A run shows the user only what is new, else nothing. Omitted on update: kept.",
+  }),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpScheduleTaskInput = typeof OrchestratorMcpScheduleTaskInput.Type;
@@ -764,6 +784,10 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   projectId: ProjectId,
   boundThreadId: Schema.NullOr(ThreadId),
   freshSession: Schema.Boolean,
+  botId: Schema.optional(BotId),
+  sessionAt: Schema.optional(IsoDateTime),
+  allowChanges: Schema.optional(Schema.Boolean),
+  watch: Schema.optional(Schema.Boolean),
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
@@ -778,7 +802,12 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
 });
 export type OrchestratorMcpScheduledTask = typeof OrchestratorMcpScheduledTask.Type;
 
-export const OrchestratorMcpScheduleTaskResult = OrchestratorMcpScheduledTask;
+export const OrchestratorMcpScheduleTaskResult = Schema.Struct({
+  ...OrchestratorMcpScheduledTask.fields,
+  alreadyScheduled: Schema.optional(Schema.Literal(true)).annotate({
+    description: "This Bot routine already existed, so no second one was created.",
+  }),
+});
 export type OrchestratorMcpScheduleTaskResult = typeof OrchestratorMcpScheduleTaskResult.Type;
 
 export const OrchestratorMcpListScheduledTasksInput = Schema.Struct({
@@ -808,6 +837,8 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   bindToCurrentThread: Schema.optional(Schema.Boolean),
   freshSession: Schema.optional(Schema.Boolean),
+  allowChanges: Schema.optional(Schema.Boolean),
+  watch: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpUpdateScheduledTaskInput =
   typeof OrchestratorMcpUpdateScheduledTaskInput.Type;

@@ -20,6 +20,7 @@ import {
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
   OrchestrationV2RpcSchemas,
+  OrchestrationV2Run,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadShellJson,
   OrchestrationV2SubagentJson,
@@ -30,6 +31,11 @@ import {
 } from "./orchestrationV2.ts";
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
+const decodeRunJson = Schema.decodeSync(Schema.toCodecJson(OrchestrationV2Run));
+const { restriction: _restriction, ...runFieldsWithoutRestriction } = OrchestrationV2Run.fields;
+const decodeRunJsonWithoutRestriction = Schema.decodeSync(
+  Schema.toCodecJson(Schema.Struct(runFieldsWithoutRestriction)),
+);
 
 const decodeOrchestrationV2TurnItemJson = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
 const encodeOrchestrationV2TurnItemJson = Schema.encodeSync(OrchestrationV2TurnItemJson);
@@ -475,6 +481,29 @@ describe("orchestration V2 contracts", () => {
     expect(runtimeThread.contextUsage).toBeNull();
     expect(runtimeThread.nativeMetadata).toBeNull();
   });
+
+  it("keeps a run's restriction, and clients without the field still decode the run", () => {
+    const run = {
+      id: "run-1",
+      threadId: "bot-home:bot:project",
+      ordinal: 2,
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+      providerThreadId: null,
+      userMessageId: "message-1",
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "running",
+      requestedAt: "2026-04-20T00:00:00.000Z",
+      startedAt: null,
+      completedAt: null,
+      checkpointId: null,
+      contextHandoffId: null,
+      restriction: "botWaiting",
+    };
+    expect(decodeRunJson(run).restriction).toBe("botWaiting");
+    expect(decodeRunJsonWithoutRestriction(run)).not.toHaveProperty("restriction");
+  });
 });
 
 describe("thread open stats", () => {
@@ -708,7 +737,6 @@ describe("repositoryRewindCheckpoint", () => {
     );
   });
 });
-
 describe("withMessageSenderNote", () => {
   const thread = {
     createdBy: "agent",
@@ -716,13 +744,31 @@ describe("withMessageSenderNote", () => {
     senderThreadId: ThreadId.make("t"),
   } as const;
   it.each([
-    [thread, "Hi", '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\nHi'],
-    [thread, "", '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]'],
-    [thread, " /git/review staged", " /git/review staged"],
-    [thread, "$deploy ship it", "$deploy ship it"],
+    [
+      thread,
+      "Hi",
+      {},
+      '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\nHi',
+    ],
+    [thread, "", {}, '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]'],
+    [
+      thread,
+      "Hi",
+      { threadTitle: "Fix login" },
+      '[T3 Code: the agent in T3 thread "Fix login" (threadId "t") sent this message, not the user.]\n\nHi',
+    ],
+    [
+      thread,
+      "Hi",
+      { threadTitle: "Alpha", botName: "Alpha" },
+      '[T3 Code: the Bot "Alpha", from its T3 thread "Alpha" (threadId "t"), sent this message, not the user.]\n\nHi',
+    ],
+    [thread, " /git/review staged", {}, " /git/review staged"],
+    [thread, "$deploy ship it", {}, "$deploy ship it"],
     [
       thread,
       "$25 left",
+      {},
       '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\n$25 left',
     ],
     [
@@ -736,21 +782,24 @@ describe("withMessageSenderNote", () => {
         },
       },
       "Hi",
-      '[T3 Code: the agent in T3 thread "r" on linked environment "e" sent this message, not the user.]\n\nHi',
+      {},
+      '[T3 Code: the agent in T3 thread "x" (threadId "r") on linked environment "e" sent this message, not the user.]\n\nHi',
     ],
     [
       { createdBy: "user", creationSource: "web", scheduledTaskId: ScheduledTaskId.make("s") },
       "Hi",
+      {},
       '[T3 Code: scheduled task "s" sent this prompt, not the user typing in this chat.]\n\nHi',
     ],
     [
       { createdBy: "agent", creationSource: "mcp" },
       "Hi",
+      {},
       "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nHi",
     ],
-    [{ createdBy: "user", creationSource: "web" }, "Hi", "Hi"],
-    [{ createdBy: "agent", creationSource: "server" }, "Hi", "Hi"],
-  ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
-    expect(withMessageSenderNote(message, text)).toBe(expected);
+    [{ createdBy: "user", creationSource: "web" }, "Hi", {}, "Hi"],
+    [{ createdBy: "agent", creationSource: "server" }, "Hi", {}, "Hi"],
+  ] as const)("labels %j's message %j for the provider (%j)", (message, text, names, expected) => {
+    expect(withMessageSenderNote(message, text, names)).toBe(expected);
   });
 });

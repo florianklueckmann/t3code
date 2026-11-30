@@ -144,6 +144,9 @@ function curatedCauseMessages(cause: unknown): {
         case "ClaudeCodeRootRefusalError":
         case "ClaudeCodeStartupExitError":
         case "ClaudeConversationNotFoundError":
+        case "ClaudeStrictMcpRefusalError":
+        case "ClaudeIsolatedMcpRegistrationError":
+        case "ClaudeBotInstructionsTooLargeError":
         case "CursorModelUnavailableError":
         case "CodexGoalObjectiveTooLongError":
         case "CodexAppServerUnresponsiveError":

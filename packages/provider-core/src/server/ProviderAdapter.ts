@@ -3,6 +3,9 @@ import {
   type AgentFeedbackMode,
   ChatAttachment,
   CheckpointId,
+  McpConnectionId,
+  McpConnectionProblem,
+  mcpConnectionProblemMessage,
   MessageId,
   ModelSelection,
   NodeId,
@@ -61,6 +64,7 @@ export const ProviderAdapterV2RuntimeWorkspace = Schema.Struct({
   extraRoots: Schema.Array(Schema.String),
 });
 export type ProviderAdapterV2RuntimeWorkspace = typeof ProviderAdapterV2RuntimeWorkspace.Type;
+const ProviderAdapterNativeTools = Schema.Literals(["t3BotOnly", "readOnly", "readOnlyT3Bot"]);
 
 export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
   runtimeMode: RuntimeMode,
@@ -74,6 +78,32 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
+  /**
+   * "disabled" keeps the provider's own memory out of this thread: nothing from it is injected,
+   * and the thread is not used to build it. Bot conversations use T3 Code's scoped learning instead.
+   */
+  nativeMemory: Schema.optional(Schema.Literal("disabled")),
+  /**
+   * Read-only, approval-never turns without user MCP servers, hooks or notify; enforced or refused.
+   * "t3BotOnly" keeps no native side-effect tool and only T3 Code's `t3_bot`. "readOnly" keeps a
+   * no-network shell for reading and T3 Code's tools, whose writes the server refuses.
+   * "readOnlyT3Bot" is "readOnly" with `t3_bot` callable without approval; the server judges it.
+   */
+  nativeTools: Schema.optional(ProviderAdapterNativeTools),
+  /**
+   * Set for a Bot's threads: the only external MCP servers the load may have, each resolved with
+   * its credentials at load time. The provider's own MCP servers, apps and plugins stay off; empty
+   * means none. Ids only, never credentials. An adapter that cannot enforce it refuses the run.
+   */
+  mcpConnections: Schema.optional(Schema.Array(McpConnectionId)),
+  macCalendarWrite: Schema.optional(Schema.Literal(true)),
+  /** With `mcpConnections`: the user's own MCP servers load too. Apps and plugins stay off. */
+  userMcpServers: Schema.optional(Schema.Literal("enabled")),
+  /**
+   * Without `mcpConnections`: the provider's own MCP configuration and T3 Code's server only.
+   * T3 Code's managed, project and thread MCP servers stay out.
+   */
+  nativeMcpServersOnly: Schema.optional(Schema.Literal(true)),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 
@@ -273,6 +303,93 @@ export class ProviderAdapterOpenSessionError extends Schema.TaggedError<Provider
 ) {
   override get message(): string {
     return `Failed to open ${this.driver} provider session ${this.providerSessionId}.`;
+  }
+}
+
+const sealRefusalText = (driver: string) =>
+  ({
+    provider: "only Codex and Claude can enforce it",
+    version: `this ${driver === "claudeAgent" ? "Claude Code" : "Codex"} version's tools have not been verified`,
+    platform: "it is only verified on macOS",
+    children: "this conversation already has agents it could reach",
+    seal: "the conversation's current tool setup could not be confirmed",
+    unavailable: "it needs an existing conversation with T3 Code's tools connected",
+  }) as const;
+
+/** A `nativeTools` load or turn the adapter could not enforce. Nothing ran. */
+export class ProviderAdapterSealRefusedError extends Schema.TaggedError<ProviderAdapterSealRefusedError>()(
+  "ProviderAdapterSealRefusedError",
+  {
+    driver: ProviderDriverKind,
+    seal: ProviderAdapterNativeTools,
+    reason: Schema.Literals(["provider", "version", "platform", "children", "seal", "unavailable"]),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    const because = sealRefusalText(this.driver)[this.reason];
+    switch (this.seal) {
+      case "readOnly":
+        return `This routine task is set to No changes, which its provider can't enforce here because ${because}, so nothing ran. Start a new routine task once that is fixed, or ask the Bot directly.`;
+      case "readOnlyT3Bot":
+        return `This Bot's Home has read access, which its provider can't enforce here because ${because}, so nothing ran. Switch the Home to full access in Settings → Bots, or fix that first.`;
+      case "t3BotOnly":
+        return `This Bot maintenance turn can't be restricted here because ${because}, so nothing ran.`;
+    }
+  }
+}
+
+const mcpConnectionsRefusalText = {
+  provider: "only Codex can load your own MCP servers",
+  version: "this Codex version has not been verified with them",
+  platform: "they are only verified on macOS and Linux",
+  claudePlatform: "on Claude they are only verified on macOS",
+  piPlatform: "on Pi they are only verified on macOS",
+  children: "this conversation has agents still running with its earlier connections",
+  turn: "they changed while a turn is still running with the earlier ones",
+  load: "the conversation's MCP setup could not be confirmed",
+  unavailable: "this server cannot read its MCP connections",
+} as const;
+
+/**
+ * A Bot thread's granted MCP connections could not be loaded as granted. Nothing ran. Names a
+ * connection and its problem, never a credential.
+ */
+export class ProviderAdapterMcpConnectionsRefusedError extends Schema.TaggedError<ProviderAdapterMcpConnectionsRefusedError>()(
+  "ProviderAdapterMcpConnectionsRefusedError",
+  {
+    driver: ProviderDriverKind,
+    reason: Schema.Literals([
+      "provider",
+      "version",
+      "platform",
+      "children",
+      "turn",
+      "load",
+      "unavailable",
+      "connection",
+      "missing",
+      "unexpected",
+    ]),
+    connectionId: Schema.optional(McpConnectionId),
+    connectionLabel: Schema.optional(Schema.String),
+    problem: Schema.optional(McpConnectionProblem),
+    /** With `unexpected`: the server the provider loaded that is neither granted nor T3 Code's. */
+    serverName: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "unexpected":
+        return `Codex loaded the MCP server "${this.serverName}" into this Bot's conversation, but it isn't one of the Bot's granted connections, so nothing ran. Remove it from Codex's configuration, plugins or apps, then send again.`;
+      case "connection":
+        return `"${this.connectionLabel}" can't be used: ${this.problem === undefined ? "it is not valid." : mcpConnectionProblemMessage(this.problem)} Fix it in Settings → MCP connections, or remove it from this Bot. Nothing ran.`;
+      case "missing":
+        return "An MCP connection granted to this Bot no longer exists. Review the Bot's MCP connections in Settings → Bots. Nothing ran.";
+      default:
+        return `This Bot's MCP connections can't be loaded because ${mcpConnectionsRefusalText[this.reason !== "platform" ? this.reason : this.driver === "claudeAgent" ? "claudePlatform" : this.driver === "pi" ? "piPlatform" : "platform"]}, so nothing ran.`;
+    }
   }
 }
 
@@ -543,6 +660,8 @@ export class ProviderAdapterSessionStoppedError extends Schema.TaggedError<Provi
 export const ProviderAdapterV2Error = Schema.Union([
   ProviderAdapterCapabilitiesError,
   ProviderAdapterOpenSessionError,
+  ProviderAdapterSealRefusedError,
+  ProviderAdapterMcpConnectionsRefusedError,
   ProviderAdapterCloseSessionError,
   ProviderAdapterResumeThreadError,
   ProviderAdapterThreadInUseError,
@@ -596,6 +715,7 @@ export interface ProviderAdapterV2TurnInput {
   readonly providerTurnOrdinal: number;
   readonly restartContinuationOfRunId?: RunId;
   readonly resume?: true;
+  readonly shouldStartProviderTurn?: () => Effect.Effect<boolean>;
   readonly attemptId: RunAttemptId;
   readonly rootNodeId: NodeId;
   readonly providerThread: OrchestrationV2ProviderThread;
@@ -610,6 +730,20 @@ export interface ProviderAdapterV2TurnInput {
     /** ISO time the note was last set, so a resent note reads as earlier state, not news. */
     readonly updatedAt?: string;
   }>;
+  /**
+   * Trusted, user-configured instructions for this turn, such as a Bot's. Unlike
+   * `appContext`, adapters deliver them as instructions, not as quoted context.
+   */
+  readonly applicationInstructions?: string;
+  /** `applicationInstructions` split for adapters that send the lasting part only once. */
+  readonly applicationInstructionParts?: ApplicationInstructionParts;
+}
+
+export interface ApplicationInstructionParts {
+  /** Changes only when settings or learning change. */
+  readonly lasting: string;
+  /** Changes most turns, such as a Bot Home's working notes; empty when there is none. */
+  readonly turn: string;
 }
 
 export type ProviderAdapterV2ResumeTurnInput = Omit<
@@ -668,15 +802,16 @@ export interface ProviderAdapterV2ReadThreadSnapshotInput {
   readonly providerThread: OrchestrationV2ProviderThread;
 }
 
+/** A conversation rewind has no checkpoint; checkpoint reverts name theirs. */
 export type ProviderAdapterV2RollbackTarget =
   | {
       readonly type: "thread_start";
-      readonly checkpointId: CheckpointId;
+      readonly checkpointId?: CheckpointId;
       readonly appRunOrdinal: 0;
     }
   | {
       readonly type: "provider_turn";
-      readonly checkpointId: CheckpointId;
+      readonly checkpointId?: CheckpointId;
       readonly appRunOrdinal: number;
       readonly providerTurn: OrchestrationV2ProviderTurn;
       readonly message?: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "attachments">;
@@ -686,6 +821,8 @@ export interface ProviderAdapterV2RollbackThreadInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly target: ProviderAdapterV2RollbackTarget;
   readonly providerThreadTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  /** The rolled-back thread's own policy, which a reload must use instead of the session's. */
+  readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
 }
 
 export interface ProviderAdapterV2ForkThreadInput {
@@ -723,22 +860,26 @@ export interface ProviderAdapterV2McpCallToolResult {
   readonly _meta?: unknown;
 }
 
+interface ProviderAdapterV2McpAppTarget {
+  readonly providerThread: OrchestrationV2ProviderThread;
+  /** The thread's own policy, which a provider that must load the thread first loads it with. */
+  readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
+  readonly server: string;
+}
+
 export interface ProviderAdapterV2McpApps {
-  readonly listTools: (input: {
-    readonly providerThread: OrchestrationV2ProviderThread;
-    readonly server: string;
-  }) => Effect.Effect<ReadonlyArray<ProviderAdapterV2McpTool>, ProviderAdapterV2Error>;
-  readonly callTool: (input: {
-    readonly providerThread: OrchestrationV2ProviderThread;
-    readonly server: string;
-    readonly tool: string;
-    readonly arguments: Record<string, unknown>;
-  }) => Effect.Effect<ProviderAdapterV2McpCallToolResult, ProviderAdapterV2Error>;
-  readonly readResource: (input: {
-    readonly providerThread: OrchestrationV2ProviderThread;
-    readonly server: string;
-    readonly uri: string;
-  }) => Effect.Effect<{ readonly contents: ReadonlyArray<unknown> }, ProviderAdapterV2Error>;
+  readonly listTools: (
+    input: ProviderAdapterV2McpAppTarget,
+  ) => Effect.Effect<ReadonlyArray<ProviderAdapterV2McpTool>, ProviderAdapterV2Error>;
+  readonly callTool: (
+    input: ProviderAdapterV2McpAppTarget & {
+      readonly tool: string;
+      readonly arguments: Record<string, unknown>;
+    },
+  ) => Effect.Effect<ProviderAdapterV2McpCallToolResult, ProviderAdapterV2Error>;
+  readonly readResource: (
+    input: ProviderAdapterV2McpAppTarget & { readonly uri: string },
+  ) => Effect.Effect<{ readonly contents: ReadonlyArray<unknown> }, ProviderAdapterV2Error>;
 }
 
 /**
@@ -747,10 +888,9 @@ export interface ProviderAdapterV2McpApps {
  * usually a localhost page that may sit on another machine, and finishes here.
  */
 export interface ProviderAdapterV2McpSignIn {
-  readonly start: (input: {
-    readonly providerThread: OrchestrationV2ProviderThread;
-    readonly server: string;
-  }) => Effect.Effect<
+  readonly start: (
+    input: ProviderAdapterV2McpAppTarget,
+  ) => Effect.Effect<
     { readonly authorizationUrl: string | null },
     ProviderMcpSignInError | ProviderAdapterV2Error
   >;
@@ -783,6 +923,13 @@ export interface ProviderAdapterV2SessionRuntime {
     providerThread: OrchestrationV2ProviderThread,
     options?: { readonly includeSubagents?: boolean },
   ) => Effect.Effect<boolean>;
+  /**
+   * Runs `effect` while no background work can start in this runtime, so a probe inside it that
+   * finds none stays right until `effect` ends. A start waits for it. Not reentrant.
+   */
+  readonly holdBackgroundStarts?: <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
   /**
    * Set only if all session background tasks and tool calls end with its process. Releasing the
    * session then clears its task roster and interrupts its open tool calls; otherwise threads
