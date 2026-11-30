@@ -624,6 +624,9 @@ export default defineConfig({
           "**/{test-fixtures,*TestFixtures}.ts",
           "apps/mobile/src/features/development/**",
           "packages/client-runtime/src/rpc/**",
+          // The fork's own UI (Bots, MCP connections, Mac calendar, project areas) is English-only.
+          "**/{Bot[A-Z],Bots,SettingsBot,CommandPaletteBot,McpConnection,SettingsMcpConnection,MacCalendar,ProjectArea,projectArea}*",
+          "{apps/mobile/src/features/{bots/**,threads/startFreshConversation.ts},**/settings/bot*,packages/client-runtime/src/{bot,mcpConnection}*}",
         ],
         rules: { "t3code/no-untranslated-copy": "error" },
       },
