@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Nodes } from "mdast";
@@ -15,7 +15,10 @@ const V1_PREFIX = `${THREAD_LINK_PROTOCOL}://v1/`;
 const V2_PREFIX = `${THREAD_LINK_PROTOCOL}://v2/`;
 const HOSTED_PREFIX = `${DEFAULT_HOSTED_APP_URL}/threads/`;
 const HOSTED_SEGMENT = "[A-Za-z0-9_%-]+(?:\\.+[A-Za-z0-9_%-]+)*";
-const HOSTED_LINK = `${HOSTED_PREFIX.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${HOSTED_SEGMENT}/${HOSTED_SEGMENT}`;
+const MESSAGE_ANCHOR = "#message=";
+const FIND_PARAM = "&find=";
+const HOSTED_ANCHOR = `(?:${MESSAGE_ANCHOR}[A-Za-z0-9_%-]+${FIND_PARAM}[A-Za-z0-9_%-]+)?`;
+const HOSTED_LINK = `${HOSTED_PREFIX.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${HOSTED_SEGMENT}/${HOSTED_SEGMENT}${HOSTED_ANCHOR}`;
 const THREAD_HREF = String.raw`t3-thread:\/\/v[12]\/`;
 // Unescaped brackets end a label, so consecutive unclosed brackets cannot restart a long scan.
 // Code spans and autolinks bind tighter than brackets, so a label holding ` or < is left to the parser.
@@ -171,12 +174,20 @@ function findCodeSpanEnd(
 
 const decodeThreadId = Schema.decodeUnknownOption(ThreadId);
 const decodeEnvironmentId = Schema.decodeUnknownOption(EnvironmentId);
+const decodeMessageId = Schema.decodeUnknownOption(MessageId);
 
 /** A v1 link names no environment; the message's own, or a unique match, stands in. */
 export interface ThreadLink {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId;
   readonly hosted?: boolean;
+  /** A v2 link may open at one message, by finding a word that message contains. */
+  readonly message?: ThreadLinkMessage;
+}
+
+export interface ThreadLinkMessage {
+  readonly messageId: MessageId;
+  readonly find: string;
 }
 
 // Escapes even URL-safe punctuation, so a sentence's closing period never reads as part of an id.
@@ -195,14 +206,18 @@ export function hostedThreadLink(ref: ScopedThreadRef, origin = DEFAULT_HOSTED_A
 const HOSTED_PATH = new RegExp(`^(${HOSTED_SEGMENT})/(${HOSTED_SEGMENT})$`);
 
 function parseHostedThreadLink(href: string): ThreadLink | null {
-  const match = HOSTED_PATH.exec(href.slice(HOSTED_PREFIX.length));
+  const anchorAt = href.indexOf(MESSAGE_ANCHOR, HOSTED_PREFIX.length);
+  const path = anchorAt < 0 ? href : href.slice(0, anchorAt);
+  const match = HOSTED_PATH.exec(path.slice(HOSTED_PREFIX.length));
   if (!match) return null;
   try {
     const environmentId = Option.getOrNull(decodeEnvironmentId(decodeURIComponent(match[1]!)));
     const threadId = Option.getOrNull(decodeThreadId(decodeURIComponent(match[2]!)));
-    return environmentId === null || threadId === null
-      ? null
-      : { environmentId, threadId, hosted: true };
+    if (environmentId === null || threadId === null) return null;
+    const message = anchorAt < 0 ? null : parseMessageAnchor(href.slice(anchorAt));
+    return message === null
+      ? { environmentId, threadId, hosted: true }
+      : { environmentId, threadId, hosted: true, message };
   } catch {
     return null;
   }
@@ -219,12 +234,30 @@ export function parseThreadLinkHref(href: string): ThreadLink | null {
     return threadId === null ? null : { environmentId: null, threadId };
   }
   if (!href.startsWith(V2_PREFIX)) return null;
-  const path = href.slice(V2_PREFIX.length);
+  const rest = href.slice(V2_PREFIX.length);
+  const anchorAt = rest.lastIndexOf(MESSAGE_ANCHOR);
+  const path = anchorAt < 0 ? rest : rest.slice(0, anchorAt);
   const slash = path.indexOf("/");
   if (slash < 0) return null;
   const environmentId = Option.getOrNull(decodeEnvironmentId(path.slice(0, slash)));
   const threadId = Option.getOrNull(decodeThreadId(path.slice(slash + 1)));
-  return environmentId === null || threadId === null ? null : { environmentId, threadId };
+  if (environmentId === null || threadId === null) return null;
+  const message = anchorAt < 0 ? null : parseMessageAnchor(rest.slice(anchorAt));
+  return message === null ? { environmentId, threadId } : { environmentId, threadId, message };
+}
+
+function parseMessageAnchor(anchor: string): ThreadLinkMessage | null {
+  const findAt = anchor.indexOf(FIND_PARAM);
+  if (findAt < 0) return null;
+  try {
+    const messageId = Option.getOrNull(
+      decodeMessageId(decodeURIComponent(anchor.slice(MESSAGE_ANCHOR.length, findAt))),
+    );
+    const find = decodeURIComponent(anchor.slice(findAt + FIND_PARAM.length)).trim();
+    return messageId === null || find === "" ? null : { messageId, find };
+  } catch {
+    return null;
+  }
 }
 
 function percentDecodedThreadLinkId(threadId: ThreadId): ThreadId | null {
@@ -271,14 +304,22 @@ export function guessThreadLinkRef(
 // become hosted links, which escape; v1 ids may be escaped because their readers also try decoding.
 const UNSAFE_HREF = /[\s<>\\\p{Cc}]/u;
 
-function threadLinkHref({ environmentId, threadId }: ThreadLink): string {
+function threadLinkHref({ environmentId, threadId, message }: ThreadLink): string {
   if (environmentId === null) {
     return V1_PREFIX + (UNSAFE_HREF.test(threadId) ? encodeURIComponent(threadId) : threadId);
   }
+  const anchor =
+    message === undefined
+      ? ""
+      : `${MESSAGE_ANCHOR}${hostedSegment(message.messageId)}${FIND_PARAM}${hostedSegment(message.find)}`;
   // A v2 link splits at its first slash, so an environment id holding one cannot be written there.
-  return environmentId.includes("/") || UNSAFE_HREF.test(environmentId + threadId)
-    ? hostedThreadLink({ environmentId, threadId })
-    : `${V2_PREFIX}${environmentId}/${threadId}`;
+  const href =
+    environmentId.includes("/") ||
+    UNSAFE_HREF.test(environmentId + threadId) ||
+    (environmentId + threadId).includes(MESSAGE_ANCHOR)
+      ? hostedThreadLink({ environmentId, threadId })
+      : `${V2_PREFIX}${environmentId}/${threadId}`;
+  return href + anchor;
 }
 
 // A label is plain text, such as a thread's title: escaped, its brackets, backslashes and inline
