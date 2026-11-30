@@ -71,6 +71,10 @@
       "types": "./src/server/managedProvider.ts",
       "import": "./src/server/managedProvider.ts"
     },
+    "./server/McpConnectionGrants": {
+      "types": "./src/server/McpConnectionGrants.ts",
+      "import": "./src/server/McpConnectionGrants.ts"
+    },
     "./server/McpProviderSessions": {
       "types": "./src/server/McpProviderSessions.ts",
       "import": "./src/server/McpProviderSessions.ts"
@@ -138,6 +142,10 @@
     "./server/runtimeInstructions": {
       "types": "./src/server/runtimeInstructions.ts",
       "import": "./src/server/runtimeInstructions.ts"
+    },
+    "./server/sealedGeneration": {
+      "types": "./src/server/sealedGeneration.ts",
+      "import": "./src/server/sealedGeneration.ts"
     },
     "./server/selectionTransition": {
       "types": "./src/server/selectionTransition.ts",

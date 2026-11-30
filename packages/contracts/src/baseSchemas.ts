@@ -32,6 +32,10 @@ export const TrimmedNonEmptyString = TrimmedString.check(isNonBlank);
 export const NonBlankString = Schema.String.pipe(
   Schema.decodeTo(Schema.toType(TrimmedNonEmptyString)),
 );
+// A Record key with only checks filters which keys match, so a blank key would be skipped, not refused.
+export const NonBlankRecordKey = Schema.String.pipe(
+  Schema.decodeTo(Schema.String.check(isNonBlank)),
+);
 
 // Git forbids ASCII space and control characters in ref names but allows Unicode whitespace such
 // as U+00A0 and U+3000, which `String.prototype.trim` would strip from a name's edges.
