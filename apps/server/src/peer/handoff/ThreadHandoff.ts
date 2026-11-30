@@ -29,6 +29,7 @@ import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
+import * as BotTurnContext from "../../bots/BotTurnContext.ts";
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
@@ -110,6 +111,8 @@ export class ThreadHandoff extends Context.Service<
 const STILL_FENCED =
   "This thread arrived over a limited link. Its user here makes it a normal thread before it can move on.";
 
+const BOT_THREAD_STAYS_LOCAL = "A Bot's thread can only run in the environment where it belongs.";
+
 const SUBAGENTS_STILL_WORK =
   "Background subagents are still working in this thread. Move it once they finish, or stop them.";
 
@@ -121,6 +124,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
+  const botTurns = yield* BotTurnContext.BotTurnContext;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
@@ -131,6 +135,20 @@ const make = Effect.gen(function* () {
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
+
+  const assertCanMoveBotThread = (threadId: ThreadId) =>
+    botTurns.mcpAccessForThreadId(threadId).pipe(
+      Effect.mapError(
+        (cause) => new ThreadHandoffError({ reason: "failed", message: cause.message, cause }),
+      ),
+      Effect.flatMap((access) =>
+        access._tag === "none"
+          ? Effect.void
+          : Effect.fail(
+              new ThreadHandoffError({ reason: "refused", message: BOT_THREAD_STAYS_LOCAL }),
+            ),
+      ),
+    );
 
   /** The thread's agent, acting on its own behalf there through the link. */
   const scopeFor = (thread: {
@@ -522,6 +540,7 @@ const make = Effect.gen(function* () {
 
   const options: ThreadHandoff["Service"]["options"] = Effect.fn("ThreadHandoff.options")(
     function* (threadId) {
+      yield* assertCanMoveBotThread(threadId);
       const records = yield* threads
         .getThreadRecords(threadId, [])
         .pipe(
@@ -640,6 +659,7 @@ const make = Effect.gen(function* () {
         });
       }
       const threadId = scope.thread.threadId;
+      yield* assertCanMoveBotThread(threadId);
       const records = yield* threads
         .getThreadRecords(threadId, ["runs"], { messageRoles: [] })
         .pipe(Effect.mapError(notFound));
@@ -708,6 +728,7 @@ const make = Effect.gen(function* () {
 
   const start: ThreadHandoff["Service"]["start"] = Effect.fn("ThreadHandoff.start")(
     function* (input) {
+      yield* assertCanMoveBotThread(input.threadId);
       const records = yield* threads
         .getThreadRecords(input.threadId, ["runs"])
         .pipe(Effect.mapError(notFound));

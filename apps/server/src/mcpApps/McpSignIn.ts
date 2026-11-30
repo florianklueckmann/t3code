@@ -14,6 +14,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 
 /**
@@ -37,6 +38,7 @@ const isSignInError = Schema.is(ProviderMcpSignInError);
 const make = Effect.gen(function* () {
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const runtimePolicies = yield* RuntimePolicy.RuntimePolicyV2;
 
   const fail = (server: string, detail: string) => new ProviderMcpSignInError({ server, detail });
   const stopped = (server: string) =>
@@ -57,7 +59,15 @@ const make = Effect.gen(function* () {
     if (runtime.mcpSignIn === undefined) {
       return yield* fail(input.server, "This agent can't sign MCP servers in from T3 Code.");
     }
-    return { providerThread, mcpSignIn: runtime.mcpSignIn };
+    // A provider may load the thread to sign in; the shared session's policy is not this thread's.
+    const runtimePolicy = yield* runtimePolicies.resolve({
+      thread: projection.thread,
+      modelSelection: projection.thread.modelSelection,
+    });
+    return {
+      target: { providerThread, runtimePolicy, server: input.server },
+      mcpSignIn: runtime.mcpSignIn,
+    };
   });
 
   /** Adapter and lookup failures can echo URLs or tokens, so callers see only a generic line. */
@@ -74,11 +84,8 @@ const make = Effect.gen(function* () {
 
   const start = Effect.fn("McpSignIn.start")(
     function* (input: ProviderMcpSignInStartInput) {
-      const { providerThread, mcpSignIn } = yield* resolve(input);
-      const { authorizationUrl } = yield* mcpSignIn.start({
-        providerThread,
-        server: input.server,
-      });
+      const { target, mcpSignIn } = yield* resolve(input);
+      const { authorizationUrl } = yield* mcpSignIn.start(target);
       return {
         authorizationUrl,
         signedInAt: authorizationUrl === null ? DateTime.formatIso(yield* DateTime.now) : null,
@@ -92,9 +99,9 @@ const make = Effect.gen(function* () {
 
   const complete = Effect.fn("McpSignIn.complete")(
     function* (input: ProviderMcpSignInCompleteInput) {
-      const { providerThread, mcpSignIn } = yield* resolve(input);
+      const { target, mcpSignIn } = yield* resolve(input);
       yield* mcpSignIn.complete({
-        providerThread,
+        providerThread: target.providerThread,
         server: input.server,
         callbackUrl: input.callbackUrl,
       });
