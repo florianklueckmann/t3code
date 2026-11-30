@@ -1,5 +1,7 @@
 import {
+  botHomeProjectId,
   CommandId,
+  isBotHomeProjectId,
   MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
@@ -24,6 +26,8 @@ import {
   type ScheduledTaskSetEnabledInput,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
+  type ScheduledTaskBotTarget,
+  type BotId,
   managedPolicyDeniedMessage,
   scheduledTaskThreadMode,
   managedRuntimeModeDenial,
@@ -49,6 +53,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as BotRoutineStore from "../bots/persistence/BotRoutineStore.ts";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -62,9 +67,16 @@ import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
+  BOT_ROUTINE_RUNTIME_MODE,
+  type BotRoutineOccurrence,
+  BotRoutineTarget,
+  WATCH_NEEDS_RECURRING,
+} from "./BotRoutineTarget.ts";
+import {
   currentFixedTimeSlot,
   isMissedFixedTimeRun,
   isSameSchedule,
+  latestOccurrenceAtOrBefore,
   nextScheduledRunAt,
 } from "./Schedule.ts";
 import {
@@ -200,6 +212,7 @@ const webhookFilters = (filters: ReadonlyArray<ScheduledTaskWebhookFilter> | und
 
 const decodeTask = Schema.decodeUnknownEffect(ScheduledTask);
 const decodeTaskId = Schema.decodeUnknownOption(ScheduledTaskId);
+const decodeCreatorThreadId = Schema.decodeUnknownEffect(Schema.NullOr(ThreadId));
 const decodeScheduleJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ScheduledTask.fields.schedule),
 );
@@ -273,6 +286,19 @@ interface WebhookDeliveryRow {
   readonly error: string | null;
 }
 
+export const BOT_HOME_SCHEDULE_ERROR =
+  "This project holds a Bot's own Home, which runs only that Bot's routines. Pass that Bot's botId, or the projectId of another project.";
+
+/** A Bot's own Home runs that Bot's routines and nothing else. */
+export const isRefusedBotHomeSchedule = (projectId: ProjectId, botId: BotId | undefined) =>
+  isBotHomeProjectId(projectId) && (botId === undefined || botHomeProjectId(botId) !== projectId);
+
+export type ScheduledTaskAccess = (task: {
+  readonly id: ScheduledTaskId;
+  readonly botId: BotId | undefined;
+  readonly createdByThreadId: ThreadId | null;
+}) => Effect.Effect<void, ScheduledTaskError>;
+
 export class ScheduledTaskService extends Context.Service<
   ScheduledTaskService,
   {
@@ -280,23 +306,37 @@ export class ScheduledTaskService extends Context.Service<
     readonly subscribeList: () => Stream.Stream<ScheduledTaskListResult, ScheduledTaskError>;
     readonly upsert: (
       input: ScheduledTaskUpsertInput,
+      provenance?: { readonly createdByThreadId: ThreadId },
+      authorize?: ScheduledTaskAccess,
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
+    /** The thread whose turn created the task; null when a client or an outside agent did. */
+    readonly creatorOf: (id: ScheduledTaskId) => Effect.Effect<ThreadId | null, ScheduledTaskError>;
     readonly setEnabled: (
       input: ScheduledTaskSetEnabledInput,
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
     readonly delete: (
       input: ScheduledTaskDeleteInput,
+      authorize?: ScheduledTaskAccess,
     ) => Effect.Effect<ScheduledTaskDeleteResult, ScheduledTaskError>;
     /** Deletes only tasks that still target this thread, including their webhook deliveries. */
     readonly deleteForThread: (threadId: ThreadId) => Effect.Effect<void, ScheduledTaskError>;
+    /** Pauses a Bot's routines, in one project or all; they stay paused until resumed. */
+    readonly pauseBotRoutines: (input: {
+      readonly botId: BotId;
+      readonly projectId?: ProjectId | undefined;
+    }) => Effect.Effect<void, ScheduledTaskError>;
     /** Points tasks bound to these threads at the project the threads moved to. */
     readonly moveThreadTasks: (input: {
       readonly threadIds: ReadonlyArray<ThreadId>;
       readonly projectId: ProjectId;
     }) => Effect.Effect<void, ScheduledTaskError>;
-    /** The dispatched thread, or null if dispatch failed; leaves the task's binding unchanged. */
+    /**
+     * The dispatched thread, or null if dispatch failed; leaves the task's binding unchanged.
+     * Without options the user's own client asked; `requestedIn` is the thread whose turn asked.
+     */
     readonly runNow: (
       input: ScheduledTaskRunNowInput,
+      options?: { readonly requestedIn: ThreadId | null; readonly authorize?: ScheduledTaskAccess },
     ) => Effect.Effect<
       ScheduledTaskRunNowResult & { readonly threadId: ThreadId | null },
       ScheduledTaskError
@@ -324,6 +364,9 @@ function taskError(message: string, input?: { taskId?: ScheduledTaskId; cause?: 
     ...(input?.cause === undefined ? {} : { cause: input.cause }),
   });
 }
+
+const scheduleStorageError = (message: string, taskId: ScheduledTaskId) => (cause: unknown) =>
+  isScheduledTaskError(cause) ? cause : taskError(message, { taskId, cause });
 
 function iso(value: DateTime.DateTime): string {
   return DateTime.formatIso(DateTime.toUtc(value));
@@ -417,9 +460,19 @@ function webhookEndpoint(
 
 // Runs per task row; list and lookup operations already own the span.
 const decodeRow = Effect.fnUntraced(
-  function* (row: ScheduledTaskRow, origin: WebhookOrigin | null = null) {
+  function* (
+    row: ScheduledTaskRow,
+    origin: WebhookOrigin | null = null,
+    cached?: {
+      readonly routine: Effect.Success<
+        ReturnType<BotRoutineStore.BotRoutineStore["Service"]["get"]>
+      >;
+    },
+  ) {
     const schedule = yield* decodeScheduleJson(row.schedule_json);
     const webhook = schedule.type === "webhook" ? webhookEndpoint(row, origin) : undefined;
+    const routines = yield* BotRoutineStore.BotRoutineStore;
+    const routine = cached === undefined ? yield* routines.get(row.task_id) : cached.routine;
     const workspaceStrategy = yield* decodeWorkspaceStrategyJson(row.workspace_strategy_json);
     const modelSelection = yield* decodeModelSelectionJson(row.model_selection_json);
     return yield* decodeTask({
@@ -445,9 +498,20 @@ const decodeRow = Effect.fnUntraced(
       lastRunError: row.last_run_error,
       runCount: row.run_count,
       ...(webhook === undefined ? {} : { webhook }),
+      ...(routine?.bot_id == null
+        ? {}
+        : {
+            bot: {
+              botId: routine.bot_id,
+              sessionAt: routine.bot_session_at,
+              allowChanges: routine.bot_allow_changes === 1,
+              // Older servers saved one-time watches; those run as plain routines.
+              ...(routine.bot_watch === 1 && schedule.type !== "once" ? { watch: true } : {}),
+            },
+          }),
     });
   },
-  (effect, row, _origin?) =>
+  (effect, row, _origin?, _cached?) =>
     effect.pipe(
       Effect.mapError((cause) => {
         const taskId = decodeTaskId(row.task_id);
@@ -496,6 +560,15 @@ export const layer = Layer.effect(
   ScheduledTaskService,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const routines = yield* BotRoutineStore.BotRoutineStore;
+    const decode = (
+      row: ScheduledTaskRow,
+      origin?: WebhookOrigin | null,
+      cached?: Parameters<typeof decodeRow>[2],
+    ) =>
+      decodeRow(row, origin, cached).pipe(
+        Effect.provideService(BotRoutineStore.BotRoutineStore, routines),
+      );
     const random = yield* SecureRandom.SecureRandom;
     const digest = yield* Digest.Digest;
     const mac = yield* Mac.Mac;
@@ -506,6 +579,15 @@ export const layer = Layer.effect(
     const secretRequests = yield* SecretRequests.SecretRequests;
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
+    const botTarget = yield* BotRoutineTarget;
+    const requireBotRunnable = (
+      bot: ScheduledTaskBotTarget,
+      projectId: ProjectId,
+      taskId: ScheduledTaskId,
+    ) =>
+      botTarget
+        .requireRunnable({ botId: bot.botId, projectId, allowChanges: bot.allowChanges })
+        .pipe(Effect.mapError((message) => taskError(message, { taskId })));
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
@@ -595,7 +677,7 @@ export const layer = Layer.effect(
       const origin = yield* readWebhookOrigin;
       return yield* Effect.forEach(
         rows,
-        (row) => decodeRow(row, origin).pipe(Effect.map(withPolicy)),
+        (row) => decode(row, origin).pipe(Effect.map(withPolicy)),
         { concurrency: 1 },
       );
     });
@@ -630,7 +712,16 @@ export const layer = Layer.effect(
       WHERE task_id = ${id}
     `.pipe(NodeSqliteClient.readOnly);
 
-    const findTask = Effect.fn("ScheduledTaskService.findTask")(function* (id: ScheduledTaskId) {
+    const findStoredTask = Effect.fn("ScheduledTaskService.findStoredTask")(function* (
+      id: ScheduledTaskId,
+      loadRoutine: ReturnType<typeof routines.get> = routines.get(id),
+    ) {
+      // First, so a routine change it waits for is in the row read after it.
+      const routine = yield* loadRoutine.pipe(
+        Effect.mapError((cause) =>
+          taskError("Could not load schedule task.", { taskId: id, cause }),
+        ),
+      );
       const rows = yield* getRows(id).pipe(
         Effect.mapError((cause) =>
           taskError("Could not load schedule task.", { taskId: id, cause }),
@@ -638,7 +729,43 @@ export const layer = Layer.effect(
       );
       const row = rows[0];
       if (row === undefined) return null;
-      return withPolicy(yield* decodeRow(row, yield* readWebhookOrigin));
+      const createdByThreadId = yield* decodeCreatorThreadId(
+        routine?.created_by_thread_id ?? null,
+      ).pipe(
+        Effect.mapError((cause) =>
+          taskError("Could not decode schedule task row.", { taskId: id, cause }),
+        ),
+      );
+      return {
+        task: withPolicy(yield* decode(row, yield* readWebhookOrigin, { routine })),
+        createdByThreadId,
+      };
+    });
+
+    const authorizedTask = Effect.fn("ScheduledTaskService.authorizedTask")(function* (
+      id: ScheduledTaskId,
+      routine: BotRoutineStore.Routine | undefined,
+      authorize: ScheduledTaskAccess,
+      destination?: BotId,
+    ) {
+      const stored = yield* findStoredTask(id, Effect.succeed(routine));
+      const record = {
+        id,
+        botId: stored?.task.bot?.botId,
+        createdByThreadId: stored?.createdByThreadId ?? null,
+      };
+      if (stored) yield* authorize(record);
+      if (destination !== undefined && destination !== record.botId)
+        yield* authorize({ ...record, botId: destination });
+      return stored;
+    });
+
+    const findTask = Effect.fn("ScheduledTaskService.findTask")(function* (id: ScheduledTaskId) {
+      return (yield* findStoredTask(id))?.task ?? null;
+    });
+
+    const creatorOf = Effect.fn("ScheduledTaskService.creatorOf")(function* (id: ScheduledTaskId) {
+      return (yield* findStoredTask(id))?.createdByThreadId ?? null;
     });
 
     const findWebhookCredentials = (id: ScheduledTaskId) =>
@@ -680,8 +807,12 @@ export const layer = Layer.effect(
         readonly secret: string | null;
         readonly secretChanged: boolean;
       },
+      createdByThreadId: ThreadId | undefined,
+      authorize?: ScheduledTaskAccess,
     ) =>
-      sql<{ task_id: string }>`
+      routines
+        .mutate(
+          sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
           task_id,
           title,
@@ -691,7 +822,7 @@ export const layer = Layer.effect(
           project_id,
           thread_id,
           thread_mode,
-          workspace_strategy_json,
+            workspace_strategy_json,
           model_selection_json,
           runtime_mode,
           interaction_mode,
@@ -776,29 +907,38 @@ export const layer = Layer.effect(
             ELSE scheduled_tasks.webhook_secret
           END
         RETURNING task_id
-      `.pipe(
-        Effect.mapError((cause) =>
-          taskError("Could not save schedule task.", { taskId: task.id, cause }),
-        ),
-        Effect.flatMap((rows) =>
-          rows.length > 0
-            ? Effect.void
-            : taskError("Schedule task not found.", { taskId: task.id }),
-        ),
-      );
-
-    const deleteRow = (id: ScheduledTaskId) =>
-      sql
-        .withTransaction(
-          sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id = ${id}`.pipe(
-            Effect.andThen(sql`DELETE FROM scheduled_tasks WHERE task_id = ${id}`),
-          ),
+      `,
+          {
+            taskId: task.id,
+            target: task.bot,
+            bump: keptSchedule === null,
+            ...(createdByThreadId === undefined ? {} : { createdByThreadId }),
+          },
+          authorize
+            ? (routine) => authorizedTask(task.id, routine, authorize, task.bot?.botId)
+            : undefined,
         )
         .pipe(
-          Effect.mapError((cause) =>
-            taskError("Could not delete schedule task.", { taskId: id, cause }),
+          Effect.mapError(scheduleStorageError("Could not save schedule task.", task.id)),
+          Effect.flatMap((rows) =>
+            rows.length > 0
+              ? Effect.void
+              : taskError("Schedule task not found.", { taskId: task.id }),
           ),
         );
+
+    const deleteRow = (id: ScheduledTaskId, authorize?: ScheduledTaskAccess) =>
+      routines
+        .mutate(
+          sql`DELETE FROM scheduled_tasks WHERE task_id = ${id}`,
+          {
+            taskId: id,
+            bump: false,
+            removing: true,
+          },
+          authorize ? (routine) => authorizedTask(id, routine, authorize) : undefined,
+        )
+        .pipe(Effect.mapError(scheduleStorageError("Could not delete schedule task.", id)));
 
     const markRunning = (id: ScheduledTaskId, startedAtIso: string, webhookDeliveryId?: string) =>
       sql<{ task_id: string }>`
@@ -862,6 +1002,7 @@ export const layer = Layer.effect(
         startedAtIso: string,
         message: string,
         pendingDeliveryId?: string,
+        onlyThisRun = false,
       ) {
         const now = yield* localNow;
         const reread = yield* Effect.result(findTask(task.id));
@@ -878,10 +1019,11 @@ export const layer = Layer.effect(
                 WHERE delivery_id = ${pendingDeliveryId ?? null} AND state = 'running'
               ) THEN 0 ELSE 1 END
           WHERE task_id = ${task.id} AND last_run_status = 'running'
+            ${onlyThisRun ? sql`AND last_run_at = ${startedAtIso}` : sql``}
         `;
         yield* notifyChanged;
       },
-      (effect, task, _startedAtIso, _message, _pendingDeliveryId) =>
+      (effect, task, _startedAtIso, _message, _pendingDeliveryId, _onlyThisRun = false) =>
         effect.pipe(
           Effect.catch((cause) =>
             Effect.logWarning("Could not release stuck schedule task run", {
@@ -936,6 +1078,91 @@ export const layer = Layer.effect(
         Effect.logWarning("Could not bind a scheduled task to its first thread.", cause),
       ),
     );
+    /**
+     * Hands one occurrence to the Bot task admission. Its key comes from the routine, its
+     * revision and the due instant, so a retry or a crash replay admits the same task.
+     */
+    const dispatchRoutine = Effect.fn("ScheduledTaskService.dispatchRoutine")(function* (
+      task: ScheduledTask,
+      bot: ScheduledTaskBotTarget,
+      occurrence: {
+        readonly trigger: "scheduled" | "manual" | "webhook";
+        readonly startedAt: DateTime.DateTime;
+        readonly dueAt: DateTime.DateTime;
+        readonly requestedBy: BotRoutineOccurrence["requestedBy"];
+      },
+    ) {
+      const revision = yield* routines
+        .get(task.id)
+        .pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not load schedule task.", { taskId: task.id, cause }),
+          ),
+        );
+      const occurrenceKey =
+        occurrence.trigger === "scheduled"
+          ? `${task.id}:${revision?.schedule_revision ?? 0}:${DateTime.toEpochMillis(occurrence.dueAt)}`
+          : `${task.id}:manual:${DateTime.toEpochMillis(occurrence.startedAt)}`;
+      const admission = yield* botTarget
+        .admit({
+          scheduledTaskId: task.id,
+          occurrenceKey,
+          dueAt: iso(occurrence.dueAt),
+          sessionAt: bot.sessionAt ?? null,
+          allowChanges: bot.allowChanges ?? false,
+          // A watch stays quiet unattended, which only a sealed No changes run may.
+          watch: bot.watch === true && bot.allowChanges !== true,
+          botId: bot.botId,
+          projectId: task.projectId,
+          title: task.title,
+          prompt: task.prompt,
+          ...(occurrence.requestedBy === undefined ? {} : { requestedBy: occurrence.requestedBy }),
+        })
+        .pipe(Effect.mapError((message) => taskError(message, { taskId: task.id })));
+      if (admission._tag === "inactive") {
+        yield* pauseRoutines({ taskId: task.id });
+        return yield* taskError(`${admission.reason} The routine is paused until you resume it.`, {
+          taskId: task.id,
+        });
+      }
+      return admission._tag === "admitted" ? admission.workThreadId : null;
+    });
+
+    /** Pauses matching routines; their pending occurrences go with `next_run_at`. */
+    const pauseRoutines = Effect.fn("ScheduledTaskService.pauseRoutines")(function* (
+      target:
+        | { readonly taskId: ScheduledTaskId }
+        | { readonly botId: BotId; readonly projectId?: ProjectId | undefined },
+    ) {
+      const now = iso(yield* localNow);
+      const taskId = "taskId" in target ? target.taskId : null;
+      const botId = "botId" in target ? target.botId : null;
+      const projectId = "botId" in target ? (target.projectId ?? null) : null;
+      const matching = (yield* listRows().pipe(
+        Effect.mapError((cause) => taskError("Could not list Bot routines.", { cause })),
+      )).filter(
+        (task) =>
+          task.bot !== undefined &&
+          task.enabled &&
+          (taskId === null || task.id === taskId) &&
+          (botId === null || task.bot.botId === botId) &&
+          (projectId === null || task.projectId === projectId),
+      );
+      const paused = yield* Effect.forEach(matching, (task) =>
+        routines
+          .mutate(
+            sql<{ readonly task_id: string }>`
+        UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL, updated_at = ${now}
+        WHERE task_id = ${task.id} RETURNING task_id
+      `,
+            { taskId: task.id, target: task.bot, bump: true },
+          )
+          .pipe(
+            Effect.mapError((cause) => taskError("Could not pause the Bot's routines.", { cause })),
+          ),
+      );
+      if (paused.length > 0) yield* notifyChanged;
+    });
 
     // A dispatch is recorded once accepted; the turn can still fail, so follow it (from the
     // pending_outcome columns again after a restart). A one-time task whose turn completed at
@@ -978,14 +1205,20 @@ export const layer = Layer.effect(
         `;
       if (run.status === "completed") {
         const cleared = yield* clearHeldWarning();
-        const removed = yield* sql`
-          DELETE FROM scheduled_tasks
-          WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
+        const spent = sql`
+          task_id = ${taskId} AND last_run_at = ${startedAtIso}
             AND last_run_status = 'succeeded' AND next_run_at IS NULL
             AND json_extract(schedule_json, '$.type') = 'once'
             AND julianday(last_run_at) >= julianday(json_extract(schedule_json, '$.runAt'))
-          RETURNING task_id
         `;
+        if ((yield* sql`SELECT 1 FROM scheduled_tasks WHERE ${spent}`).length === 0) {
+          if (cleared.length > 0) yield* notifyChanged;
+          return;
+        }
+        const removed = yield* routines.mutate(
+          sql`DELETE FROM scheduled_tasks WHERE ${spent} RETURNING task_id`,
+          { taskId, bump: false, removing: "ordinary" },
+        );
         if (cleared.length > 0 || removed.length > 0) yield* notifyChanged;
         return yield* finished;
       }
@@ -1046,14 +1279,39 @@ export const layer = Layer.effect(
         readonly prompt: string;
         readonly dispatched: Ref.Ref<boolean>;
       },
-      slot?: DateTime.DateTime,
+      occurrence?: {
+        readonly dueAt?: DateTime.DateTime;
+        readonly requestedBy?: BotRoutineOccurrence["requestedBy"];
+        readonly authorize?: ScheduledTaskAccess | undefined;
+      },
     ) {
       // Read before reserving: nothing between the reservation and its release may fail.
       const startedAt = yield* localNow;
       const startedAtIso = iso(startedAt);
-      const run = Effect.gen(function* () {
+      const authorize = occurrence?.authorize;
+      const slot = occurrence?.dueAt;
+      const busy = () => taskError("Schedule task is already running.", { taskId: task.id });
+      const startAuthorized = (check: ScheduledTaskAccess, reserved: boolean) =>
+        routines
+          .withCurrent(task.id, (routine) =>
+            authorizedTask(task.id, routine, check).pipe(
+              Effect.tap((stored) => {
+                if (!reserved) return busy();
+                if (stored === null)
+                  return taskError("Schedule task not found.", { taskId: task.id });
+                if (stored.task.schedule.type === "webhook")
+                  return taskError("Webhook tasks run when their URL receives a request.", {
+                    taskId: task.id,
+                  });
+                return markRunning(task.id, startedAtIso);
+              }),
+            ),
+          )
+          .pipe(Effect.mapError(scheduleStorageError("Could not load schedule task.", task.id)));
+      function* dispatch(admitted?: Effect.Success<ReturnType<typeof findStoredTask>>) {
         // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
-        const active = yield* findTask(task.id);
+        const stored = admitted ?? (yield* findStoredTask(task.id));
+        const active = stored?.task ?? null;
         if (active === null) {
           if (webhook !== undefined) {
             return yield* new WebhookDeliverySkipped({
@@ -1125,8 +1383,9 @@ export const layer = Layer.effect(
           if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
 
-        if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
-        else
+        if (webhook === undefined) {
+          if (authorize === undefined) yield* markRunning(active.id, startedAtIso);
+        } else
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
@@ -1190,43 +1449,59 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const result =
-          active.threadId === null
+        const result: Exit.Exit<ThreadId | null, unknown> =
+          active.bot !== undefined
             ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                  Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch.launch({
-                      commandId,
-                      projectId: active.projectId,
-                      title: active.title,
-                      titleRenamed: true,
-                      modelSelection: active.modelSelection,
-                      runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
-                      workspaceStrategy,
-                      initialMessage: {
-                        messageId,
-                        scheduledTaskId: active.id,
-                        text: prompt,
-                        attachments: [],
-                      },
-                      createdBy: active.createdBy,
-                      creationSource: active.creationSource,
-                    }),
-                  ),
-                  Effect.map((launched) => launched.threadId),
-                  Effect.tap((threadId) =>
-                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
-                  ),
-                ),
+                dispatchRoutine(active, active.bot, {
+                  trigger,
+                  startedAt,
+                  requestedBy: occurrence?.requestedBy,
+                  dueAt:
+                    occurrence?.dueAt ??
+                    (trigger === "scheduled" && Option.isSome(parsedNextRunAt)
+                      ? parsedNextRunAt.value
+                      : startedAt),
+                }),
               )
-            : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
-                  Effect.as(ThreadId.make(active.threadId)),
-                ),
-              );
+            : active.threadId === null
+              ? yield* Effect.exit(
+                  resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                    Effect.flatMap((workspaceStrategy) =>
+                      threadLaunch.launch({
+                        commandId,
+                        projectId: active.projectId,
+                        title: active.title,
+                        titleRenamed: true,
+                        modelSelection: active.modelSelection,
+                        runtimeMode: active.runtimeMode,
+                        interactionMode: active.interactionMode,
+                        workspaceStrategy,
+                        initialMessage: {
+                          messageId,
+                          scheduledTaskId: active.id,
+                          text: prompt,
+                          attachments: [],
+                        },
+                        createdBy: active.createdBy,
+                        creationSource: active.creationSource,
+                        ...(stored?.createdByThreadId == null
+                          ? {}
+                          : { createdByThreadId: stored.createdByThreadId }),
+                      }),
+                    ),
+                    Effect.map((launched) => launched.threadId),
+                    Effect.tap((threadId) =>
+                      threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                    ),
+                  ),
+                )
+              : yield* Effect.exit(
+                  // The stored selection only seeds fresh threads. A bound run
+                  // follows the thread's current provider, so it passes none.
+                  sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
+                    Effect.as(ThreadId.make(active.threadId)),
+                  ),
+                );
 
         const runSucceeded = result._tag === "Success";
         if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
@@ -1234,13 +1509,19 @@ export const layer = Layer.effect(
         const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
         const threadId = runSucceeded ? result.value : null;
-        // One transaction, so an edit cannot land between reading the schedule and
-        // writing the next run computed from it. The origin is read first: it reads
-        // files, and the transaction holds SQLite's writer lock.
+        // Read external metadata first: Bot operations acquire the Bot writer before the main writer.
         const origin = yield* readWebhookOrigin;
+        const routine = yield* routines.get(task.id).pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not read schedule task routine metadata.", {
+              taskId: task.id,
+              cause,
+            }),
+          ),
+        );
         const record = Effect.gen(function* () {
           const [row] = yield* getRows(task.id);
-          const current = row === undefined ? null : yield* decodeRow(row, origin);
+          const current = row === undefined ? null : yield* decode(row, origin, { routine });
           const scheduleSource = current ?? task;
           const completed: ScheduledTask = {
             ...scheduleSource,
@@ -1300,7 +1581,9 @@ export const layer = Layer.effect(
         }
         // The stored row can belong to a replacement, so report this dispatch separately.
         return { task: recorded, threadId, dispatchFailed: !runSucceeded };
-      }).pipe(
+      }
+
+      const run = Effect.gen(dispatch).pipe(
         Effect.onError((cause) =>
           releaseStuckRun(task, startedAtIso, errorMessage(cause), webhook?.deliveryId),
         ),
@@ -1314,12 +1597,22 @@ export const layer = Layer.effect(
           next.add(task.id);
           return [true, next] as const;
         }),
-        (reserved) =>
-          reserved
+        (reserved) => {
+          if (authorize)
+            return Effect.acquireUseRelease(
+              startAuthorized(authorize, reserved),
+              (stored) => Effect.gen(() => dispatch(stored)),
+              (_, exit) =>
+                Exit.isFailure(exit)
+                  ? releaseStuckRun(task, startedAtIso, errorMessage(exit.cause), undefined, true)
+                  : Effect.void,
+            );
+          return reserved
             ? run
             : trigger !== "scheduled"
-              ? Effect.fail(taskError("Schedule task is already running.", { taskId: task.id }))
-              : Effect.succeed({ task, threadId: null, dispatchFailed: false }),
+              ? Effect.fail(busy())
+              : Effect.succeed({ task, threadId: null, dispatchFailed: false });
+        },
         (reserved) =>
           reserved
             ? Ref.update(activeRuns, (active) => {
@@ -1397,15 +1690,25 @@ export const layer = Layer.effect(
           return;
         }
         const tasks = yield* listDueTasks(now).pipe(
+          Effect.provideService(BotRoutineStore.BotRoutineStore, routines),
           Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
         );
+        // In the environment's zone, so walking missed fixed-time runs keeps their local time.
         const due = tasks.flatMap((task) =>
-          task.nextRunAt === null ? [] : [{ task, dueAt: DateTime.makeUnsafe(task.nextRunAt) }],
+          task.nextRunAt === null
+            ? []
+            : [{ task, dueAt: DateTime.setZone(DateTime.makeUnsafe(task.nextRunAt), now.zone) }],
         );
         yield* Effect.forEach(
           due,
           ({ task, dueAt }) =>
             Effect.suspend(() => {
+              // Bot routines coalesce missed occurrences and admit each session idempotently.
+              if (task.bot !== undefined) {
+                return runTask(task, "scheduled", undefined, {
+                  dueAt: latestOccurrenceAtOrBefore(task.schedule, dueAt, now),
+                });
+              }
               // A missed slot does not skip a later one the server is back in time for.
               const slot = isMissedFixedTimeRun(task.schedule, dueAt, now)
                 ? currentFixedTimeSlot(task.schedule, now)
@@ -1417,7 +1720,7 @@ export const layer = Layer.effect(
                     "missed",
                     "Missed a scheduled run because the server was not running at that time.",
                   )
-                : runTask(task, "scheduled", undefined, slot);
+                : runTask(task, "scheduled", undefined, { dueAt: slot });
             }).pipe(
               Effect.catch((cause) =>
                 Effect.logWarning("Scheduled task run failed", { taskId: task.id, cause }),
@@ -1438,19 +1741,21 @@ export const layer = Layer.effect(
         stuck,
         (row) =>
           Effect.gen(function* () {
-            const decoded = yield* Effect.result(decodeRow(row));
+            const decoded = yield* Effect.result(decode(row));
             if (Result.isSuccess(decoded)) {
               const task = decoded.success;
               const slot = task.enabled ? currentFixedTimeSlot(task.schedule, now) : null;
               const startedAt =
                 task.lastRunAt === null ? Option.none() : DateTime.make(task.lastRunAt);
-              // A slot still on time that came after the interrupted run started was never sent.
+              // A Bot routine retries the same occurrence. Other tasks keep unsent on-time slots.
               const next =
-                slot !== null &&
-                Option.isSome(startedAt) &&
-                DateTime.toEpochMillis(startedAt.value) < DateTime.toEpochMillis(slot)
-                  ? iso(slot)
-                  : nextRunAfterRun(task, now);
+                task.bot !== undefined
+                  ? row.next_run_at
+                  : slot !== null &&
+                      Option.isSome(startedAt) &&
+                      DateTime.toEpochMillis(startedAt.value) < DateTime.toEpochMillis(slot)
+                    ? iso(slot)
+                    : nextRunAfterRun(task, now);
               yield* sql`
                 UPDATE scheduled_tasks
                 SET last_run_status = 'failed',
@@ -1570,7 +1875,7 @@ export const layer = Layer.effect(
 
     const upsert: ScheduledTaskService["Service"]["upsert"] = Effect.fn(
       "ScheduledTaskService.upsert",
-    )(function* (input) {
+    )(function* (input, provenance, authorize) {
       // A webhook task the policy blocks can still be edited while it is off.
       if (input.enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
         return yield* taskError(
@@ -1598,7 +1903,13 @@ export const layer = Layer.effect(
       // keep their run history, and so real load failures propagate instead
       // of silently resetting an existing row.
       const existingTask = yield* findTask(id);
-      const threadMode = resolveThreadMode(input, existingTask);
+      // An older editor can omit the Bot and send a generic destination its routine never uses.
+      const requestedBot = input.bot ?? existingTask?.bot;
+      if (isRefusedBotHomeSchedule(input.projectId, requestedBot?.botId)) {
+        return yield* taskError(BOT_HOME_SCHEDULE_ERROR, { taskId: id });
+      }
+      const threadMode =
+        requestedBot === undefined ? resolveThreadMode(input, existingTask) : "new_thread";
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
       // A bound thread belongs to its project, so moving the task leaves it for a new one.
@@ -1620,6 +1931,55 @@ export const layer = Layer.effect(
           ? managedRuntimeModeDenial(managedPolicy.summary, input.runtimeMode)
           : undefined;
       if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
+      const bot: ScheduledTaskBotTarget | undefined =
+        requestedBot === undefined
+          ? undefined
+          : {
+              botId: requestedBot.botId,
+              allowChanges: requestedBot.allowChanges ?? existingTask?.bot?.allowChanges ?? false,
+              // A kept watch flag ends when the routine becomes one-time; asking for one is refused below.
+              watch:
+                input.schedule.type !== "once" &&
+                (requestedBot.watch ?? existingTask?.bot?.watch ?? false),
+              sessionAt:
+                requestedBot.sessionAt == null
+                  ? null
+                  : iso(DateTime.makeUnsafe(requestedBot.sessionAt)),
+            };
+      if (bot !== undefined) {
+        if (input.threadMode !== undefined && input.threadMode !== "new_thread") {
+          return yield* taskError("Bot routines need a new thread for each run.", { taskId: id });
+        }
+        if (input.schedule.type === "webhook") {
+          return yield* taskError("Bot routines run on a time schedule, not a webhook.", {
+            taskId: id,
+          });
+        }
+        if (input.bot?.watch === true && input.schedule.type === "once") {
+          return yield* taskError(WATCH_NEEDS_RECURRING, { taskId: id });
+        }
+        if (
+          bot.sessionAt != null &&
+          (input.schedule.type !== "once" ||
+            Date.parse(input.schedule.runAt) > Date.parse(bot.sessionAt))
+        ) {
+          return yield* taskError("An event time needs a one-time run at or before it.", {
+            taskId: id,
+          });
+        }
+        if (input.enabled) {
+          const routineDenial = managedRuntimeModeDenial(
+            managedPolicy.summary,
+            BOT_ROUTINE_RUNTIME_MODE,
+          );
+          if (routineDenial !== undefined) return yield* taskError(routineDenial, { taskId: id });
+        }
+      }
+      // Runs use the Bot's model at that time; storing it keeps the saved routine truthful.
+      const botModel =
+        bot !== undefined && input.enabled
+          ? (yield* requireBotRunnable(bot, input.projectId, id)).modelSelection
+          : undefined;
       // Keep the existing next_run_at when the schedule itself is untouched:
       // editing a title or prompt must not postpone (or resurrect) a due
       // run — only schedule/enabled changes restart the clock.
@@ -1707,11 +2067,11 @@ export const layer = Layer.effect(
         enabled: input.enabled,
         schedule,
         projectId: input.projectId,
-        threadId,
-        threadMode,
-        workspaceStrategy,
-        modelSelection: input.modelSelection,
-        runtimeMode: input.runtimeMode,
+        threadId: bot === undefined ? threadId : null,
+        threadMode: bot === undefined ? threadMode : "new_thread",
+        workspaceStrategy: bot === undefined ? workspaceStrategy : { type: "root" },
+        modelSelection: botModel ?? input.modelSelection,
+        runtimeMode: bot === undefined ? input.runtimeMode : BOT_ROUTINE_RUNTIME_MODE,
         interactionMode: input.interactionMode,
         createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
         creationSource: input.creationSource ?? "web",
@@ -1724,6 +2084,7 @@ export const layer = Layer.effect(
         lastRunStatus: existingTask?.lastRunStatus ?? "never",
         lastRunError: existingTask?.lastRunError ?? null,
         runCount: existingTask?.runCount ?? 0,
+        ...(bot === undefined ? {} : { bot }),
       };
       yield* saveTask(
         task,
@@ -1731,6 +2092,8 @@ export const layer = Layer.effect(
         scheduleUnchanged ? existingTask.schedule : null,
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
+        provenance?.createdByThreadId,
+        authorize,
       );
       yield* notifyChanged;
       return { task: (yield* findTask(id)) ?? task };
@@ -1755,6 +2118,10 @@ export const layer = Layer.effect(
       if (modeDenial !== undefined) {
         return yield* taskError(modeDenial, { taskId: input.id });
       }
+      // Restoring or reattaching a Bot leaves its routines paused; resuming one checks the Bot.
+      if (input.enabled && existing.bot !== undefined) {
+        yield* requireBotRunnable(existing.bot, existing.projectId, input.id);
+      }
       const now = yield* localNow;
       yield* requireFutureOnce(
         { enabled: input.enabled, schedule: existing.schedule },
@@ -1764,18 +2131,23 @@ export const layer = Layer.effect(
       const next = nextRunAt({ enabled: input.enabled, schedule: existing.schedule }, now);
       // RETURNING so a task deleted between the load and this UPDATE is a
       // visible not-found error, not a false success.
-      const updated = yield* sql<{ task_id: string }>`
+      const updated = yield* routines
+        .mutate(
+          sql<{ task_id: string }>`
           UPDATE scheduled_tasks
           SET enabled = ${input.enabled ? 1 : 0},
               next_run_at = ${next},
               updated_at = ${iso(now)}
           WHERE task_id = ${input.id}
           RETURNING task_id
-        `.pipe(
-        Effect.mapError((cause) =>
-          taskError("Could not update schedule task.", { taskId: input.id, cause }),
-        ),
-      );
+        `,
+          { taskId: input.id, target: existing.bot, bump: true },
+        )
+        .pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not update schedule task.", { taskId: input.id, cause }),
+          ),
+        );
       if (updated.length === 0) {
         return yield* taskError("Schedule task not found.", { taskId: input.id });
       }
@@ -1817,8 +2189,8 @@ export const layer = Layer.effect(
         { discard: true },
       );
 
-    const deleteTask: ScheduledTaskService["Service"]["delete"] = (input) =>
-      deleteRow(input.id).pipe(
+    const deleteTask: ScheduledTaskService["Service"]["delete"] = (input, authorize) =>
+      deleteRow(input.id, authorize).pipe(
         Effect.andThen(forgetWebhookTask(input.id)),
         Effect.andThen(notifyChanged),
         Effect.as({ id: input.id }),
@@ -1870,14 +2242,20 @@ export const layer = Layer.effect(
 
     const runNow: ScheduledTaskService["Service"]["runNow"] = Effect.fn(
       "ScheduledTaskService.runNow",
-    )(function* (input: ScheduledTaskRunNowInput) {
+    )(function* (
+      input: ScheduledTaskRunNowInput,
+      options?: { readonly requestedIn: ThreadId | null; readonly authorize?: ScheduledTaskAccess },
+    ) {
       const task = yield* loadTask(input.id);
-      if (task.schedule.type === "webhook") {
+      if (options?.authorize === undefined && task.schedule.type === "webhook") {
         return yield* taskError("Webhook tasks run when their URL receives a request.", {
           taskId: input.id,
         });
       }
-      return yield* runTask(task, "manual").pipe(
+      return yield* runTask(task, "manual", undefined, {
+        requestedBy: options === undefined ? "client" : { requestedIn: options.requestedIn },
+        authorize: options?.authorize,
+      }).pipe(
         Effect.mapError((cause) =>
           isScheduledTaskError(cause)
             ? cause
@@ -2317,7 +2695,7 @@ export const layer = Layer.effect(
       ) {
         return yield* notFound;
       }
-      const task = yield* decodeRow(row);
+      const task = yield* decode(row);
       yield* Effect.annotateCurrentSpan({ "scheduled_task.id": task.id });
       const schedule = task.schedule;
       if (schedule.type !== "webhook") return yield* notFound;
@@ -2801,9 +3179,11 @@ export const layer = Layer.effect(
       list,
       subscribeList,
       upsert,
+      creatorOf,
       setEnabled,
       delete: deleteTask,
       deleteForThread,
+      pauseBotRoutines: pauseRoutines,
       moveThreadTasks,
       runNow,
       rotateWebhookToken,

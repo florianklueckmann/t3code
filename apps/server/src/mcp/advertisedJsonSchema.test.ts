@@ -98,9 +98,16 @@ it("advertises target.options and modelSelection.options as an object map, not a
     ProjectToolkit.tools.t3_thread_launch,
     ThreadToolkit.tools.t3_thread_configure,
   ]) {
-    const options = advertisedOptions(tool, ["modelSelection", "options"]);
-    expect(options, tool.name).toMatchObject({ type: "object" });
-    expect(options, tool.name).not.toHaveProperty("anyOf");
-    expect(options, tool.name).not.toHaveProperty("items");
+    // One branch per required id: `instanceId`, or its legacy alias `provider`.
+    const modelSelection = advertisedOptions(tool, ["modelSelection"]) as {
+      readonly anyOf: ReadonlyArray<{ readonly properties?: Record<string, unknown> }>;
+    };
+    expect(modelSelection.anyOf, tool.name).toHaveLength(2);
+    for (const branch of modelSelection.anyOf) {
+      const options = branch.properties?.["options"];
+      expect(options, tool.name).toMatchObject({ type: "object" });
+      expect(options, tool.name).not.toHaveProperty("anyOf");
+      expect(options, tool.name).not.toHaveProperty("items");
+    }
   }
 });

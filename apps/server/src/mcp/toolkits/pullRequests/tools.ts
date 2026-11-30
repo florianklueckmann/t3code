@@ -28,6 +28,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
+import * as McpCallerChanges from "../../McpCallerChanges.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
@@ -48,6 +49,7 @@ import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequest
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
   ThreadManagementService.ThreadManagementService,
+  McpCallerChanges.McpCallerChanges,
   Orchestrator.OrchestratorV2,
   ProjectService.ProjectService,
 ];
