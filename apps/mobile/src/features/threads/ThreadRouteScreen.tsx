@@ -1,5 +1,7 @@
+import { BotTaskNotificationResult } from "../bots/BotTaskNotificationResult";
 import * as Dialog from "../../components/ui/Dialog";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { useHomeThreadBot } from "./useHomeThreadBot";
 import { useRememberThreadProject } from "./useRememberThreadProject";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
@@ -31,6 +33,7 @@ import {
   AuthTerminalReadScope,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  isBotHomeProjectId,
   isProviderNativeSubagentThread,
   MessageId,
   type RunId,
@@ -142,6 +145,7 @@ import { useStartSideChat } from "./useStartSideChat";
 import { useThreadStatusAnnouncements } from "./useThreadStatusAnnouncements";
 import type { ThreadInspectorMode, ThreadInspectorTarget } from "./thread-inspector-navigation";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useLeaveAreaForOpenThread } from "../home/useHomeProjectFilter";
 
 function firstRouteParam(value: string | string[] | undefined): string | null {
   const first = Array.isArray(value) ? value[0] : value;
@@ -194,6 +198,7 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
   readonly draft?: NewTaskDraftRouteParams;
   readonly inspector?: ThreadInspectorTarget;
   readonly prompt?: string | string[];
+  readonly botTaskId?: string;
 }>;
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
@@ -448,6 +453,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     selectedThread === null
       ? null
       : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
+  useLeaveAreaForOpenThread(selectedThreadKey === routeThreadKey ? selectedThread : null);
   const selectedThreadDetailState = useSelectedThreadDetailState();
   const detailError = selectedThreadDetailState.error;
   const [errorBeforeConnected, setErrorBeforeConnected] = useState(() =>
@@ -779,8 +785,12 @@ function ThreadRouteContent(
       : scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId);
   // The title it had at delegation, until this client sees the parent itself.
   const delegatedFromThread = useThreadShell(delegatedFromRef);
+  const homeThreadBot = useHomeThreadBot(selectedThread);
+  // A Bot's own Home sits in a hidden project whose folder holds none of the user's work.
+  const isBotOwnHomeThread = isBotHomeProjectId(selectedThread?.projectId ?? "");
   const headerSubtitle = [
-    selectedThreadProject?.title ?? null,
+    homeThreadBot === null ? null : gt`Bot ${{ name: homeThreadBot.name }}`,
+    isBotOwnHomeThread ? null : (selectedThreadProject?.title ?? null),
     selectedEnvironmentConnection?.environmentLabel ?? null,
     // A linked environment's delegated task names its parent; other linked work its origin.
     delegatedFrom !== null
@@ -1341,6 +1351,7 @@ function ThreadRouteContent(
               subtitle={threadStatusLabel ?? headerSubtitle}
               gitControls={threadGitControlProps}
               hasThreadCwd={selectedThreadCwd !== null}
+              projectActions={!isBotOwnHomeThread}
               cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
               inspectorMode={inspectorMode}
               onOpenFilesInspector={handleOpenFilesInspector}
@@ -1438,6 +1449,16 @@ function ThreadRouteContent(
         onSubmitUserInput={requests.onSubmitUserInput}
         onDismissUserInput={requests.onDismissUserInput}
       />
+      {props.route.params?.botTaskId && selectedThread !== null ? (
+        <BotTaskNotificationResult
+          key={`${selectedThread.environmentId}:${props.route.params.botTaskId}`}
+          environmentId={selectedThread.environmentId}
+          projectId={selectedThread.projectId}
+          threadId={selectedThread.id}
+          taskId={props.route.params.botTaskId}
+          onClose={() => navigation.setParams({ botTaskId: undefined })}
+        />
+      ) : null}
     </>
   );
 }

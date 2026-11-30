@@ -39,11 +39,10 @@ it("filters to an environment whose ID is all instead of resetting on Android", 
   const changes: (EnvironmentId | null)[] = [];
   const items = buildHomeListFilterMenuItems({
     environments: [{ environmentId: "all" as EnvironmentId, label: "Alpha" }],
-    projects: [],
+    projectFilter: { areas: [], noArea: false, projects: [], selected: { kind: "all" } },
     selectedEnvironmentId: null,
-    selectedProjectKey: null,
     onEnvironmentChange: (environmentId) => changes.push(environmentId),
-    onProjectChange: () => {},
+    onProjectFilterChange: () => {},
   });
   findAppBarMenuItem(items, "environment:all")?.onPress();
   expect(changes).toEqual(["all"]);
