@@ -1,3 +1,7 @@
+import * as BotContinuation from "./bots/BotContinuation.ts";
+import * as McpConnectionOAuth from "./mcpConnections/McpConnectionOAuth.ts";
+import * as McpConnections from "./mcpConnections/McpConnections.ts";
+import * as MacCalendar from "./calendar/MacCalendar.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
@@ -138,6 +142,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
+import * as BotHomeFolders from "./bots/BotHomeFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
@@ -179,6 +184,12 @@ import * as ReviewService from "./review/ReviewService.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
+import * as BotAttention from "./bots/BotAttention.ts";
+import * as BotHomeCheck from "./bots/BotHomeCheck.ts";
+import * as BotFailureDiagnosis from "./bots/BotFailureDiagnosis.ts";
+import * as BotMaintenance from "./bots/BotMaintenance.ts";
+import * as BotService from "./bots/BotService.ts";
+import * as BotTaskService from "./bots/BotTaskService.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
@@ -1674,6 +1685,16 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
   Workflows.layerDisabled,
   Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
+  Layer.mock(BotContinuation.BotContinuation)({}),
+  Layer.mock(McpConnections.McpConnections)({}),
+  Layer.mock(MacCalendar.MacCalendar)({}),
+  Layer.mock(McpConnectionOAuth.McpConnectionOAuth)({}),
+  Layer.mock(BotMaintenance.BotMaintenance)({}),
+  Layer.mock(BotHomeCheck.BotHomeCheck)({}),
+  Layer.mock(BotAttention.BotAttention)({}),
+  Layer.mock(BotFailureDiagnosis.BotFailureDiagnosis)({}),
+  Layer.mock(BotService.BotService)({}),
+  Layer.mock(BotTaskService.BotTaskService)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
   Layer.mock(FeedbackStore.FeedbackStore)({}),
   Layer.mock(SecretResolver.SecretResolver)({}),
@@ -1755,6 +1776,7 @@ it.live.each([
           namedProjectsRoot: process.cwd(),
         }),
         Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+        Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({}),
         Layer.mock(UsageLimitSources.UsageLimitSources)({}),
         Layer.mock(ExternalLauncher.ExternalLauncher)({}),
@@ -1941,6 +1963,7 @@ it.effect.each([
           namedProjectsRoot: process.cwd(),
         }),
         Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+        Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
         Layer.mock(ServerEnvironment.ServerEnvironment)({
           getDescriptor: Effect.succeed({
             environmentId: EnvironmentId.make("config-test"),
@@ -2335,6 +2358,7 @@ it.effect("access changes made while the snapshot loads reach the client after i
                 namedProjectsRoot: "/unused",
               }),
               Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+              Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
               Layer.mock(ServerEnvironment.ServerEnvironment)({}),
               Layer.mock(EnvironmentAuth.EnvironmentAuth)({
                 listPairingLinks: () => Effect.succeed([]),
@@ -2495,6 +2519,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
         namedProjectsRoot: process.cwd(),
       }),
       Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getDescriptor: Effect.succeed({
           environmentId: EnvironmentId.make("config-test"),
@@ -3185,6 +3210,7 @@ it.effect(
           Layer.mock(DirectEndpoints.DirectEndpoints)({}),
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
           Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+          Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
           Layer.mock(ServerEnvironment.ServerEnvironment)({}),
           Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
         );
@@ -3276,6 +3302,7 @@ it.effect(
           Layer.mock(DirectEndpoints.DirectEndpoints)({}),
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
           Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+          Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
           Layer.mock(ServerEnvironment.ServerEnvironment)({}),
           Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
         );
@@ -3361,6 +3388,7 @@ it.effect("a git action that fails partway still refreshes the repository status
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
       Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
     );
@@ -4562,6 +4590,7 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
       Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
       Layer.mock(ProjectService.ProjectService)({
@@ -4760,6 +4789,7 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
     Layer.mock(DirectEndpoints.DirectEndpoints)({}),
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
     Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+    Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
     Layer.mock(ServerEnvironment.ServerEnvironment)({}),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({
       // Another client's session beside this one: the answer names only the one that sent it.
@@ -4830,6 +4860,7 @@ const makeAcpRegistryClient = Effect.fn("test.makeAcpRegistryClient")(function* 
     Layer.mock(DirectEndpoints.DirectEndpoints)({}),
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
     Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+    Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
     Layer.mock(ServerEnvironment.ServerEnvironment)({}),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
     ServerSettings.layerTest({}, options.managedPolicy),

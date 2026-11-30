@@ -16,6 +16,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import * as BotWorktreePool from "../bots/BotWorktreePool.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -267,10 +268,24 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     if (mark !== null) yield* fileSystem.remove(mark, { force: true });
   });
 
-  return Effect.fn("restoreMissingWorktree")(function* (thread: WorktreeThread) {
+  const botWorktrees = yield* Effect.serviceOption(BotWorktreePool.BotWorktreePool);
+
+  return Effect.fn("restoreMissingWorktree")(function* (
+    thread: WorktreeThread,
+    // A terminal can outlive the turn; a pooled worktree goes back to the pool when the turn ends.
+    options?: { readonly pooled: false },
+  ) {
     const { worktreePath, branch } = thread;
     if (worktreePath === null) return;
     if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
+    if (Option.isSome(botWorktrees) && options?.pooled !== false) {
+      const restored = yield* botWorktrees.value
+        .restore(thread)
+        .pipe(
+          Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
+        );
+      if (restored) return;
+    }
     // A task folder can miss one repository's worktree while the thread's own folder is there.
     const taskFolder = yield* taskFolders.find(worktreePath).pipe(Effect.orElseSucceed(() => null));
     if (taskFolder !== null) {
@@ -390,7 +405,10 @@ export class ThreadWorktreeRestore extends Context.Service<
   {
     readonly restore: (thread: WorktreeThread) => Effect.Effect<void, RestoreError>;
     /** `restore` for a caller already holding the worktree's workspace lease. */
-    readonly restoreLeased: (thread: WorktreeThread) => Effect.Effect<void, RestoreError>;
+    readonly restoreLeased: (
+      thread: WorktreeThread,
+      options?: { readonly pooled: false },
+    ) => Effect.Effect<void, RestoreError>;
     /** Records that a recreated checkout still needs its setup. */
     readonly markSetupPending: (worktreePath: string) => Effect.Effect<void>;
     /** A checkout this service recreated whose setup has not succeeded yet. */
@@ -450,8 +468,8 @@ export const layerThreadWorktreeRestore = Layer.effect(
       );
     });
     const restoreLeased = Effect.fn("ThreadWorktreeRestore.restoreLeased")(
-      function* (thread: WorktreeThread) {
-        const result = yield* restore(thread);
+      function* (thread: WorktreeThread, options?: { readonly pooled: false }) {
+        const result = yield* restore(thread, options);
         if (result !== undefined) yield* markSetupPending(result.worktreePath);
       },
       // A cancelled request must not leave a recreated checkout without its pending setup.
@@ -533,7 +551,7 @@ export const makePrepareTerminalLaunch = Effect.fn(
       return { input, recover: TerminalCwdRecovery.defaultValue() };
     }
     const recover = (error: TerminalCwdNotFoundError) =>
-      worktreeRestore.restoreLeased(thread).pipe(
+      worktreeRestore.restoreLeased(thread, { pooled: false }).pipe(
         Effect.catch((cause) =>
           Effect.logWarning("failed to recreate missing worktree", {
             threadId: thread.id,

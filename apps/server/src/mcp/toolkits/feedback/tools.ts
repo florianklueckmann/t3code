@@ -9,12 +9,14 @@ import {
 } from "../../../feedback/FeedbackReport.ts";
 import * as Feedback from "../../../feedback/FeedbackService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as McpCallerChanges from "../../McpCallerChanges.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const shared = {
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [
+    McpCallerChanges.McpCallerChanges,
     Feedback.FeedbackService,
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
