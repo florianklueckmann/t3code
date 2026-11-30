@@ -66,6 +66,7 @@ import {
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
+import { BotId, BotName, BotTaskId } from "./bot.ts";
 import {
   ThreadLinkedPullRequest,
   ThreadPullRequestLink,
@@ -153,6 +154,17 @@ export const OrchestrationV2DelegatedFrom = Schema.Struct({
   title: Schema.String,
 });
 export type OrchestrationV2DelegatedFrom = typeof OrchestrationV2DelegatedFrom.Type;
+
+/**
+ * The Bot of another environment whose work a linked environment started here. Set with
+ * `linkOrigin` and never changed; it holds the thread and its line to a Bot's limits there.
+ */
+export const OrchestrationV2BotOrigin = Schema.Struct({
+  environmentId: EnvironmentId,
+  botId: BotId,
+  botName: BotName,
+});
+export type OrchestrationV2BotOrigin = typeof OrchestrationV2BotOrigin.Type;
 
 /**
  * The thread in a linked environment whose agent sent this message here, and its title
@@ -583,6 +595,11 @@ export const OrchestrationV2AppThread = Schema.Struct({
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+  botOrigin: Schema.optional(OrchestrationV2BotOrigin),
+  /** The Bot whose Home, conversation or task work thread this is. Only the server sets it. */
+  botId: Schema.optional(BotId),
+  /** The thread whose agent created or forked this one with T3 Code's tools, unlike `lineage` a top-level thread. */
+  createdByThreadId: Schema.optional(ThreadId),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   lineage: OrchestrationV2AppThreadLineage,
   forkedFrom: Schema.NullOr(
@@ -623,6 +640,11 @@ export const OrchestrationV2AppThread = Schema.Struct({
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /**
+   * Mark unread on a thread whose latest run cannot read as done (none, or stopped) stores the
+   * thread's updatedAt here; the thread is unread while lastVisitedAt is earlier.
+   */
+  markedUnreadAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
@@ -718,6 +740,18 @@ export function isCompactionCommandMessage(message: CompactionMessageFields): bo
 
 const LEADING_COMMAND = /^\s*(?:\/|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z])/u;
 
+/** Names of the thread whose agent sent a message, looked up when its turn starts or steers. */
+export interface MessageSenderNames {
+  readonly threadTitle?: string | undefined;
+  /** The Bot whose Home or work thread it is. */
+  readonly botName?: string | undefined;
+}
+
+const quotedThread = (threadId: ThreadId, title: string | undefined) =>
+  title === undefined
+    ? `T3 thread ${JSON.stringify(threadId)}`
+    : `T3 thread ${JSON.stringify(title)} (threadId ${JSON.stringify(threadId)})`;
+
 /**
  * Who sent a message, in a line the model reads before its text, or the text unchanged when a
  * person typed it. Providers parse slash commands and skill mentions such as `$deploy` from the
@@ -732,19 +766,23 @@ export function withMessageSenderNote(
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
   },
   text: string,
+  names: MessageSenderNames = {},
 ): string {
+  if (LEADING_COMMAND.test(text)) return text;
   const agent = message.createdBy === "agent";
   const note =
     agent && message.linkedSender !== undefined
-      ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.linkedSender.threadId)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user.]`
+      ? `[T3 Code: the agent in ${quotedThread(message.linkedSender.threadId, message.linkedSender.title)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user.]`
       : agent && message.senderThreadId !== undefined
-        ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.senderThreadId)} sent this message, not the user.]`
+        ? names.botName === undefined
+          ? `[T3 Code: the agent in ${quotedThread(message.senderThreadId, names.threadTitle)} sent this message, not the user.]`
+          : `[T3 Code: the Bot ${JSON.stringify(names.botName)}, from its ${quotedThread(message.senderThreadId, names.threadTitle)}, sent this message, not the user.]`
         : message.scheduledTaskId !== undefined
           ? `[T3 Code: scheduled task ${JSON.stringify(message.scheduledTaskId)} sent this prompt, not the user typing in this chat.]`
           : agent && message.creationSource === "mcp"
             ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
             : undefined;
-  if (note === undefined || LEADING_COMMAND.test(text)) return text;
+  if (note === undefined) return text;
   return text === "" ? note : `${note}\n\n${text}`;
 }
 
@@ -789,6 +827,42 @@ export function idleCompactionOf(
   return message.createdBy === "agent" && message.creationSource === "server"
     ? "beforeCacheExpires"
     : undefined;
+}
+
+export const botMaintenanceCompactionId = (home: string, sequence: number) =>
+  `bot-maintenance:compact:${home}:${sequence}`;
+
+export const BOT_HOME_CHECK_MESSAGE_ID_PREFIX = "bot-home-check:";
+export const BOT_EARLY_HOME_CHECK_MESSAGE_ID_PREFIX = "bot-home-check-early:";
+export const BOT_MAINTENANCE_NOTE_MESSAGE_ID_PREFIX = "bot-maintenance:note:";
+/** The server's report to a Bot's own Home that a task it started finished, failed or asks. */
+export const BOT_TASK_UPDATE_MESSAGE_ID_PREFIX = "bot-task-update:";
+
+/** A prompt the server wrote to start the Bot's own unattended run in its Home. */
+export function botHomeRunOf(message: {
+  readonly id?: string | undefined;
+  readonly createdBy?: OrchestrationV2Actor | undefined;
+  readonly creationSource?: OrchestrationV2CreationSource | undefined;
+}): "homeCheck" | "earlyHomeCheck" | "noteRefresh" | "taskUpdate" | undefined {
+  if (message.createdBy !== "agent" || message.creationSource !== "server") return undefined;
+  const id = message.id ?? "";
+  if (id.startsWith(BOT_HOME_CHECK_MESSAGE_ID_PREFIX)) return "homeCheck";
+  if (id.startsWith(BOT_EARLY_HOME_CHECK_MESSAGE_ID_PREFIX)) return "earlyHomeCheck";
+  if (id.startsWith(BOT_MAINTENANCE_NOTE_MESSAGE_ID_PREFIX)) return "noteRefresh";
+  if (id.startsWith(BOT_TASK_UPDATE_MESSAGE_ID_PREFIX)) return "taskUpdate";
+  return undefined;
+}
+
+/** Only the server authors `system` messages, so no client can send one of these. */
+export function isBotMaintenanceCompaction(
+  message: (CompactionMessageFields & { readonly id: string }) | undefined,
+) {
+  return (
+    message !== undefined &&
+    message.createdBy === "system" &&
+    message.id.startsWith("bot-maintenance:compact:") &&
+    isCompactionCommandMessage(message)
+  );
 }
 
 export const OrchestrationV2RunStatus = Schema.Literals([
@@ -893,6 +967,9 @@ export const OrchestrationV2RunOutput = Schema.Struct({
   submittedAt: IsoDateTime,
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
+/** A server-started Bot Home run that may only save its own note, or only append Waiting items. */
+export const OrchestrationV2RunRestriction = Schema.Literals(["botNote", "botWaiting"]);
+export type OrchestrationV2RunRestriction = typeof OrchestrationV2RunRestriction.Type;
 
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
@@ -940,6 +1017,7 @@ export const OrchestrationV2Run = Schema.Struct({
    * the turn started, and their updates must not put an unanswered run back.
    */
   output: Schema.optional(OrchestrationV2RunOutput),
+  restriction: Schema.optional(OrchestrationV2RunRestriction),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -1337,6 +1415,45 @@ export const OrchestrationV2ProviderGoal = Schema.Struct({
 });
 export type OrchestrationV2ProviderGoal = typeof OrchestrationV2ProviderGoal.Type;
 
+export const OrchestrationV2ConversationRecoveryMode = Schema.Literals(["rewind", "fresh"]);
+export type OrchestrationV2ConversationRecoveryMode =
+  typeof OrchestrationV2ConversationRecoveryMode.Type;
+
+/** A generated summary of a conversation's messages through a run; a later summary extends it. */
+export const OrchestrationV2ConversationSummary = Schema.Struct({
+  text: Schema.String,
+  throughRunOrdinal: PositiveInt,
+});
+
+/** What a fresh start prepared for its next turn: a summary, no need for one, or why it failed. */
+export const OrchestrationV2FreshConversationPreparation = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("summary"),
+    summary: OrchestrationV2ConversationSummary,
+  }),
+  Schema.Struct({ type: Schema.Literal("verbatim") }),
+  Schema.Struct({ type: Schema.Literal("failed"), reason: Schema.String }),
+]);
+export type OrchestrationV2FreshConversationPreparation =
+  typeof OrchestrationV2FreshConversationPreparation.Type;
+
+/** Applied by the next turn on this provider thread before it prompts. */
+export const OrchestrationV2ConversationRecovery = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("rewind"),
+    /** Native turns after this one are dropped; null drops them all. */
+    keepProviderTurnId: Schema.NullOr(ProviderTurnId),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("fresh"),
+    /** The recover command that asked for it; absent on fresh starts recorded before preparation. */
+    requestId: Schema.optional(CommandId),
+    /** Absent while the summary is still being prepared. */
+    prepared: Schema.optional(OrchestrationV2FreshConversationPreparation),
+  }),
+]);
+export type OrchestrationV2ConversationRecovery = typeof OrchestrationV2ConversationRecovery.Type;
+
 export const OrchestrationV2ProviderThread = Schema.Struct({
   id: ProviderThreadId,
   driver: ProviderDriverKind,
@@ -1369,6 +1486,7 @@ export const OrchestrationV2ProviderThread = Schema.Struct({
   goal: Schema.optional(Schema.NullOr(OrchestrationV2ProviderGoal)).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  conversationRecovery: Schema.optional(OrchestrationV2ConversationRecovery),
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
 });
@@ -1378,6 +1496,7 @@ export const OrchestrationV2HistoricalMessage = Schema.Struct({
   role: Schema.Literals(["user", "assistant"]),
   text: Schema.String,
   runStatus: Schema.optional(Schema.String),
+  runOrdinal: Schema.optional(PositiveInt),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   itemId: TurnItemId,
@@ -1414,6 +1533,8 @@ export const OrchestrationV2ContextHandoff = Schema.Struct({
       coverage: Schema.String,
       omittedItems: NonNegativeInt,
       omittedItemIds: Schema.optional(Schema.Array(TurnItemId)),
+      /** A generated summary of the omitted messages through this run; a later summary extends it. */
+      summary: Schema.optional(OrchestrationV2ConversationSummary),
     }),
   ),
   delivery: Schema.optional(
@@ -1867,6 +1988,8 @@ export const OrchestrationV2ProviderFailure = Schema.Struct({
   retryable: Schema.NullOr(Schema.Boolean),
   resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   verificationUrl: Schema.optionalKey(GoogleAccountVerificationUrl),
+  /** The provider's safety systems refused the conversation; a field so older clients still decode it. */
+  safetyBlock: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
 
@@ -1904,6 +2027,17 @@ export const OrchestrationV2ModelSwitch = Schema.Struct({
 export type OrchestrationV2ModelSwitch = typeof OrchestrationV2ModelSwitch.Type;
 
 const AssistantMessagePhase = Schema.Literals(["commentary", "partial_answer", "final_answer"]);
+
+/**
+ * What a Stop found to end: a live run, the background work of a run that ended, or nothing,
+ * when its request only fences the last run against late tool calls.
+ */
+export const OrchestrationV2StopReach = Schema.Literals(["run", "background", "nothing"]);
+export type OrchestrationV2StopReach = typeof OrchestrationV2StopReach.Type;
+const OrchestrationV2AttributedStop = Schema.Struct({
+  commandId: CommandId,
+  reached: OrchestrationV2StopReach,
+});
 
 const OrchestrationV2TurnItemBaseFields = {
   /** Wire-only cursor for collapsed work; persisted items keep their complete history. */
@@ -2086,6 +2220,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
     modelSwitch: Schema.optional(OrchestrationV2ModelSwitch),
+    /** Set once the provider took this message into its running turn; unset for turn-start input. */
+    steerAcceptedAt: Schema.optionalKey(Schema.DateTimeUtc),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2094,6 +2230,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     /** The provider sent this mid-turn, apart from the turn's answer. */
     delivery: Schema.optional(Schema.Literal("async")),
     messageId: MessageId,
+    responseKind: Schema.optional(Schema.Literals(["intermediate", "final"])),
     text: Schema.String,
     textOmitted: DedupedBodyMarker,
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
@@ -2194,6 +2331,12 @@ export const OrchestrationV2TurnItem = Schema.Union([
     message: Schema.String,
     /** Set when the provider did not confirm the stop in time; clients then offer Force stop. */
     unresponsiveAt: Schema.optionalKey(Schema.DateTimeUtc),
+    /** The Bot task's Stop that reached this run, kept across later Stops. */
+    attributedStop: Schema.optionalKey(OrchestrationV2AttributedStop),
+    /** Set when a Stop ended background work the run left, not when that work finished on its own. */
+    backgroundStoppedAt: Schema.optionalKey(Schema.DateTimeUtc),
+    /** Background items still running when a Stop reached the run; only these count as stopped. */
+    targetedItemIds: Schema.optionalKey(Schema.Array(TurnItemId)),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2206,6 +2349,10 @@ export const OrchestrationV2TurnItem = Schema.Union([
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+    /** Shown when the notice is expanded, such as a fresh conversation's summary. */
+    detail: Schema.optional(Schema.String),
+    /** Marks the notice a conversation recovery wrote, so clients can offer the next step. */
+    conversationRecovery: Schema.optional(OrchestrationV2ConversationRecoveryMode),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2596,6 +2743,9 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+  botOrigin: OrchestrationV2AppThread.fields.botOrigin,
+  botId: OrchestrationV2AppThread.fields.botId,
+  createdByThreadId: OrchestrationV2AppThread.fields.createdByThreadId,
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   latestRunId: Schema.NullOr(RunId),
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2653,6 +2803,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  markedUnreadAt: OrchestrationV2AppThread.fields.markedUnreadAt,
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
@@ -2965,6 +3116,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtcFromString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  markedUnreadAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
@@ -3144,6 +3296,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
     modelSwitch: Schema.optional(OrchestrationV2ModelSwitch),
+    steerAcceptedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -3152,6 +3305,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     /** The provider sent this mid-turn, apart from the turn's answer. */
     delivery: Schema.optional(Schema.Literal("async")),
     messageId: MessageId,
+    responseKind: Schema.optional(Schema.Literals(["intermediate", "final"])),
     text: Schema.String,
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
     streaming: Schema.Boolean,
@@ -3245,6 +3399,9 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     type: Schema.Literal("run_interrupt_request"),
     message: Schema.String,
     unresponsiveAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+    attributedStop: Schema.optionalKey(OrchestrationV2AttributedStop),
+    backgroundStoppedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+    targetedItemIds: Schema.optionalKey(Schema.Array(TurnItemId)),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -3257,6 +3414,9 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+    detail: Schema.optional(Schema.String),
+    /** Marks the notice a conversation recovery wrote, so clients can offer the next step. */
+    conversationRecovery: Schema.optional(OrchestrationV2ConversationRecoveryMode),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -3432,6 +3592,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  markedUnreadAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
@@ -3657,6 +3818,12 @@ export const OrchestrationV2Command = Schema.Union([
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Only the server sets this, for a thread that is a workflow run's agent step. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    /** Only the server sets this, with `linkOrigin`, for work a linked environment's Bot started. */
+    botOrigin: Schema.optional(OrchestrationV2BotOrigin),
+    /** Only the server sets this, for a Bot's Home, conversation or task work thread. */
+    botId: Schema.optional(BotId),
+    /** Only the server sets this, for a thread an agent's T3 Code tool created. */
+    createdByThreadId: Schema.optional(ThreadId),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({
@@ -3689,6 +3856,8 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("thread.archive"),
     commandId: CommandId,
     threadId: ThreadId,
+    /** Refuses when the thread has a newer run, so the server never archives over a follow-up. */
+    ifLatestRunId: Schema.optional(RunId),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.guest-share.close"),
@@ -3952,6 +4121,8 @@ export const OrchestrationV2Command = Schema.Union([
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
     outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+    /** Server only: starts while the Bot Home is idle at this event sequence, else defers. */
+    ifIdleAtSequence: Schema.optional(NonNegativeInt),
     commandId: CommandId,
     threadId: ThreadId,
     messageId: MessageId,
@@ -4101,6 +4272,12 @@ export const OrchestrationV2Command = Schema.Union([
     checkpointId: CheckpointId,
   }),
   Schema.Struct({
+    type: Schema.Literal("thread.conversation.recover"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    mode: OrchestrationV2ConversationRecoveryMode,
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread.fork"),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
@@ -4110,6 +4287,10 @@ export const OrchestrationV2Command = Schema.Union([
     title: Schema.optional(TrimmedNonEmptyString),
     sideChat: Schema.optional(Schema.Boolean),
     createdAt: Schema.optional(Schema.DateTimeUtc),
+    /** Only the server sets this, for a fork a linked environment's Bot asked for. */
+    botOrigin: Schema.optional(OrchestrationV2BotOrigin),
+    /** Only the server sets this, for a fork an agent's T3 Code tool asked for. */
+    createdByThreadId: Schema.optional(ThreadId),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.merge_back"),
@@ -4185,6 +4366,30 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     value: Schema.Json,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("bot-task.result.deliver"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    projectId: ProjectId,
+    botId: BotId,
+    taskId: BotTaskId,
+    sourceThreadId: ThreadId,
+    resultRunId: RunId,
+    homeRunId: RunId,
+    homeMessageId: MessageId,
+    messageId: MessageId,
+    text: Schema.String,
+  }),
+  /** Starts only while the Bot Home is idle and its event sequence is still `ifIdleAtSequence`. */
+  Schema.Struct({
+    type: Schema.Literal("restricted_run.start"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+    text: Schema.String,
+    restriction: OrchestrationV2RunRestriction,
+    ifIdleAtSequence: NonNegativeInt,
   }),
   // Guest share commands the server issues after checking T3 Connect and the guest token.
   Schema.Struct({
@@ -4284,6 +4489,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
   }),
+  /** Records which Bot a Home or task work thread created before threads carried it belongs to. */
+  Schema.Struct({
+    type: Schema.Literal("thread.bot.stamp"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    botId: BotId,
+  }),
   /**
    * Sets where a thread is in a move to a linked environment, or clears it
    * (`handoff: null`). Moving to `pending` or `departing` requires none in
@@ -4368,12 +4580,35 @@ const OrchestrationV2InternalCommand = Schema.Union([
     requestId: CommandId,
     message: TrimmedNonEmptyString,
   }),
+  /** Records what fresh start `requestId` prepared for its next turn. */
+  Schema.Struct({
+    type: Schema.Literal("thread.conversation.summary.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: CommandId,
+    prepared: OrchestrationV2FreshConversationPreparation,
+  }),
   /** Delivering the answer to request `requestId` failed on its last attempt. */
   Schema.Struct({
     type: Schema.Literal("runtime-request.delivery.fail"),
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
+  }),
+  /** The provider took a steering message into its running turn. */
+  Schema.Struct({
+    type: Schema.Literal("message.steer.accept"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+  }),
+  /** Message `messageId` could not be delivered and will not be retried. */
+  Schema.Struct({
+    type: Schema.Literal("message.delivery.fail"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+    failure: OrchestrationV2ProviderFailure,
   }),
   /** The provider did not confirm a Stop of this turn in time. */
   Schema.Struct({
@@ -4598,6 +4833,11 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
       attachments: Schema.Array(ChatAttachment),
     }),
   ),
+  /**
+   * Starts a conversation with this Bot. `projectId` is one of its attached projects, or its own
+   * Home's project (`botHomeProjectId`) for a conversation without a project.
+   */
+  botId: Schema.optional(BotId),
 });
 export type OrchestrationV2ThreadLaunchInput = typeof OrchestrationV2ThreadLaunchInput.Type;
 

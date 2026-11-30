@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { mFallback } from "gt-i18n";
 import type { Nodes } from "mdast";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import type { M } from "gt-i18n";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 
 import {
   formatThreadLink,
@@ -28,6 +30,11 @@ const titlesIn =
   (titles: Record<string, Record<string, string>>) =>
   ({ environmentId, threadId }: ScopedThreadRef) =>
     titles[environmentId]?.[threadId];
+const linkUrl = (markdown: string) => {
+  const paragraph = unified().use(remarkParse).parse(markdown).children[0];
+  const node = paragraph?.type === "paragraph" ? paragraph.children[0] : undefined;
+  return node?.type === "link" ? node.url : undefined;
+};
 const japanese: M = (encodedMsg, options) => {
   const english = mFallback(encodedMsg, options);
   return (
@@ -245,6 +252,31 @@ describe("thread links", () => {
     );
     expect(relabelThreadLinks("[![Logo](logo.png)](t3-thread://v2/there/t1)", local, title)).toBe(
       "[Logo](t3-thread://v2/there/t1)",
+    );
+  });
+
+  it("keeps a message to open at through writing, reading and relabeling", () => {
+    const at = {
+      ...ref("env-1", "bot-home:b:p"),
+      message: { messageId: MessageId.make("msg:1 (a)"), find: "brass lantern" },
+    };
+    const link = formatThreadLink(at, "Home");
+    expect(link).toBe(
+      "[Home](t3-thread://v2/env-1/bot-home:b:p#message=msg%3A1%20%28a%29&find=brass%20lantern)",
+    );
+    expect(parseThreadLinkHref(link.slice(7, -1))).toEqual(at);
+    expect(threadLinkRefs(link, local)).toEqual([ref("env-1", "bot-home:b:p")]);
+    expect(
+      relabelThreadLinks(link, local, titlesIn({ "env-1": { "bot-home:b:p": "Renamed" } })),
+    ).toBe(link.replace("[Home]", "[Renamed]"));
+    const hosted = { ...at, threadId: ThreadId.make("work item"), hosted: true };
+    const hostedLink = formatThreadLink(hosted, "Work item");
+    expect(parseThreadLinkHref(linkUrl(hostedLink) ?? "")).toEqual(hosted);
+    expect(threadLinkRefs(hostedLink, local)).toEqual([ref("env-1", "work item")]);
+    // A malformed anchor still opens the thread.
+    expect(parseThreadLinkHref("t3-thread://v2/env-1/t1#message=m1")).toEqual(ref("env-1", "t1"));
+    expect(parseThreadLinkHref("t3-thread://v2/env-1/t1#message=%E0&find=x")).toEqual(
+      ref("env-1", "t1"),
     );
   });
 

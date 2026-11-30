@@ -39,7 +39,7 @@ export function relabelThreadLinks(
       const current = title(ref, text);
       if (current === undefined) continue;
       return formatThreadLink(
-        { environmentId: written.environmentId, threadId: ref.threadId },
+        { ...written, threadId: ref.threadId },
         current.trim() || text || ref.threadId,
       );
     }
