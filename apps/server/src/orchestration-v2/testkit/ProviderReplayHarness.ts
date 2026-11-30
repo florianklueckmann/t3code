@@ -58,8 +58,10 @@ import * as CommandOutputRecorder from "./CommandOutputRecorder.ts";
 import * as ProviderSwitchService from "../ProviderSwitchService.ts";
 import * as ProviderTurnControlService from "../ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "../ProviderTurnStartService.ts";
+import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
 import * as ProviderTurnStartServiceTestkit from "../ProviderTurnStartService.testkit.ts";
 import * as McpAppModelContext from "../../mcpApps/McpAppModelContext.ts";
+import * as BotTurnContext from "../../bots/BotTurnContext.ts";
 import * as PreviewAgentActivity from "../../preview/PreviewAgentActivity.ts";
 import * as RunExecutionService from "../RunExecutionService.ts";
 import * as RunFinalizationService from "../RunFinalizationService.ts";
@@ -72,6 +74,7 @@ import * as RuntimeRequestService from "../RuntimeRequestService.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
 import * as ThreadForkService from "../ThreadForkService.ts";
 import { ThreadWorktreeRestore } from "../../workspace/restoreMissingWorktree.ts";
+import * as BotHomes from "../../bots/BotHomes.ts";
 import {
   runOrchestratorV2Scenario,
   type OrchestratorV2ScenarioStepError,
@@ -406,6 +409,7 @@ export function layerWithRegistry<Error>(
         layerEventSinkProvided,
         IdAllocator.layer,
         ThreadCommandExecutor.layer,
+        Layer.mock(BotHomes.BotHomes)({ isHome: () => Effect.succeed(false) }),
         GitVcsDriver.layer.pipe(
           Layer.provide(layerServerConfig),
           Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -473,6 +477,7 @@ export function layerWithRegistry<Error>(
     Layer.provide(
       Layer.mergeAll(
         McpAppModelContext.layerEmpty,
+        BotTurnContext.layerEmpty,
         PreviewAgentActivity.layer,
         layerCheckpointServiceProvided,
         layerEventSinkProvided,
@@ -505,6 +510,10 @@ export function layerWithRegistry<Error>(
           setupDone: () => Effect.void,
           runSetupOnce: (_worktreePath, setup) => setup,
         }),
+        ThreadCommandExecutor.layer,
+        // Replays never request a fresh conversation, so nothing is summarized.
+        Layer.mock(TextGeneration.TextGeneration)({}),
+        BotTurnContext.layerEmpty,
       ),
     ),
   );
@@ -515,6 +524,7 @@ export function layerWithRegistry<Error>(
         McpAppModelContext.layerEmpty,
         layerStores,
         layerProviderSessionManagerProvided,
+        BotTurnContext.layerEmpty,
       ),
     ),
   );

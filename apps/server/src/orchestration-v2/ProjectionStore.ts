@@ -3,6 +3,7 @@ import {
   isIntermediateCheckpointBaseline,
   findProviderHandoffAtRewindBoundary,
   applyOrchestrationV2ThreadVisit,
+  isBotMaintenanceCompaction,
   pendingGuestMessageCount,
 } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
@@ -2064,12 +2065,14 @@ export function threadShellFromProjection(
   // T3 Code's own idle compactions stay out of the shell unless they fail, so thread lists,
   // notifications and the relay keep presenting the user's last turn.
   const runs = projection.runs.filter((run) => !isSilentRunForShell(run, projection));
+  // A Bot maintenance run stays live for Stop and its own MCP calls, but is never presented.
+  const presentedRuns = runs.filter((run) => !isSilentRestrictedRun(run));
   const latestRun =
     usageLimitRunPresentedAsLatest(
-      runs,
+      presentedRuns,
       projection.turnItems,
       providerSession?.lastError ?? null,
-    ) ?? latestUnheldRun(runs);
+    ) ?? latestUnheldRun(presentedRuns);
   const activeRun =
     runs
       .filter(isInterruptibleRunForShell)
@@ -2088,8 +2091,17 @@ export function threadShellFromProjection(
       )[0] ?? null,
   );
 
+  const silentPromptIds = new Set(
+    projection.runs.filter(isSilentRestrictedRun).map((run) => run.userMessageId),
+  );
   const userMessages = projection.messages
-    .filter((message) => message.role === "user" && idleCompactionOf(message) === undefined)
+    .filter(
+      (message) =>
+        message.role === "user" &&
+        idleCompactionOf(message) === undefined &&
+        !isBotMaintenanceCompaction(message) &&
+        !silentPromptIds.has(message.id),
+    )
     .toSorted(
       (left, right) =>
         DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
@@ -2189,6 +2201,7 @@ export function threadShellFromProjection(
     ...(projection.thread.workflowRun === undefined
       ? {}
       : { workflowRun: projection.thread.workflowRun }),
+    ...(projection.thread.botId === undefined ? {} : { botId: projection.thread.botId }),
     ...(projection.thread.handoff === undefined ? {} : { handoff: projection.thread.handoff }),
     latestRunId: latestRun?.id ?? null,
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
@@ -2256,6 +2269,9 @@ export function threadShellFromProjection(
       ? {}
       : { toolOverrides: projection.thread.toolOverrides }),
     lastVisitedAt: projection.thread.lastVisitedAt,
+    ...(projection.thread.markedUnreadAt
+      ? { markedUnreadAt: projection.thread.markedUnreadAt }
+      : {}),
     opens: projection.thread.opens ?? null,
     titleRegeneration: projection.thread.titleRegeneration ?? null,
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
@@ -2299,7 +2315,9 @@ function isSilentRunForShell(
   return (
     run.status !== "failed" &&
     projection.messages.some(
-      (message) => message.id === run.userMessageId && idleCompactionOf(message) !== undefined,
+      (message) =>
+        message.id === run.userMessageId &&
+        (idleCompactionOf(message) !== undefined || isBotMaintenanceCompaction(message)),
     ) &&
     !projection.turnItems.some(
       (item) => item.runId === run.id && item.type === "compaction" && item.status === "failed",
@@ -2324,6 +2342,10 @@ function isBackgroundWakeRunForShell(
       (candidate) => candidate.runId === run.id && candidate.createdBy === "user",
     )
   );
+}
+
+function isSilentRestrictedRun(run: OrchestrationV2ThreadProjection["runs"][number]): boolean {
+  return run.restriction !== undefined && run.status !== "failed";
 }
 
 function isInterruptibleRunForShell(run: OrchestrationV2ThreadProjection["runs"][number]): boolean {
@@ -2525,6 +2547,7 @@ function shellFromState(input: {
     ...(input.state.thread.workflowRun === undefined
       ? {}
       : { workflowRun: input.state.thread.workflowRun }),
+    ...(input.state.thread.botId === undefined ? {} : { botId: input.state.thread.botId }),
     ...(input.state.thread.handoff === undefined ? {} : { handoff: input.state.thread.handoff }),
     latestRunId: input.state.latestRunId,
     latestRunRequestedAt: input.state.latestRunRequestedAt,
@@ -2574,6 +2597,9 @@ function shellFromState(input: {
       ? {}
       : { toolOverrides: input.state.thread.toolOverrides }),
     lastVisitedAt: input.state.thread.lastVisitedAt,
+    ...(input.state.thread.markedUnreadAt
+      ? { markedUnreadAt: input.state.thread.markedUnreadAt }
+      : {}),
     opens: input.state.thread.opens ?? null,
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
@@ -10373,8 +10399,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
         );
 
-    // Mirror idleCompactionOf, including JavaScript trim whitespace.
-    const isIdleCompactionMessage = (alias: string) => {
+    // Mirror idleCompactionOf and isBotMaintenanceCompaction, including JavaScript trim whitespace.
+    const isSilentCompactionMessage = (alias: string) => {
       const payload = sql.literal(`${alias}.payload_json`);
       return sql`(
         ${sql.literal(`${alias}.role`)} = 'user'
@@ -10389,6 +10415,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             json_extract(${payload}, '$.createdBy') = 'agent'
             AND json_extract(${payload}, '$.creationSource') = 'server'
           )
+          OR (
+            json_extract(${payload}, '$.createdBy') = 'system'
+            AND substr(${sql.literal(`${alias}.message_id`)}, 1, length('bot-maintenance:compact:'))
+              = 'bot-maintenance:compact:'
+          )
         )
       )`;
     };
@@ -10400,7 +10431,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         AND EXISTS (
           SELECT 1 FROM orchestration_v2_projection_messages prompt
           WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
-            AND ${isIdleCompactionMessage("prompt")}
+            AND ${isSilentCompactionMessage("prompt")}
         ) AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_turn_items compaction
           WHERE compaction.thread_id = ${run}.thread_id AND compaction.run_id = ${run}.run_id
@@ -10435,6 +10466,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           )
         )
         AND NOT ${isSilentShellRun("candidate")}
+        AND NOT ${isSilentRestrictedShellRun("candidate")}
       ORDER BY candidate.ordinal DESC, candidate.run_id DESC
       LIMIT 1
     )`;
@@ -10455,6 +10487,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         SELECT 1 FROM orchestration_v2_projection_messages steer
         WHERE steer.run_id = ${run}.run_id
           AND json_extract(steer.payload_json, '$.createdBy') = 'user'
+      )`;
+    };
+
+    // Mirrors isSilentRestrictedRun.
+    const isSilentRestrictedShellRun = (alias: string) => {
+      const run = sql.literal(alias);
+      return sql`(
+        ${run}.status <> 'failed'
+        AND json_extract(${run}.payload_json, '$.restriction') IS NOT NULL
+      )`;
+    };
+    const isSilentRestrictedPrompt = (alias: string) => {
+      const message = sql.literal(alias);
+      return sql`EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs prompted
+        WHERE prompted.thread_id = ${message}.thread_id
+          AND json_extract(prompted.payload_json, '$.userMessageId') = ${message}.message_id
+          AND ${isSilentRestrictedShellRun("prompted")}
       )`;
     };
 
@@ -10619,7 +10669,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 FROM orchestration_v2_projection_messages message
                 WHERE message.thread_id = t.thread_id
                   AND message.role = 'user'
-                  AND NOT ${isIdleCompactionMessage("message")}
+                  AND NOT ${isSilentCompactionMessage("message")}
+                  AND NOT ${isSilentRestrictedPrompt("message")}
                 ORDER BY message.updated_at DESC, message.message_id DESC
                 LIMIT 1
               ) AS latest_user_message_at,
@@ -10630,7 +10681,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND message.role = 'user'
                   AND json_extract(message.payload_json, '$.createdBy') = 'user'
                   AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
-                  AND NOT ${isIdleCompactionMessage("message")}
+                  AND NOT ${isSilentCompactionMessage("message")}
                 ORDER BY message.updated_at DESC, message.message_id DESC
                 LIMIT 1
               ) AS latest_user_authored_message_at,
@@ -10972,7 +11023,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 SELECT message.updated_at
                 FROM orchestration_v2_projection_messages message
                 WHERE message.thread_id = t.thread_id AND message.role = 'user'
-                  AND NOT ${isIdleCompactionMessage("message")}
+                  AND NOT ${isSilentCompactionMessage("message")}
+                  AND NOT ${isSilentRestrictedPrompt("message")}
                 ORDER BY message.updated_at DESC, message.message_id DESC
                 LIMIT 1
               ) AS latest_user_message_at,
@@ -10980,7 +11032,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 SELECT message.updated_at
                 FROM orchestration_v2_projection_messages message
                 WHERE message.thread_id = t.thread_id AND message.role = 'user'
-                  AND NOT ${isIdleCompactionMessage("message")}
+                  AND NOT ${isSilentCompactionMessage("message")}
+                  AND NOT ${isSilentRestrictedPrompt("message")}
                   AND (
                     json_extract(message.payload_json, '$.createdBy') = 'user'
                     OR (
@@ -10996,6 +11049,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT latest.run_id FROM orchestration_v2_projection_runs latest
               WHERE latest.thread_id = t.thread_id
                 AND NOT ${isSilentShellRun("latest")}
+                AND NOT ${isSilentRestrictedShellRun("latest")}
               ORDER BY latest.ordinal DESC, latest.run_id DESC
               LIMIT 1
             )
@@ -11066,7 +11120,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     WHERE message.thread_id = t.thread_id AND message.role = 'user'
                       AND json_extract(message.payload_json, '$.createdBy') = 'user'
                       AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
-                      AND NOT ${isIdleCompactionMessage("message")}
+                      AND NOT ${isSilentCompactionMessage("message")}
                       AND message.updated_at > COALESCE(
                         json_extract(link.payload_json, '$.startedAt'), link.updated_at
                       )
