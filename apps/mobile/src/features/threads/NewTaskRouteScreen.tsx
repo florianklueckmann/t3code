@@ -174,7 +174,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const m = useMessages();
   const projects = useProjects();
   const [searchText, setSearchText] = useState("");
-  const { projectScopes, selectedEnvironmentId, setProject } = useNewTaskFlow();
+  const { projectScopes, selectedEnvironmentId, setProject, botConversation } = useNewTaskFlow();
   const { state: catalogState } = useWorkspaceState();
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
@@ -237,7 +237,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     reportFailure: false,
   });
   const scratchOption =
-    reservedDestinationProject === null
+    reservedDestinationProject === null && botConversation === null
       ? resolveNewTaskScratchOption({
           environments: connectedEnvironments,
           serverConfigs,
@@ -245,6 +245,20 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
         })
       : null;
   const canStartScratch = scratchOption?.ready === true;
+  // A Bot conversation without a project talks in the Bot's own Home.
+  const botOwnHomeProject = botConversation?.ownHomeProject ?? null;
+  const noProjectRow =
+    botConversation !== null
+      ? botOwnHomeProject === null
+        ? null
+        : { disabled: false }
+      : scratchOption !== null && listScopes.length > 0
+        ? { disabled: !canStartScratch }
+        : null;
+  const startWithoutProject = () => {
+    if (botOwnHomeProject !== null) chooseProject(botOwnHomeProject);
+    else void startScratch();
+  };
   const pendingScratchRef = useRef<AbortController | null>(null);
   const cancelPendingScratch = useCallback(() => {
     pendingScratchRef.current?.abort();
@@ -373,7 +387,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       <NewTaskHeader
         title={screenTitle}
         subtitle={incomingShareSubtitle}
-        canAddProject={catalogState.hasReadyEnvironment}
+        canAddProject={catalogState.hasReadyEnvironment && botConversation === null}
         searchText={searchText}
         onSearchTextChange={setSearchText}
       />
@@ -395,15 +409,15 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               : {}),
           }}
         >
-          {scratchOption !== null && listScopes.length > 0 ? (
+          {noProjectRow !== null ? (
             Platform.OS === "android" ? (
               <View collapsable={false} className="overflow-hidden rounded-[28px] bg-grouped-card">
                 <NavigationRow
                   className="bg-grouped-card"
                   title={gt`No project`}
                   subtitle={gt`Start a task without a project`}
-                  disabled={!canStartScratch}
-                  onPress={() => void startScratch()}
+                  disabled={noProjectRow.disabled}
+                  onPress={startWithoutProject}
                   leading={
                     <SymbolView
                       name="text.bubble"
@@ -419,11 +433,11 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={gt`No project`}
-                  disabled={!canStartScratch}
-                  onPress={() => void startScratch()}
+                  disabled={noProjectRow.disabled}
+                  onPress={startWithoutProject}
                   className={cn(
                     "flex-row items-center gap-3 bg-grouped-card px-4 py-3.5",
-                    !canStartScratch && "opacity-45",
+                    noProjectRow.disabled && "opacity-45",
                   )}
                 >
                   <View className="h-7 w-7 items-center justify-center">
@@ -452,7 +466,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               </View>
             )
           ) : null}
-          {listScopes.length === 0 ? (
+          {listScopes.length === 0 && botConversation !== null ? null : listScopes.length === 0 ? (
             <View
               collapsable={false}
               className={cn(

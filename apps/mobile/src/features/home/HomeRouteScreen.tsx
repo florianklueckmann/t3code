@@ -7,7 +7,6 @@ import { Platform } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import {
   enterThreadSelection,
   exitThreadSelection,
@@ -35,11 +34,8 @@ import {
   useAtomValueWhileVisible,
   useHomeRouteVisible,
 } from "./home-route-visibility";
-import {
-  buildHomeProjectScopes,
-  resolveHomeProjectFilterScope,
-  sortHomeProjectScopes,
-} from "./homeThreadList";
+import { useHomeProjectFilter } from "./useHomeProjectFilter";
+import { ATTENTION_DOT_CLASS } from "../bots/BotRail";
 import { usePendingTaskListActions } from "./usePendingTaskListActions";
 import { useThreadListActions } from "./useThreadListActions";
 import {
@@ -141,38 +137,17 @@ export function HomeRouteScreen() {
     options: listOptions,
     setSelectedEnvironmentId,
     setSelectedProjectKey,
+    setSelectedArea,
   } = useHomeListOptions(availableEnvironmentIds);
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
-  const projectScopes = useMemo(
-    () =>
-      buildHomeProjectScopes(
-        {
-          projects,
-          environmentId: selectedEnvironmentId,
-          projectGroupingMode: listOptions.projectGroupingMode,
-        },
-        m,
-      ),
-    [listOptions.projectGroupingMode, projects, selectedEnvironmentId, m],
-  );
-  const projectFilterOptions = useMemo(
-    () =>
-      pickableProjectGroups(
-        sortHomeProjectScopes({
-          scopes: projectScopes,
-          threads,
-          pendingTasks: [],
-          projectSortOrder: "updated_at",
-        }),
-      ).map((scope) => ({
-        key: scope.key,
-        label: scope.title,
-      })),
-    [projectScopes, threads],
-  );
-  const selectedProjectKey =
-    resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
-  const selectionResetKey = `${selectedEnvironmentId ?? "all"}:${selectedProjectKey ?? "all"}:${searchQuery.trim()}`;
+  const projectFilter = useHomeProjectFilter({
+    projects,
+    threads,
+    options: listOptions,
+    setSelectedProjectKey,
+    setSelectedArea,
+  });
+  const selectionResetKey = `${selectedEnvironmentId ?? "all"}:${JSON.stringify(projectFilter.menu.selected)}:${searchQuery.trim()}`;
   const [lastSelectionResetKey, setLastSelectionResetKey] = useState(selectionResetKey);
   const resetSelection = lastSelectionResetKey !== selectionResetKey;
   if (resetSelection) {
@@ -206,15 +181,15 @@ export function HomeRouteScreen() {
           accessibilityLabel: gt`Search threads`,
         }}
         filter={{
-          customized: selectedEnvironmentId !== null || selectedProjectKey !== null,
+          customized: selectedEnvironmentId !== null || projectFilter.label !== null,
+          dotClassName: projectFilter.dot === null ? null : ATTENTION_DOT_CLASS[projectFilter.dot],
           items: buildHomeListFilterMenuItems(
             {
               environments,
-              projects: projectFilterOptions,
+              projectFilter: projectFilter.menu,
               selectedEnvironmentId,
-              selectedProjectKey,
               onEnvironmentChange: setSelectedEnvironmentId,
-              onProjectChange: setSelectedProjectKey,
+              onProjectFilterChange: projectFilter.choose,
               ...(hasSelectableThreads && !effectiveSelection.active
                 ? { onSelectThreads: () => setSelection(enterThreadSelection()) }
                 : {}),
@@ -242,7 +217,7 @@ export function HomeRouteScreen() {
         onRenameThread={renameThread}
         onRegenerateThreadTitle={regenerateThreadTitle}
         onEnvironmentChange={setSelectedEnvironmentId}
-        onProjectChange={setSelectedProjectKey}
+        projectFilter={projectFilter}
         onOpenSettings={() => selectTab("settings")}
         onOpenThread={selectThreadRoute}
         onSearchQueryChange={setSearchQuery}
@@ -269,7 +244,6 @@ export function HomeRouteScreen() {
         projectSortOrder={listOptions.projectSortOrder}
         searchQuery={searchQuery}
         selectedEnvironmentId={selectedEnvironmentId}
-        selectedProjectKey={selectedProjectKey}
         selection={effectiveSelection}
         threads={threads}
         visible={visible}

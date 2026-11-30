@@ -1,4 +1,5 @@
 import { relativeTime as sharedRelativeTime } from "@t3tools/client-runtime/state/thread-list";
+import { msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../i18n/messages";
 
@@ -20,6 +21,22 @@ export function relativeTime(
   resolve: MessageResolver = m,
 ): string {
   return sharedRelativeTime(input, nowMs, resolve);
+}
+
+export function relativeTimeAgo(
+  input: string,
+  nowMs: number = Date.now(),
+  resolve: MessageResolver = m,
+): string {
+  const timestamp = Date.parse(input);
+  const elapsedMinutes = Number.isNaN(timestamp)
+    ? 0
+    : Math.floor(Math.max(0, nowMs - timestamp) / 60_000);
+  if (elapsedMinutes < 1) return resolve(msg("just now"));
+  if (elapsedMinutes < 60) return resolve(msg`${{ count: elapsedMinutes }}m ago`);
+  const elapsedHours = Math.floor(elapsedMinutes / 60);
+  if (elapsedHours < 24) return resolve(msg`${{ count: elapsedHours }}h ago`);
+  return resolve(msg`${{ count: Math.floor(elapsedHours / 24) }}d ago`);
 }
 
 /** Milliseconds until the relative-time label next changes. */
