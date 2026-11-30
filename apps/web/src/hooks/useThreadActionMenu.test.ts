@@ -51,6 +51,7 @@ vi.mock("../state/session", () => ({
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
+  readEnvironmentSupportsConversationRecovery: () => true,
   readThreadShell: () => ({
     id: "thread",
     environmentId: "secondary",
@@ -223,5 +224,16 @@ describe("thread menu mark unread", () => {
     createMenu().openMenu(position);
     const items = state.show.mock.calls[0]![0];
     expect(items.some((item) => item.id === "mark-unread")).toBe(offered);
+  });
+
+  it("a Bot Home offers Mark unread without a finished run", () => {
+    state.latestRun = { status: "interrupted", completedAt: "2026-01-01T00:00:00.000Z" };
+    useThreadActionMenu({
+      threadRef: { ...target, threadId: ThreadId.make("bot-home:companion:project-test") },
+      projectCwd: "/project",
+      canShareWithGuest: false,
+    }).openMenu(position);
+    const items = state.show.mock.calls[0]![0];
+    expect(items.some((item) => item.id === "mark-unread")).toBe(true);
   });
 });

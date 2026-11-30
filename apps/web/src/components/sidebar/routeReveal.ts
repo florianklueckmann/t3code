@@ -2,10 +2,9 @@ import { useRef } from "react";
 
 import { observeResize } from "~/lib/observeResize";
 
-import {
-  filterVisibleThreadListThreads,
-  type VisibleThreadListThread,
-} from "@t3tools/client-runtime/state/thread-list";
+import type { VisibleThreadListThread } from "@t3tools/client-runtime/state/thread-list";
+
+import { filterSidebarV2VisibleThreads } from "../Sidebar.logic";
 
 // AppSidebarLayout owns this so drawer and Settings remounts preserve the chosen project scope.
 // Only route changes may widen that scope; scroll position is lost on remount.
@@ -99,8 +98,7 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
   const widensScope =
     thread !== undefined &&
     scopedProjectKeys !== null &&
-    filterVisibleThreadListThreads([thread], { scopedProjectKeys, delegatedUnderParent }).length ===
-      0 &&
-    filterVisibleThreadListThreads([thread], { delegatedUnderParent }).length === 1;
+    filterSidebarV2VisibleThreads([thread], scopedProjectKeys, delegatedUnderParent).length === 0 &&
+    filterSidebarV2VisibleThreads([thread], null, delegatedUnderParent).length === 1;
   return { pendingKey, widensScope };
 }

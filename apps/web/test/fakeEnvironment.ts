@@ -35,6 +35,7 @@ import {
   type OrchestrationV2TurnItem,
   type TerminalMetadataStreamEvent,
   type ResolvedKeybindingsConfig,
+  type ServerConfigStreamEvent,
 } from "@t3tools/contracts";
 import type {
   ConnectionAttemptError,
@@ -447,14 +448,6 @@ let configGate: Deferred.Deferred<void> | null = null;
 const awaitConfig = Effect.suspend(() =>
   configGate === null ? Effect.void : Deferred.await(configGate),
 );
-const subscribeConfig = () =>
-  Stream.unwrap(
-    awaitConfig.pipe(
-      Effect.as(
-        subscribe([{ version: 1 as const, type: "snapshot" as const, config: serverConfig() }]),
-      ),
-    ),
-  );
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
@@ -468,6 +461,24 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
       }
       return Stream.fromQueue(queue);
     }),
+  );
+
+const serverConfigSubscribers = new Set<Queue.Queue<ServerConfigStreamEvent>>();
+const subscribeConfig = () =>
+  Stream.unwrap(
+    awaitConfig.pipe(
+      Effect.map(() =>
+        subscribe<ServerConfigStreamEvent>(
+          [{ version: 1, type: "snapshot", config: serverConfig() }],
+          (queue) => {
+            serverConfigSubscribers.add(queue);
+            return () => {
+              serverConfigSubscribers.delete(queue);
+            };
+          },
+        ),
+      ),
+    ),
   );
 
 const handlers: Record<string, (input: never) => unknown> = {
@@ -657,6 +668,13 @@ export function installFakeEnvironment(
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
+  Effect.runSync(
+    Effect.forEach(
+      serverConfigSubscribers,
+      (queue) => Queue.offer(queue, { version: 1, type: "snapshot", config: serverConfig() }),
+      { discard: true },
+    ),
+  );
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [

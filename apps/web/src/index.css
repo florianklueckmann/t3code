@@ -2756,3 +2756,74 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+/* Bot moods (BotAvatar). Transform only, so the compositor plays them without repaint.
+   A mood change swaps the animation name, which plays it once. Only expressive loops, and
+   the rail drops to subtle while the window is inactive, so an idle or hidden Bot never runs one. */
+@media (prefers-reduced-motion: no-preference) {
+  .bot-avatar[data-motion] {
+    transform-origin: 50% 85%;
+  }
+  .bot-avatar[data-motion][data-mood="attention"] {
+    animation: bot-hop 1.6s ease-out 1;
+  }
+  .bot-avatar[data-motion][data-mood="done"] {
+    animation: bot-pop 420ms ease-out 1;
+  }
+  .bot-avatar[data-motion][data-mood="failed"] {
+    animation: bot-droop 560ms ease-in-out 1;
+  }
+  .bot-avatar[data-motion="expressive"][data-mood="attention"] {
+    animation-iteration-count: 3;
+  }
+  .bot-avatar[data-motion="expressive"][data-mood="working"] {
+    animation: bot-bob 2.6s ease-in-out infinite;
+  }
+}
+
+@keyframes bot-hop {
+  0%,
+  30%,
+  100% {
+    transform: translateY(0);
+  }
+  12% {
+    transform: translateY(-12%);
+  }
+  20% {
+    transform: translateY(0) scale(1.04, 0.96);
+  }
+}
+
+@keyframes bot-pop {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.1);
+  }
+}
+
+@keyframes bot-droop {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0);
+  }
+  40% {
+    transform: translateY(6%) rotate(-4deg);
+  }
+  70% {
+    transform: translateY(4%) rotate(2deg);
+  }
+}
+
+@keyframes bot-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6%);
+  }
+}

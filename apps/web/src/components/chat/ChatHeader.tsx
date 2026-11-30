@@ -1,5 +1,8 @@
 import {
   AuthOrchestrationOperateScope,
+  type BotId,
+  isBotHomeProjectId,
+  mayBeBotHomeThreadId,
   type EnvironmentId,
   type ScopedThreadRef,
   type ThreadId,
@@ -49,6 +52,8 @@ import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
+import { BotIdentityBadge } from "./BotIdentityBadge";
+import { isBotConversationThread } from "../BotConversation.logic";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -57,6 +62,8 @@ interface ChatHeaderProps {
   activeThreadId: ThreadId;
   activeThreadTitle: string;
   activeThreadLinkOrigin?: string | null | undefined;
+  /** The Bot the server linked the thread to: a Home's, a conversation's or a task's. */
+  activeThreadBotId?: BotId | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
   parentThreadLink: { threadId: ThreadId; title: string } | null;
@@ -82,6 +89,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadId,
   activeThreadTitle,
   activeThreadLinkOrigin,
+  activeThreadBotId,
   isServerThread,
   activeProject,
   parentThreadLink,
@@ -269,7 +277,7 @@ export const ChatHeader = memo(function ChatHeader({
       ref={breadcrumbContainerRef}
       className={cn(
         "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
-        rightPanelOpen ? "pr-10" : "pr-24",
+        rightPanelOpen ? "pr-10" : "pr-28",
       )}
       onContextMenu={handleHeaderContextMenu}
     >
@@ -277,7 +285,8 @@ export const ChatHeader = memo(function ChatHeader({
         ariaLabel={gt`Thread breadcrumb`}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
       >
-        {activeProject ? (
+        {/* A Bot's own Home sits in a hidden project; the Bot's badge names it instead. */}
+        {activeProject && !isBotHomeProjectId(activeProject.id) ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">
               <SharedTooltipTrigger
@@ -343,7 +352,7 @@ export const ChatHeader = memo(function ChatHeader({
             </WorkspaceBreadcrumbSeparator>
           </>
         ) : null}
-        <WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
+        <WorkspaceBreadcrumbItem current className="@container/thread-title min-w-10 flex-1 gap-1">
           {renamingTitle !== null ? (
             <input
               autoFocus
@@ -403,6 +412,18 @@ export const ChatHeader = memo(function ChatHeader({
               <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
+          {renamingTitle === null &&
+          isServerThread &&
+          activeProject !== null &&
+          (mayBeBotHomeThreadId(activeThreadId) ||
+            isBotConversationThread({ id: activeThreadId, botId: activeThreadBotId })) ? (
+            <BotIdentityBadge
+              environmentId={activeThreadEnvironmentId}
+              threadId={activeThreadId}
+              projectId={activeProject.id}
+              botId={activeThreadBotId}
+            />
+          ) : null}
           {renamingTitle === null && activeThreadLinkOrigin ? (
             <SharedTooltipTrigger
               render={<Badge variant="info" size="sm" />}
