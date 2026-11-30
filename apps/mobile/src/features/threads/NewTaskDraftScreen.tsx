@@ -101,6 +101,8 @@ import {
 import { idleShareFlagAtom, idleShareImportPhaseAtom } from "./incomingShareImport";
 import { newTaskFlowKey } from "./new-task-flow-state";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
+import { BotAvatar } from "../../components/BotAvatar";
+import { resolveBotAppearance } from "@t3tools/client-runtime/bot-appearance";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { mobilePreferencesAtom } from "../../state/preferences";
@@ -793,8 +795,21 @@ export function NewTaskDraftScreen(props: {
   const headingBreak = headingBefore.trimEnd().lastIndexOf(" ");
   const headingFirstLine = headingBreak < 0 ? headingBefore : headingBefore.slice(0, headingBreak);
   const headingLead = headingBreak < 0 ? "" : headingBefore.slice(headingBreak + 1);
-  const hero = flow.isScratchDraft ? (
+  const conversationBot = flow.botConversation?.bot ?? null;
+  // The Bot is fixed for the draft; only its project can change.
+  const botIdentity =
+    conversationBot === null ? null : (
+      <View className="items-center gap-1" testID="new-task-bot">
+        <BotAvatar appearance={resolveBotAppearance(conversationBot)} size={44} />
+        <Text className="text-center text-sm text-foreground-muted" numberOfLines={1}>
+          {conversationBot.name}
+        </Text>
+      </View>
+    );
+  const startsWithoutProject = flow.isScratchDraft || flow.isBotOwnHomeDraft;
+  const hero = startsWithoutProject ? (
     <View className="items-center gap-2 px-6" testID="new-task-hero">
+      {botIdentity}
       <Text className="text-center text-2xl font-t3-medium tracking-tight text-foreground">
         <T>What should we work on?</T>
       </Text>
@@ -814,6 +829,7 @@ export function NewTaskDraftScreen(props: {
     </View>
   ) : (
     <View className="items-center gap-6 px-6" testID="new-task-hero">
+      {botIdentity}
       <View className="w-full items-center gap-1.5">
         <Text className="text-center text-2xl font-t3-medium tracking-tight text-foreground">
           {headingFirstLine}
@@ -884,7 +900,7 @@ export function NewTaskDraftScreen(props: {
       </NativeScrollEdgeEffectsContext>
     );
 
-  const contextProjectLabel = flow.isScratchDraft
+  const contextProjectLabel = startsWithoutProject
     ? gt`No project`
     : (selectedProjectLabel ?? selectedProject.title);
   const contextControls = (
@@ -1082,7 +1098,12 @@ export function NewTaskDraftScreen(props: {
       <ThreadScreenBinding
         environmentId={selectedProject.environmentId}
         header={
-          <DraftThreadHeader thread={thread} project={selectedProject} cwd={flow.workspaceCwd} />
+          <DraftThreadHeader
+            thread={thread}
+            project={selectedProject}
+            cwd={flow.workspaceCwd}
+            botName={conversationBot?.name ?? null}
+          />
         }
         draftMode={{
           content: heroViewport,
