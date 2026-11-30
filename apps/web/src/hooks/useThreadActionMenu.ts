@@ -11,6 +11,7 @@ import {
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
+  mayBeBotHomeThreadId,
   type ScopedThreadRef,
   type ThreadId,
   type ContextMenuSource,
@@ -40,6 +41,7 @@ import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentSupportsConversationRecovery,
   readThreadShell,
   useProjects,
 } from "../state/entities";
@@ -98,6 +100,7 @@ export function useThreadActionMenu(input: {
     deleteThread,
     markThreadUnread,
     turnThreadIntoProject,
+    startFreshConversation,
   } = useThreadActions();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
@@ -134,6 +137,7 @@ export function useThreadActionMenu(input: {
       snooze: configLoaded,
       pinning: configLoaded,
       titleRegeneration: configLoaded,
+      conversationRecovery: readEnvironmentSupportsConversationRecovery(threadRef.environmentId),
     };
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
@@ -151,7 +155,9 @@ export function useThreadActionMenu(input: {
       canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
       isRegeneratingTitle,
       isRunning: !threadRuntimeCanArchive(thread.runtime),
-      hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
+      // A Bot Home is marked unread on its own, without a finished run.
+      hasCompletedRun:
+        canMarkLatestRunUnread(thread.latestRun) || mayBeBotHomeThreadId(threadRef.threadId),
       supports,
       snoozePresets,
       canShareWithGuest,
@@ -277,6 +283,11 @@ export function useThreadActionMenu(input: {
           if (toast) toastManager.add(toast);
           return;
         }
+        case "fresh-conversation":
+          await reportFailure(m(msg("Failed to start a fresh conversation")), () =>
+            startFreshConversation(threadRef),
+          );
+          return;
         case "mark-unread":
           markThreadUnread(threadRef);
           return;
