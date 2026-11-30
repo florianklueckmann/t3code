@@ -102,6 +102,15 @@ describe("command permissions", () => {
   it.effect.each([
     { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
     { method: WS_METHODS.providerMcpSignInStart, scope: AuthProvidersManageScope },
+    { method: WS_METHODS.mcpConnectionsCreate, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsUpdate, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsRemove, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsRefresh, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsOAuthStart, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsOAuthComplete, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsOAuthCancel, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.mcpConnectionsOAuthDisconnect, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.botsSetMcpGrants, scope: AuthSettingsWriteScope },
   ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;
@@ -148,22 +157,30 @@ describe("command permissions", () => {
     }),
   );
 
-  it.effect.each([WS_METHODS.scheduledTasksDelete])(
-    "uses the target grant for both availability and execution of %s",
-    (method) =>
-      Effect.gen(function* () {
-        const registry = yield* setup;
-        const permissions = createCommandPermissions(runtime, method);
-        registry.set(sessions(env), AsyncResult.success(grant(true)));
-        expect(registry.get(permissions.permissionAtom(env))).toBe(true);
-        expect(permissions.permissionAtom(env)).toBe(permissions.permissionAtom(env));
-        yield* permissions.authorize(registry, env);
-        registry.set(sessions(other), AsyncResult.success(grant(false)));
-        expect(registry.get(permissions.permissionAtom(other))).toBe(false);
-        const denied = yield* permissions.authorize(registry, other).pipe(Effect.flip);
-        expect(denied._tag).toBe("EnvironmentAuthorizationError");
-      }),
+  it.effect.each([
+    WS_METHODS.scheduledTasksDelete,
+    WS_METHODS.botsSaveContinuation,
+    WS_METHODS.botsOpenHome,
+    WS_METHODS.botsRemoveHome,
+    WS_METHODS.botsConfigureMaintenance,
+    WS_METHODS.botsRunMaintenance,
+    WS_METHODS.botsConfigureHomeCheck,
+    WS_METHODS.botsConfigureFailureDiagnosis,
+  ])("uses the target grant for both availability and execution of %s", (method) =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const permissions = createCommandPermissions(runtime, method);
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      expect(registry.get(permissions.permissionAtom(env))).toBe(true);
+      expect(permissions.permissionAtom(env)).toBe(permissions.permissionAtom(env));
+      yield* permissions.authorize(registry, env);
+      registry.set(sessions(other), AsyncResult.success(grant(false)));
+      expect(registry.get(permissions.permissionAtom(other))).toBe(false);
+      const denied = yield* permissions.authorize(registry, other).pipe(Effect.flip);
+      expect(denied._tag).toBe("EnvironmentAuthorizationError");
+    }),
   );
+
   it.effect("saving workflow definitions takes more than operating threads", () =>
     Effect.gen(function* () {
       const registry = yield* setup;

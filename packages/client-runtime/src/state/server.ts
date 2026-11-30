@@ -95,8 +95,10 @@ import {
 import { mFallback, msg, select, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import { bumpMcpGatewayRevision, mcpGatewayRevision } from "./mcpGatewayRevision.ts";
+import { createServerForkAtoms } from "./serverFork.ts";
 
 export type { ServerConfigProjection } from "./serverConfigProjection.ts";
+export type { WorkThreadChanges, WorkThreadWatch } from "./serverFork.ts";
 
 export function diagnosticsHistorySinceTimestamp(
   previous: Option.Option<{
@@ -1958,6 +1960,12 @@ export function createServerEnvironmentAtoms<R, E>(
 
   return {
     configValueAtom,
+    ...createServerForkAtoms(runtime, {
+      configValueAtom,
+      settingsValueAtom,
+      configScheduler,
+      configConcurrency,
+    }),
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:run-storage-cleanup",
       tag: WS_METHODS.serverRunStorageCleanup,
