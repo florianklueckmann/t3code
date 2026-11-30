@@ -42,6 +42,8 @@ import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as BotProviderSupport from "../bots/BotProviderSupport.ts";
+import * as BotTurnContext from "../bots/BotTurnContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -658,8 +660,14 @@ export interface RunExecutionServiceV2StartRootRunInput {
   >;
   readonly relatedThreadIds?: ReadonlyArray<ThreadId>;
   readonly relatedProviderThreadIds?: ReadonlyArray<ProviderThreadId>;
-  readonly shouldStartProviderTurn?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  readonly shouldStartProviderTurn?: (options?: {
+    readonly checkInterruptRequest?: boolean;
+  }) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  /** Runs when the root turn ends but `shouldFinalizeRun` refuses the write. */
+  readonly settleStoppedProviderThread?: (
+    status: OrchestrationV2ProviderThread["status"],
+  ) => Effect.Effect<void>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
   readonly hasWorkspaceMoved?: () => Effect.Effect<boolean, never>;
@@ -722,6 +730,7 @@ export const layer: Layer.Layer<
   | ProviderEventIngestor.ProviderEventIngestorV2
   | ServerSettings.ServerSettingsService
   | McpAppModelContext.McpAppModelContext
+  | BotTurnContext.BotTurnContext
   | PreviewAgentActivity.PreviewAgentActivity
   | TurnItemPositionStore.TurnItemPositionStoreV2
   | ThreadCommandExecutor.ThreadCommandExecutor
@@ -735,6 +744,7 @@ export const layer: Layer.Layer<
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const botTurnContext = yield* BotTurnContext.BotTurnContext;
     const previewAgentActivity = yield* PreviewAgentActivity.PreviewAgentActivity;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
@@ -749,6 +759,9 @@ export const layer: Layer.Layer<
         readonly providerThread: OrchestrationV2ProviderThread;
         readonly attempt: OrchestrationV2RunAttempt;
         readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
+        readonly settleStoppedProviderThread?: (
+          status: OrchestrationV2ProviderThread["status"],
+        ) => Effect.Effect<void>;
         readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
         readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
         readonly openRunOwnedSubagents?: OpenRunOwnedSubagentProjection;
@@ -830,6 +843,11 @@ export const layer: Layer.Layer<
               events: earlyEvents,
             });
             yield* input.refreshAfterTurn;
+          }
+          if (input.settleStoppedProviderThread !== undefined) {
+            yield* input.settleStoppedProviderThread(
+              finalProviderThreadStatus(input.terminal.threadDisposition),
+            );
           }
           return false;
         }
@@ -1345,6 +1363,9 @@ export const layer: Layer.Layer<
                   ? {}
                   : {
                       shouldFinalizeRun: input.shouldFinalizeRun,
+                      ...(input.settleStoppedProviderThread === undefined
+                        ? {}
+                        : { settleStoppedProviderThread: input.settleStoppedProviderThread }),
                       // Stop may commit between the ownership read and this
                       // terminal write. Gate the events and checkpoint together.
                       writeIfRunCurrent: {
@@ -2214,12 +2235,21 @@ export const layer: Layer.Layer<
                       )
                     : [];
                   let nextRetryWarningAt = completedAt;
+                  const settleStopped = input.settleStoppedProviderThread;
                   yield* writeFinalRunEvents({
                     run: input.run,
                     rootNode: input.rootNode,
                     checkpointScope: input.checkpointScope,
                     providerThread,
                     attempt: input.attempt,
+                    // A steer superseded this attempt: its lost session still settles the thread,
+                    // unless another provider thread became current: the write would select it again.
+                    ...(input.shouldFinalizeRun === undefined || settleStopped === undefined
+                      ? {}
+                      : {
+                          shouldFinalizeRun: input.shouldFinalizeRun,
+                          settleStoppedProviderThread: settleStopped,
+                        }),
                     writeIfRunCurrent: {
                       activeAttemptId: input.attempt.id,
                       expectedStatus: "running",
@@ -2302,6 +2332,23 @@ export const layer: Layer.Layer<
           mcpAppModelContext,
           input.run.threadId,
         );
+        // A Bot conversation never runs without its instructions: a failed
+        // read, an inactive Bot or a provider that cannot carry them fails the turn.
+        const botContext = yield* Effect.exit(botTurnContext.forThread(input.run.threadId));
+        // The adapter adds the granted accounts, from what it actually loaded for the turn.
+        const activeBot =
+          Exit.isSuccess(botContext) && botContext.value._tag === "active"
+            ? botContext.value
+            : undefined;
+        const applicationInstructions = activeBot?.instructions;
+        const botBlock = Exit.isFailure(botContext)
+          ? "Failed to read this Bot conversation's instructions."
+          : botContext.value._tag === "inactive"
+            ? botContext.value.message
+            : applicationInstructions !== undefined &&
+                !BotProviderSupport.isBotDriver(input.providerThread.driver)
+              ? `${BotProviderSupport.BOT_DRIVERS_MESSAGE} Switch this conversation to a Codex, Claude or Pi model.`
+              : undefined;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2319,10 +2366,30 @@ export const layer: Layer.Layer<
           attemptId: input.attemptId,
           rootNodeId: input.rootNode.id,
           providerThread: input.providerThread,
+          shouldStartProviderTurn: Effect.fn("RunExecutionService.shouldStartProviderTurn")(
+            function* () {
+              if (
+                input.shouldStartProviderTurn !== undefined &&
+                !(yield* input.shouldStartProviderTurn({ checkInterruptRequest: true }))
+              )
+                return false;
+              return (
+                input.hasUnpairedRunInterruptRequest === undefined ||
+                !(yield* input.hasUnpairedRunInterruptRequest())
+              );
+            },
+            Effect.orElseSucceed(() => false),
+          ),
           message: input.message,
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),
+          ...(activeBot === undefined
+            ? {}
+            : {
+                applicationInstructions: activeBot.instructions,
+                applicationInstructionParts: activeBot.instructionParts,
+              }),
         };
         // Check after the context read: ingestion can settle the run while
         // it awaits. A failed ownership read fails the start below.
@@ -2340,51 +2407,64 @@ export const layer: Layer.Layer<
           input.message.text.trim().toLowerCase() === "/compact";
         const { message: _message, ...resumeInput } = turnInput;
         const startTurn =
-          input.resume === true
-            ? (input.session.resumeTurn?.({ ...resumeInput, messageId: input.message.messageId }) ??
-              Effect.fail(
+          botBlock !== undefined
+            ? Effect.fail(
                 new ProviderAdapter.ProviderAdapterTurnStartError({
-                  driver: input.session.driver,
+                  driver: input.providerThread.driver,
                   threadId: input.run.threadId,
                   providerThreadId: input.providerThread.id,
                   runId: input.run.id,
-                  cause: new ProviderAdapter.ProviderResumeUnsupportedError({
-                    driver: input.session.driver,
-                    providerThreadId: input.providerThread.id,
-                  }),
+                  cause: botBlock,
                 }),
-              ))
-            : compact
-              ? (input.session.compactThread?.(turnInput) ??
+              )
+            : input.resume === true
+              ? (input.session.resumeTurn?.({
+                  ...resumeInput,
+                  messageId: input.message.messageId,
+                }) ??
                 Effect.fail(
                   new ProviderAdapter.ProviderAdapterTurnStartError({
                     driver: input.session.driver,
                     threadId: input.run.threadId,
                     providerThreadId: input.providerThread.id,
                     runId: input.run.id,
-                    cause: new ProviderAdapter.ProviderCompactionUnsupportedError({
+                    cause: new ProviderAdapter.ProviderResumeUnsupportedError({
                       driver: input.session.driver,
                       providerThreadId: input.providerThread.id,
                     }),
                   }),
                 ))
-              : input.session
-                  .startTurn(turnInput)
-                  .pipe(
-                    Effect.catch((error) =>
-                      input.recoverLostNativeSession === undefined
-                        ? Effect.fail(error)
-                        : input
-                            .recoverLostNativeSession(turnInput, error)
-                            .pipe(
-                              Effect.flatMap((recovered) =>
-                                recovered === undefined
-                                  ? Effect.fail(error)
-                                  : Ref.set(latestProviderThread, recovered),
+              : compact
+                ? (input.session.compactThread?.(turnInput) ??
+                  Effect.fail(
+                    new ProviderAdapter.ProviderAdapterTurnStartError({
+                      driver: input.session.driver,
+                      threadId: input.run.threadId,
+                      providerThreadId: input.providerThread.id,
+                      runId: input.run.id,
+                      cause: new ProviderAdapter.ProviderCompactionUnsupportedError({
+                        driver: input.session.driver,
+                        providerThreadId: input.providerThread.id,
+                      }),
+                    }),
+                  ))
+                : input.session
+                    .startTurn(turnInput)
+                    .pipe(
+                      Effect.catch((error) =>
+                        input.recoverLostNativeSession === undefined
+                          ? Effect.fail(error)
+                          : input
+                              .recoverLostNativeSession(turnInput, error)
+                              .pipe(
+                                Effect.flatMap((recovered) =>
+                                  recovered === undefined
+                                    ? Effect.fail(error)
+                                    : Ref.set(latestProviderThread, recovered),
+                                ),
                               ),
-                            ),
-                    ),
-                  );
+                      ),
+                    );
         yield* Effect.andThen(shouldStart, startTurn).pipe(
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
@@ -2420,6 +2500,8 @@ export const layer: Layer.Layer<
                           terminal: makeFailedTerminalEvent(
                             makeProviderFailure({
                               cause: Cause.squash(cause),
+                              // Curated provider messages would hide why a Bot turn was refused.
+                              ...(botBlock === undefined ? {} : { message: botBlock }),
                               class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
                             }),
                             latestItemOrdinal + 1,

@@ -18,6 +18,7 @@ import {
   type ChatAttachment,
   CommandId,
   DEFAULT_SERVER_SETTINGS,
+  BotId,
   EnvironmentId,
   GitCommandError,
   MessageId,
@@ -326,6 +327,7 @@ function makeHarness(options: HarnessOptions = {}) {
               trackedFolders: [],
               pinnedAt: null,
               archivedAt: null,
+              area: null,
               createdAt: project.createdAt,
               updatedAt: project.updatedAt,
               deletedAt: project.deletedAt,
@@ -533,48 +535,59 @@ it.effect(
   },
 );
 
-it.effect("leaves delegated tasks and workflow agent steps out of the top-level list", () => {
-  const harness = makeHarness();
-  return Effect.gen(function* () {
-    const launches = yield* ThreadLaunch.ThreadLaunchService;
-    const threads = yield* ThreadManagement.ThreadManagementService;
-    yield* launches.launch(
-      launchInput({ command: "command:top-level", thread: "thread:top-level" }),
-    );
-    const delegated = yield* launches.launch({
-      ...launchInput({ command: "command:delegated", thread: "thread:delegated" }),
-      createdBy: "agent",
-      creationSource: "mcp",
-      linkOrigin: { sessionId: "mcp-session:linked", label: "Linked laptop" },
-      delegatedFrom: {
+it.effect(
+  "leaves delegated tasks, with their Bot, and workflow agent steps out of the top level",
+  () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      yield* launches.launch(
+        launchInput({ command: "command:top-level", thread: "thread:top-level" }),
+      );
+      const botOrigin = {
         environmentId: EnvironmentId.make("environment:linked"),
-        threadId: ThreadId.make("thread:remote-parent"),
-        title: "Remote parent",
-      },
-    });
-    const workflowStep = yield* launches.launch({
-      ...launchInput({ command: "command:workflow-step", thread: "thread:workflow-step" }),
-      createdBy: "system",
-      creationSource: "server",
-      workflowRun: {
-        environmentId: EnvironmentId.make("environment:local"),
-        runId: "run:1",
-        workflow: "review",
-        step: "agent",
-      },
-    });
-    const listed = yield* threads.listProjectThreads({ projectId, includeSubagents: false });
-    assert.deepEqual(
-      listed.map((thread) => thread.id),
-      [ThreadId.make("thread:top-level")],
-    );
-    const all = yield* threads.listProjectThreads({ projectId, includeSubagents: true });
-    assert.includeMembers(
-      all.map((thread) => thread.id),
-      [delegated.threadId, workflowStep.threadId],
-    );
-  }).pipe(Effect.provide(harness.layer));
-});
+        botId: BotId.make("researcher"),
+        botName: "Researcher",
+      };
+      const delegated = yield* launches.launch({
+        ...launchInput({ command: "command:delegated", thread: "thread:delegated" }),
+        createdBy: "agent",
+        creationSource: "mcp",
+        linkOrigin: { sessionId: "mcp-session:linked", label: "Linked laptop" },
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("environment:linked"),
+          threadId: ThreadId.make("thread:remote-parent"),
+          title: "Remote parent",
+        },
+        botOrigin,
+      });
+      const workflowStep = yield* launches.launch({
+        ...launchInput({ command: "command:workflow-step", thread: "thread:workflow-step" }),
+        createdBy: "system",
+        creationSource: "server",
+        workflowRun: {
+          environmentId: EnvironmentId.make("environment:local"),
+          runId: "run:1",
+          workflow: "review",
+          step: "agent",
+        },
+      });
+      const record = yield* threads.getThreadRecords(delegated.threadId, []);
+      assert.deepEqual(record.thread.botOrigin, botOrigin);
+      const listed = yield* threads.listProjectThreads({ projectId, includeSubagents: false });
+      assert.deepEqual(
+        listed.map((thread) => thread.id),
+        [ThreadId.make("thread:top-level")],
+      );
+      const all = yield* threads.listProjectThreads({ projectId, includeSubagents: true });
+      assert.includeMembers(
+        all.map((thread) => thread.id),
+        [delegated.threadId, workflowStep.threadId],
+      );
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
 
 it.effect("runs a thread-bound automation on the provider the thread uses now", () => {
   const harness = makeHarness({ adapters: [adapter, claudeAdapter] });
@@ -4316,6 +4329,68 @@ it.effect("shows an async setup as done while the agent still waits for its bran
       yield* Deferred.succeed(allowBranchName, undefined);
     }).pipe(Effect.provide(harness.layer));
   }),
+);
+
+it.effect.each([0, 1])(
+  "starts the agent only after an awaited async setup exits 0, here %s",
+  (exitCode) =>
+    Effect.gen(function* () {
+      const completion = yield* Deferred.make<{ exitCode: number | null; durationMs: number }>();
+      const harness = makeHarness({
+        runSetup: () =>
+          Effect.succeed({
+            status: "started" as const,
+            async: true,
+            scriptId: "setup",
+            scriptName: "Setup",
+            scriptCommand: "vp install",
+            terminalId: "setup",
+            cwd: "/repo-worktrees/pooled",
+            completion: Deferred.await(completion),
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const launched = yield* launches.launch({
+          ...launchInput({
+            command: `command:launch:awaited-${exitCode}`,
+            thread: `thread:launch:awaited-${exitCode}`,
+            message: "Start after setup",
+            workspace: {
+              type: "existing_worktree",
+              worktreePath: "/repo-worktrees/pooled",
+              branch: "bot/pooled",
+            },
+          }),
+          setupScript: "await",
+        });
+        yield* tracker.stream(launched.threadId).pipe(
+          Stream.filter(
+            (snapshot) =>
+              snapshot?.stages.some(
+                (stage) => stage.id === "setup-script" && stage.status === "running",
+              ) === true,
+          ),
+          Stream.runHead,
+        );
+        assert.equal(
+          (yield* threads.getThreadProjection(launched.threadId)).runs[0]?.status,
+          "preparing",
+        );
+        yield* Deferred.succeed(completion, { exitCode, durationMs: 1 });
+        const settled = yield* tracker.stream(launched.threadId).pipe(
+          Stream.filter((snapshot) => snapshot !== null && snapshot.phase !== "running"),
+          Stream.runHead,
+        );
+        assert.equal(Option.getOrNull(settled)?.phase, exitCode === 0 ? "done" : "failed");
+        assert.equal(
+          (yield* threads.getThreadProjection(launched.threadId)).runs[0]?.status,
+          exitCode === 0 ? "starting" : "failed",
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }),
 );
 
 it.effect.each(["origin/master", ":/initial"])(
