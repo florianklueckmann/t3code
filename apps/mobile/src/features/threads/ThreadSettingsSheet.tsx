@@ -67,6 +67,7 @@ import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import {
+  buildHiddenModelManagementGroups,
   buildModelOptions,
   groupByProvider,
   serverConfigForCwd,
@@ -111,9 +112,11 @@ import {
 import { useSearchToolbarInset } from "../../components/ui/useBarInset";
 import type { AppBarSearch } from "../../components/ui/AppBar";
 import { ModelRow, ChoiceRow } from "./ThreadSettingsRows";
+import { useWorkThreadChanges } from "../bots/useWorkThreadBot";
 import {
   compatibleRuntimeModeForChoices,
   runtimeModeChoicesForSupportedModes,
+  taskRuntimeModeChoices,
   withManagedRuntimeModeLimits,
   withProviderRuntimeModeLimits,
   type RuntimeModeChoice,
@@ -128,6 +131,7 @@ import {
 } from "./thread-settings-sheet-state";
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import type { MessageResolver } from "../../i18n/messages";
+import type { WorkThreadChanges } from "@t3tools/client-runtime/state/server";
 
 const PRIMARY_PROVIDER_DRIVERS: ReadonlySet<string> = new Set([
   "claudeAgent",
@@ -297,6 +301,8 @@ type ThreadSettingsSessionProps = {
   readonly providerInstanceId?: ProviderInstanceId;
   readonly lockedProviderInstanceId?: ProviderInstanceId;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
+  /** The caller's restriction on `providerGroups`, kept when hidden models are revealed. */
+  readonly isModelOptionEligible?: (option: ModelOption) => boolean;
   readonly selectedModel: ModelSelection | null;
   readonly prompt: string;
   readonly onPromptChange: (prompt: string) => void;
@@ -305,8 +311,13 @@ type ThreadSettingsSessionProps = {
   readonly restoreSelection?: (selection: ModelSelection) => ModelSelection;
   readonly optionDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
-  readonly runtimeMode: RuntimeMode;
-  readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  /** Omitted when the target has no runtime mode of its own, which hides the Runtime row. */
+  readonly runtime?: {
+    readonly mode: RuntimeMode;
+    readonly onUpdate: (mode: RuntimeMode) => void;
+    /** A Bot task's No changes or not-yet-known permission, which replaces the choices. */
+    readonly changes?: WorkThreadChanges;
+  };
 };
 
 /** The composer draft the sheet edits: the thread's own, or a queued message being edited. */
@@ -327,9 +338,9 @@ type ThreadSettingsSessionValue = {
   readonly pendingHiddenKeys: ReadonlySet<string>;
   readonly manageHidden: boolean;
   readonly setManageHidden: (value: boolean) => void;
-  readonly runtimeMode: RuntimeMode;
+  readonly runtimeMode: RuntimeMode | undefined;
   readonly runtimeModeChoices: ReadonlyArray<RuntimeModeChoice>;
-  readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  readonly onUpdateRuntimeMode: ((mode: RuntimeMode) => void) | undefined;
   readonly displayedDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly promptTraits: ReturnType<typeof getPromptControlledTraits>;
   readonly displayedModelSelection: ModelSelection | null;
@@ -376,15 +387,13 @@ function ThreadSettingsSessionProvider(
   const [pendingHiddenKeys, setPendingHiddenKeys] = useState<ReadonlySet<string>>(() => new Set());
   const providerGroups =
     manageHidden && config
-      ? groupByProvider(
-          buildModelOptions(
-            serverConfigForCwd(config, props.cwd),
-            props.selectedModel,
-            props.lockedProviderInstanceId,
-            props.projectId,
-            true,
-          ),
-        )
+      ? buildHiddenModelManagementGroups({
+          config: serverConfigForCwd(config, props.cwd),
+          selectedModel: props.selectedModel,
+          lockedProviderInstanceId: props.lockedProviderInstanceId,
+          projectId: props.projectId,
+          isEligible: props.isModelOptionEligible,
+        })
       : props.providerGroups;
   const legacyFavorites = AsyncResult.isSuccess(preferences)
     ? (preferences.value.modelFavorites ?? EMPTY_MODEL_FAVORITES)
@@ -537,19 +546,21 @@ function ThreadSettingsSessionProvider(
         })
       : null,
   ).data?.limits;
-  const runtimeModeChoices = withProviderRuntimeModeLimits(
-    withManagedRuntimeModeLimits(
-      runtimeModeChoicesForSupportedModes(displayedModel?.supportedRuntimeModes),
-      [config?.managedPolicy],
-      messages,
-    ),
-    runtimeModeLimits,
-    messages,
-  );
-  const compatibleRuntimeMode = compatibleRuntimeModeForChoices(
-    props.runtimeMode,
-    runtimeModeChoices,
-  );
+  const runtimeModeChoices =
+    props.runtime?.changes != null
+      ? taskRuntimeModeChoices(props.runtime.mode, props.runtime.changes, messages)
+      : withProviderRuntimeModeLimits(
+          withManagedRuntimeModeLimits(
+            runtimeModeChoicesForSupportedModes(displayedModel?.supportedRuntimeModes),
+            [config?.managedPolicy],
+            messages,
+          ),
+          runtimeModeLimits,
+          messages,
+        );
+  const compatibleRuntimeMode = props.runtime
+    ? compatibleRuntimeModeForChoices(props.runtime.mode, runtimeModeChoices)
+    : undefined;
 
   const hasLegacyModels = props.providerGroups.some((group) =>
     group.models.some((model) => model.isLegacy),
@@ -620,7 +631,7 @@ function ThreadSettingsSessionProvider(
     pendingHiddenKeys,
     runtimeMode: compatibleRuntimeMode,
     runtimeModeChoices,
-    onUpdateRuntimeMode: props.onUpdateRuntimeMode,
+    onUpdateRuntimeMode: props.runtime?.onUpdate,
     displayedDescriptors,
     promptTraits,
     displayedModelSelection: props.selectedModel,
@@ -1013,18 +1024,23 @@ function ThreadSettingsOptionsItem(props: {
         .get(session.environmentId)
         ?.providers.find((provider) => provider.instanceId === session.providerInstanceId) ?? null)
     : null;
+  const showsRuntime = session.onUpdateRuntimeMode !== undefined;
+  const showsOptions = showsRuntime || session.displayedDescriptors.length > 0;
 
   return (
     <View style={{ paddingBottom: insets.bottom + props.bottomInset + 12 }}>
       <ChatGptSharingStatus provider={selectedProvider} />
-      <Text className="px-5 pb-2 pt-2 text-sm font-t3-medium text-foreground-muted">
-        <T>Options</T>
-      </Text>
+      {showsOptions ? (
+        <Text className="px-5 pb-2 pt-2 text-sm font-t3-medium text-foreground-muted">
+          <T>Options</T>
+        </Text>
+      ) : null}
       <Animated.View
         className="mx-4 overflow-hidden rounded-2xl bg-grouped-card"
         layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
       >
-        {session.displayedDescriptors.map((descriptor) => {
+        {session.displayedDescriptors.map((descriptor, index) => {
+          const isLast = !showsRuntime && index === session.displayedDescriptors.length - 1;
           if (descriptor.type === "select") {
             return (
               <Animated.View
@@ -1036,6 +1052,7 @@ function ThreadSettingsOptionsItem(props: {
                 layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
               >
                 <DisclosureRow
+                  isLast={isLast}
                   label={descriptor.label}
                   value={
                     session.promptTraits.ultrathinkPromptControlled &&
@@ -1060,6 +1077,7 @@ function ThreadSettingsOptionsItem(props: {
               layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
             >
               <SwitchRow
+                isLast={isLast}
                 label={descriptor.label}
                 value={descriptor.currentValue ?? false}
                 onValueChange={(value) => session.applyOptionChange(descriptor.id, value)}
@@ -1067,19 +1085,21 @@ function ThreadSettingsOptionsItem(props: {
             </Animated.View>
           );
         })}
-        <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
-          <DisclosureRow
-            isLast
-            label={gt({ context: "agent permission mode setting" })`Runtime`}
-            value={(() => {
-              const label = session.runtimeModeChoices.find(
-                (choice) => choice.mode === session.runtimeMode,
-              )?.label;
-              return label === undefined ? undefined : m(label);
-            })()}
-            onPress={() => props.onOpenSubmenu({ kind: "runtime" })}
-          />
-        </Animated.View>
+        {showsRuntime ? (
+          <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
+            <DisclosureRow
+              isLast
+              label={gt({ context: "agent permission mode setting" })`Runtime`}
+              value={(() => {
+                const label = session.runtimeModeChoices.find(
+                  (choice) => choice.mode === session.runtimeMode,
+                )?.label;
+                return label === undefined ? undefined : m(label);
+              })()}
+              onPress={() => props.onOpenSubmenu({ kind: "runtime" })}
+            />
+          </Animated.View>
+        ) : null}
       </Animated.View>
 
       <Text className="px-5 pb-2 pt-7 text-sm font-t3-medium text-foreground-muted">
@@ -1271,7 +1291,7 @@ function ThreadSettingsChoiceContent(props: {
             selected: choice.mode === session.runtimeMode,
             onPress: () => {
               void Haptics.selectionAsync();
-              session.onUpdateRuntimeMode(choice.mode);
+              session.onUpdateRuntimeMode?.(choice.mode);
               props.onSelected();
             },
           })),
@@ -1536,6 +1556,10 @@ export function ExistingThreadSettingsRouteScreen({
   const draftSettings = useComposerDraftSettings(draftKey);
   const threadDraftSettings = useComposerDraftSettings(threadKey);
   const prompt = useComposerDraft(draftKey).text;
+  const taskChanges = useWorkThreadChanges({
+    environmentId: route.params.environmentId,
+    id: route.params.threadId,
+  });
 
   if (!selectedThread) {
     return <View className="flex-1 bg-sheet" />;
@@ -1596,8 +1620,11 @@ export function ExistingThreadSettingsRouteScreen({
         rememberModelOptions(modelSelection.instanceId, modelSelection.model, options ?? []);
         updateModelSelection({ ...modelSelection, options });
       }}
-      runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
-      onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
+      runtime={{
+        mode: threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode,
+        onUpdate: (runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode }),
+        changes: taskChanges,
+      }}
       onClose={() => navigation.goBack()}
     />
   );
@@ -1626,8 +1653,7 @@ export function NewTaskThreadSettingsRouteScreen() {
       restoreSelection={withRememberedModelOptions}
       optionDescriptors={optionDescriptors}
       onUpdateOptionSelections={flow.setSelectedModelOptions}
-      runtimeMode={flow.runtimeMode}
-      onUpdateRuntimeMode={flow.setRuntimeMode}
+      runtime={{ mode: flow.runtimeMode, onUpdate: flow.setRuntimeMode }}
       onClose={() => navigation.goBack()}
     />
   );

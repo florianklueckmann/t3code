@@ -75,6 +75,7 @@ import { ThreadGuestShareSheet } from "./features/threads/ThreadGuestShareSheet"
 import { ThreadWorkspaceSheet } from "./features/threads/ThreadWorkspaceSheet";
 import { ThreadHandoffSheet } from "./features/threads/ThreadHandoffSheet";
 import { ThreadBackgroundWorkSheet } from "./features/threads/ThreadBackgroundWorkSheet";
+import { BotLearningEntrySheet } from "./features/threads/BotLearningEntrySheet";
 import { ThreadQueueSheet } from "./features/threads/ThreadQueueControl";
 import {
   FullscreenThreadRouteScreen,
@@ -134,6 +135,19 @@ import {
   ScheduledTaskBranchPickerRouteScreen,
   ScheduledTaskThreadPickerRouteScreen,
 } from "./features/settings/ScheduledTaskPickerScreens";
+import {
+  BotModelPickerRouteScreen,
+  SettingsBotEditRouteScreen,
+  SettingsBotNewRouteScreen,
+  SettingsBotsRouteScreen,
+} from "./features/settings/SettingsBotsRouteScreen";
+import {
+  SettingsMcpConnectionEditRouteScreen,
+  SettingsMcpConnectionsRouteScreen,
+} from "./features/settings/SettingsMcpConnectionsRouteScreen";
+import { BotLookRouteScreen } from "./features/settings/BotLookRouteScreen";
+import { SettingsBotNotesRouteScreen } from "./features/settings/SettingsBotNotesRouteScreen";
+import { SettingsBotRoutineRouteScreen } from "./features/settings/SettingsBotRoutineRouteScreen";
 import { SettingsKeyboardRouteScreen } from "./features/settings/SettingsKeyboardRouteScreen";
 import { SettingsLegalRouteScreen } from "./features/settings/SettingsLegalRouteScreen";
 import { SettingsVoiceRouteScreen } from "./features/settings/SettingsVoiceRouteScreen";
@@ -153,7 +167,7 @@ import { SettingsNotificationsRouteScreen } from "./features/settings/SettingsNo
 import { SettingsRouteScreen } from "./features/settings/SettingsRouteScreen";
 import { SettingsLabsRouteScreen } from "./features/settings/ThreadSettingsSections";
 import { SettingsEnvironmentFilterProvider } from "./features/settings/settings-environment-filter";
-import { openSettings, settingsOpenIn } from "./features/settings/settings-navigation";
+import { openSettings } from "./features/settings/settings-navigation";
 import { DEFAULT_SETTINGS_PAGE } from "./features/layout/workspace/workspace-tab-navigation";
 import {
   isWorkspaceOverlayRoute,
@@ -207,6 +221,14 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsScheduledTaskEdit: msg("Edit scheduled task"),
   SettingsScheduledTaskBranch: msg("Base branch"),
   SettingsScheduledTaskThread: msg("Destination"),
+  SettingsBots: msg("Bots"),
+  SettingsMcpConnections: msg("MCP connections"),
+  SettingsMcpConnectionEdit: msg("MCP connection"),
+  SettingsBotNew: msg("New Bot"),
+  SettingsBotEdit: msg("Edit Bot"),
+  SettingsBotRoutine: msg({ context: "noun, settings page of a Bot's routine" })`Routine`,
+  SettingsBotNotes: msg("Working notes"),
+  SettingsBotLook: msg({ context: "noun, settings page of a Bot's appearance" })`Look`,
   SettingsClientStorage: msg("Client Storage"),
   SettingsDiagnostics: msg("Diagnostics"),
   SettingsUsageAccount: msg("Account"),
@@ -411,6 +433,44 @@ const SETTINGS_SCREENS = {
     screen: ScheduledTaskModelPickerRouteScreen,
     options: THREAD_SETTINGS_ROUTE,
   }),
+  SettingsBots: createNativeStackScreen({
+    screen: SettingsBotsRouteScreen,
+    linking: "settings/bots",
+    options: settingsPage(),
+  }),
+  SettingsMcpConnections: createNativeStackScreen({
+    screen: SettingsMcpConnectionsRouteScreen,
+    linking: "settings/mcp-connections",
+    options: settingsPage(),
+  }),
+  SettingsMcpConnectionEdit: createNativeStackScreen({
+    screen: SettingsMcpConnectionEditRouteScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotNew: createNativeStackScreen({
+    screen: SettingsBotNewRouteScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotEdit: createNativeStackScreen({
+    screen: SettingsBotEditRouteScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotRoutine: createNativeStackScreen({
+    screen: SettingsBotRoutineRouteScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotNotes: createNativeStackScreen({
+    screen: SettingsBotNotesRouteScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotModel: createNativeStackScreen({
+    screen: BotModelPickerRouteScreen,
+    options: THREAD_SETTINGS_ROUTE,
+  }),
+  SettingsBotLook: createNativeStackScreen({
+    screen: BotLookRouteScreen,
+    options: settingsPage(),
+  }),
   SettingsClientStorage: createNativeStackScreen({
     screen: SettingsClientStorageRouteScreen,
     linking: "settings/client-storage",
@@ -483,11 +543,11 @@ function RootStackLayout(props: {
 }) {
   const pathname = rootPathnameFromState(props.state);
   const workspaceLocation = workspaceLocationFromState(props.state);
-  const settingsOpen = settingsOpenIn(
-    props.state.routes
-      .slice(0, props.state.index + 1)
-      .filter((route) => !isWorkspaceOverlayRoute(route.name)),
-  );
+  // A thread opened from a Settings page covers Settings without closing it, so Back finds the
+  // Settings filter as it was.
+  const settingsInStack = props.state.routes
+    .slice(0, props.state.index + 1)
+    .some((route) => route.name === "Settings");
   // The flow follows the draft route even while a pushed Thread covers it, so
   // its state lives exactly as long as the route.
   const draftRoute = props.state.routes.findLast(isDraftThreadRoute);
@@ -509,7 +569,7 @@ function RootStackLayout(props: {
     >
       <HardwareKeyboardCommandProvider pathname={pathname}>
         <ShowcaseReadyMarker />
-        <SettingsEnvironmentFilterProvider open={settingsOpen}>
+        <SettingsEnvironmentFilterProvider open={settingsInStack}>
           <WorkspaceConnectionStatusProvider>
             <AndroidWorkspaceTabsProvider state={props.state}>
               <AdaptiveWorkspaceLayout
@@ -829,6 +889,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadGuestShare: createNativeStackScreen({
       screen: ThreadGuestShareSheet,
       options: sheetRoute({ detent: 0.5 }),
+    }),
+    BotLearningEntry: createNativeStackScreen({
+      screen: BotLearningEntrySheet,
+      options: sheetRoute({ detent: 0.75, android: "fullScreen" }),
     }),
     ThreadWorkspaceFolder: createNativeStackScreen({
       screen: ThreadWorkspaceFolderRoute,
