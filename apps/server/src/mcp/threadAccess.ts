@@ -3,6 +3,7 @@ import type {
   ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
 import {
+  type BotId,
   CommandId,
   type EnvironmentId,
   isRuntimeModeAbove,
@@ -11,6 +12,8 @@ import {
   type ProviderInstanceId,
   type ProviderInteractionMode,
   type RuntimeMode,
+  type ScheduledTaskId,
+  ScheduledTaskError,
   ThreadId,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
@@ -23,8 +26,11 @@ import {
 import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
+import type * as BotService from "../bots/BotService.ts";
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
+import type * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
@@ -300,4 +306,101 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
 export const newCommandId = Effect.fn("mcp.newCommandId")(function* () {
   const random = yield* SecureRandom.SecureRandom;
   return CommandId.make(`mcp:${yield* random.uuidV4()}`);
+});
+
+const ownerOfThread = (bots: BotService.BotService["Service"], threadId: ThreadId) =>
+  bots
+    .writeOwnerOfThread(threadId)
+    .pipe(
+      Effect.mapError(
+        (error) => new OrchestratorMcpFailure({ code: "invalid_request", message: error.message }),
+      ),
+    );
+
+interface ScheduledTaskOwners {
+  readonly bots: BotService.BotService["Service"];
+  readonly scheduledTasks: ScheduledTaskService.ScheduledTaskService["Service"];
+}
+
+const creatorOwnerOf = Effect.fn("mcp.creatorOwnerOf")(function* (
+  services: ScheduledTaskOwners,
+  id: ScheduledTaskId,
+  createdByThreadId?: ThreadId | null,
+) {
+  const creator =
+    createdByThreadId === undefined
+      ? yield* services.scheduledTasks.creatorOf(id).pipe(Effect.mapError(unavailable))
+      : createdByThreadId;
+  if (creator === null) return undefined;
+  // A creator whose line cannot be placed belongs to no Bot.
+  return yield* ownerOfThread(services.bots, creator).pipe(Effect.orElseSucceed(() => undefined));
+});
+
+/**
+ * A caller in a Bot's line may act only on that Bot's routines and on the plain schedules that
+ * Bot's line created, as a new one records its creator. Other callers keep their rights.
+ */
+export const assertManagesScheduledTask = Effect.fn("mcp.assertManagesScheduledTask")(function* (
+  services: ScheduledTaskOwners,
+  caller: Pick<McpInvocationContext.McpInvocationScope, "thread" | "client">,
+  task: {
+    readonly botId: BotId | undefined;
+    readonly id?: ScheduledTaskId | undefined;
+    readonly createdByThreadId?: ThreadId | null;
+  },
+) {
+  if (caller.thread === undefined) {
+    // A link's request for its machine's Bot owns nothing here, as `writeOwnerOfThread` says.
+    const origin = caller.client?.botOrigin;
+    if (origin === undefined) return;
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `This request works for ${origin.botName}, a Bot on another machine, so it cannot manage scheduled tasks here.`,
+    });
+  }
+  const owner = yield* ownerOfThread(services.bots, caller.thread.threadId);
+  if (owner === undefined) return;
+  const owned =
+    task.botId !== undefined
+      ? task.botId === owner
+      : task.id === undefined ||
+        (yield* creatorOwnerOf(services, task.id, task.createdByThreadId)) === owner;
+  if (owned) return;
+  return yield* new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message:
+      "A Bot conversation can only manage its own Bot's routines and the schedules its Bot set up. Message the other Bot's Home to ask it for help.",
+  });
+});
+
+export const scheduledTaskAccess =
+  (
+    services: ScheduledTaskOwners,
+    caller: Pick<McpInvocationContext.McpInvocationScope, "thread" | "client">,
+  ): ScheduledTaskService.ScheduledTaskAccess =>
+  (task) =>
+    assertManagesScheduledTask(services, caller, task).pipe(
+      Effect.mapError((cause) => new ScheduledTaskError({ message: cause.message, cause })),
+    );
+
+const isMcpFailure = Schema.is(OrchestratorMcpFailure);
+
+export const scheduledTaskFailure = (error: ScheduledTaskError, prefix = "") =>
+  isMcpFailure(error.cause)
+    ? error.cause
+    : new OrchestratorMcpFailure({ code: "orchestration_error", message: prefix + error.message });
+
+export const SCHEDULED_TASKS_STAY_LOCAL =
+  "A Bot can only manage scheduled tasks in its own environment.";
+
+/** A linked environment cannot tell which Bot owns what a call would change, so a Bot's line stays here. */
+export const localBotWritesOnly = Effect.fn("mcp.localBotWritesOnly")(function* (
+  bots: BotService.BotService["Service"],
+  message: string,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (scope.thread === undefined) return;
+  const owner = yield* ownerOfThread(bots, scope.thread.threadId);
+  if (owner !== undefined)
+    return yield* new OrchestratorMcpFailure({ code: "capability_denied", message });
 });

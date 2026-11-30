@@ -27,6 +27,7 @@ import {
   ProviderInteractionMode,
   type RunId,
   RuntimeMode,
+  OrchestrationV2BotOrigin,
   OrchestrationV2LinkedSender,
   ThreadId,
 } from "@t3tools/contracts";
@@ -54,6 +55,8 @@ import {
   toolOutcome,
 } from "../telemetry/ProviderDimensions.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import * as MacCalendar from "../calendar/MacCalendar.ts";
+import * as McpCallerChanges from "./McpCallerChanges.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -81,6 +84,14 @@ import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
+import { BotToolkit } from "./toolkits/bot/tools.ts";
+import * as CalendarHandlers from "./toolkits/calendar/handlers.ts";
+import {
+  CALENDAR_LIST_EVENTS_TOOL,
+  CALENDAR_TOOL_NAMES,
+  CalendarToolkit,
+} from "./toolkits/calendar/tools.ts";
+import * as BotHandlers from "./toolkits/bot/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
@@ -288,6 +299,37 @@ const withSenderThread = (
     : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
 };
 
+const decodeBotOrigin = Schema.decodeUnknownOption(OrchestrationV2BotOrigin);
+
+const invalidBotOrigin = HttpServerResponse.jsonUnsafe(
+  {
+    error: "invalid_bot_origin",
+    message: "T3-Bot-Origin must be <environmentId>/<botId>/<botName>, each URI-encoded.",
+  },
+  { status: 400, headers: { "cache-control": "no-store" } },
+);
+
+/** Records the Bot a linked environment calls for; undefined when the header is malformed. */
+const withBotOrigin = (
+  invocation: McpInvocationContext.McpInvocationScope,
+  request: HttpServerRequest.HttpServerRequest,
+): McpInvocationContext.McpInvocationScope | undefined => {
+  const header = request.headers[McpInvocationContext.BOT_ORIGIN_HEADER];
+  if (header === undefined || invocation.client?.linked !== true) return invocation;
+  let parts: ReadonlyArray<string>;
+  try {
+    parts = header.trim().split("/").map(decodeURIComponent);
+  } catch {
+    return undefined;
+  }
+  const [environmentId, botId, botName, ...rest] = parts;
+  const decoded =
+    rest.length > 0 ? Option.none() : decodeBotOrigin({ environmentId, botId, botName });
+  return Option.isNone(decoded)
+    ? undefined
+    : { ...invocation, client: { ...invocation.client, botOrigin: decoded.value } };
+};
+
 // The Linked environments beta is off here: links wait until it is on again.
 const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
   {
@@ -387,8 +429,16 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
-    const asked = withModeLimit(withSenderThread(invocation, request), request);
-    if (asked === undefined) return invalidModeLimit;
+    // A Bot's origin only narrows, so a malformed one is refused rather than dropped.
+    const forBot = withBotOrigin(invocation, request);
+    if (forBot === undefined) return invalidBotOrigin;
+    const modeLimited = withModeLimit(withSenderThread(forBot, request), request);
+    if (modeLimited === undefined) return invalidModeLimit;
+    const asked =
+      modeLimited.thread !== undefined &&
+      request.headers[McpInvocationContext.SEALED_LOAD_HEADER] !== undefined
+        ? { ...modeLimited, thread: { ...modeLimited.thread, sealedLoad: true as const } }
+        : modeLimited;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
     const { linkedEnvironments, agentFeedback, workflows } = yield* settingsFlags;
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
@@ -724,6 +774,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
   const server = yield* McpServer.McpServer;
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const callerChanges = yield* McpCallerChanges.McpCallerChanges;
   const saveServices = yield* Effect.context<
     ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
   >();
@@ -758,6 +809,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
           Effect.flatMap(Effect.fromOption),
           Effect.provideService(PreviewAutomationBroker.PreviewAutomationBroker, broker),
           Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+          Effect.provideService(McpCallerChanges.McpCallerChanges, callerChanges),
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.flatMap(({ encodedResult }) =>
             Effect.gen(function* () {
@@ -992,6 +1044,7 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
 const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreenshot")(function* () {
   const devices = yield* DeviceService.DeviceService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const callerChanges = yield* McpCallerChanges.McpCallerChanges;
   const built = yield* decodeAsAdvertised(DeviceScreenshotToolkit);
   yield* registerImageTool(
     DeviceScreenshotTool,
@@ -1003,6 +1056,7 @@ const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreensh
       effect.pipe(
         Effect.provideService(DeviceService.DeviceService, devices),
         Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+        Effect.provideService(McpCallerChanges.McpCallerChanges, callerChanges),
       ),
     "screenshot",
     (error) => {
@@ -1024,6 +1078,7 @@ const isDeviceToolError = Schema.is(DeviceToolError);
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
   const htmlRender = yield* HtmlRender.HtmlRender;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const callerChanges = yield* McpCallerChanges.McpCallerChanges;
   const built = yield* decodeAsAdvertised(HtmlPreviewToolkit);
   yield* registerImageTool(
     HtmlPreviewTool,
@@ -1035,6 +1090,7 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
       effect.pipe(
         Effect.provideService(HtmlRender.HtmlRender, htmlRender),
         Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+        Effect.provideService(McpCallerChanges.McpCallerChanges, callerChanges),
       ),
     "preview",
 
@@ -1547,6 +1603,8 @@ const layerFeedbackToolkit = toolkitRegistration(FeedbackToolkit, FeedbackHandle
   ),
 );
 
+const layerBotToolkit = toolkitRegistration(BotToolkit, BotHandlers.layer);
+
 export const layerAttachmentToolkit = toolkitRegistration(
   AttachmentToolkit,
   AttachmentHandlers.layer,
@@ -1614,6 +1672,7 @@ export const layerTools = Layer.mergeAll(
   layerFeedbackToolkit,
   layerEnvironmentToolkit,
   layerThemeToolkit,
+  layerBotToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,
@@ -1648,13 +1707,20 @@ const layerToolExposure = Layer.effect(
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     return McpToolExposure.make(
+      // Only a granted calendar's own server lists its tool, so search never offers it.
       () =>
-        server.tools.map(({ tool, annotations }) => ({
-          name: tool.name,
-          description: tool.description ?? "",
-          inputSchema: tool.inputSchema,
-          isEnabled: () => isToolRegistrationEnabled(annotations),
-        })),
+        server.tools.flatMap(({ tool, annotations }) =>
+          CALENDAR_TOOL_NAMES.has(tool.name)
+            ? []
+            : [
+                {
+                  name: tool.name,
+                  description: tool.description ?? "",
+                  inputSchema: tool.inputSchema,
+                  isEnabled: () => isToolRegistrationEnabled(annotations),
+                },
+              ],
+        ),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
   }),
@@ -1713,7 +1779,12 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
         if (name.length === 0) {
           return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));
         }
-        if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
+        // Calendar tools are reached only through a granted Calendar's own session.
+        if (
+          name === McpToolExposure.TOOL_CALL ||
+          name === McpToolExposure.TOOL_SEARCH ||
+          CALENDAR_TOOL_NAMES.has(name)
+        ) {
           return Effect.fail(
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
           );
@@ -1881,6 +1952,58 @@ export const layerMilestoneEvents = Layer.effectDiscard(
   Layer.provide(layerWebhookTransport),
 );
 
+/**
+ * A granted Calendar (this Mac) is its own server entry on this endpoint: a session that sends
+ * `TOOLSET_HEADER` reaches only the calendar tool, and no other session reaches it.
+ */
+const layerToolsets = McpServer.visibility(
+  Effect.gen(function* () {
+    const service = yield* MacCalendar.MacCalendar;
+    return Effect.fnUntraced(function* ({ target, headers }: McpServer.MiddlewareOptions) {
+      const calendar = CALENDAR_TOOL_NAMES.has(target);
+      if (headers[McpInvocationContext.TOOLSET_HEADER] !== McpInvocationContext.CALENDAR_TOOLSET) {
+        return !calendar;
+      }
+      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      const thread = Option.getOrUndefined(scope)?.thread;
+      if (!calendar || thread === undefined) return false;
+      if (target === CALENDAR_LIST_EVENTS_TOOL) return true;
+      return yield* service.canWrite({
+        threadId: thread.threadId,
+        sealedLoad: thread.sealedLoad === true,
+        subagent: thread.subagent === true,
+      });
+    });
+  }),
+  { global: true },
+);
+
+/** Outside layerTools: only a granted Calendar (this Mac) server lists it. */
+export const layerCalendarToolkit = Layer.mergeAll(
+  toolkitRegistration(CalendarToolkit, CalendarHandlers.layer),
+  layerToolsets,
+);
+
+const SEALED_LOAD_TOOLS: ReadonlySet<string> = new Set(McpInvocationContext.SEALED_LOAD_TOOLS);
+
+/** A sealed load neither lists nor calls a tool outside its set, whatever its provider exposes. */
+export const layerSealedLoadTools = McpServer.visibility(
+  Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
+    if (method !== "tools/list" && method !== "tools/call") return true;
+    const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+    return (
+      Option.getOrUndefined(scope)?.thread?.sealedLoad !== true || SEALED_LOAD_TOOLS.has(target)
+    );
+  }),
+  { global: true },
+);
+
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents),
+  Layer.mergeAll(
+    layerTools,
+    layerToolSearch,
+    layerMilestoneEvents,
+    layerCalendarToolkit,
+    layerSealedLoadTools,
+  ),
 );

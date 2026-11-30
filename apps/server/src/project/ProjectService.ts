@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isBotHomeProjectId,
   type OrchestrationProjectShell,
   PROJECT_TRACKED_FOLDERS_MAX,
   ProjectId,
@@ -36,6 +37,7 @@ import {
   planProjectCommand,
   type ProjectCommand,
 } from "../orchestration-v2/ProjectCommands.ts";
+import * as BotProjectGuard from "../bots/BotProjectGuard.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
@@ -116,6 +118,15 @@ export class ProjectInvalidError extends Schema.TaggedError<ProjectInvalidError>
   }
 }
 
+export class ProjectBotAttachedError extends Schema.TaggedError<ProjectBotAttachedError>()(
+  "ProjectBotAttachedError",
+  { projectId: ProjectId, botNames: Schema.Array(Schema.String) },
+) {
+  override get message(): string {
+    return `Detach ${this.botNames.join(", ")} from this project before deleting it.`;
+  }
+}
+
 export class ProjectOperationError extends Schema.TaggedError<ProjectOperationError>()(
   "ProjectOperationError",
   {
@@ -126,6 +137,7 @@ export class ProjectOperationError extends Schema.TaggedError<ProjectOperationEr
       "list-threads",
       "delete-thread",
       "dispatch-project-command",
+      "read-bot-attachments",
     ]),
     projectId: Schema.optional(ProjectId),
     workspaceRoot: Schema.optional(Schema.String),
@@ -142,6 +154,7 @@ export type ProjectServiceError =
   | ProjectConflictError
   | ProjectNotEmptyError
   | ProjectInvalidError
+  | ProjectBotAttachedError
   | ProjectOperationError;
 
 export class ProjectService extends Context.Service<
@@ -209,6 +222,7 @@ export const make = Effect.gen(function* () {
     Effect.provide(ProcessRunner.layer),
   );
   const scope = yield* Effect.scope;
+  const botGuard = yield* BotProjectGuard.BotProjectGuard;
   const projectLocks = yield* KeyedLock.make<ProjectId>();
   const workspaceLocks = yield* KeyedLock.make<string>();
 
@@ -229,6 +243,7 @@ export const make = Effect.gen(function* () {
     trackedFolders: row.trackedFolders,
     pinnedAt: row.pinnedAt,
     archivedAt: row.archivedAt,
+    area: row.area,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     deletedAt: row.deletedAt,
@@ -613,6 +628,7 @@ export const make = Effect.gen(function* () {
           workspaceRoot,
           ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
           trackedFolders,
+          ...(input.area == null ? {} : { area: input.area }),
         },
         undefined,
         saveProjectSettings(input.projectId, { scripts: input.scripts }),
@@ -660,6 +676,7 @@ export const make = Effect.gen(function* () {
         ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
         ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
         ...(input.archived === undefined ? {} : { archived: input.archived }),
+        ...(input.area === undefined ? {} : { area: input.area }),
       } as const;
       // Checked against the row under the lock: an update that ran meanwhile may have moved the
       // project's folder or changed what it tracks.
@@ -829,10 +846,26 @@ export const make = Effect.gen(function* () {
       }
 
       const isFirstDelete = existing.value.deletedAt === null;
-      if (isFirstDelete) {
-        yield* deleteChildThreads(input);
-      }
-      yield* commit({ type: "project.delete", commandId: input.commandId, projectId });
+      const botAttachmentError = (cause: unknown) =>
+        new ProjectOperationError({ operation: "read-bot-attachments", projectId, cause });
+      // The lock keeps a concurrent attach from landing between this check and the delete.
+      yield* botGuard.withProjectLock(
+        projectId,
+        Effect.gen(function* () {
+          if (isFirstDelete) {
+            const botNames = yield* botGuard
+              .attachedBotNames(projectId)
+              .pipe(Effect.mapError(botAttachmentError));
+            if (botNames.length > 0) {
+              return yield* new ProjectBotAttachedError({ projectId, botNames });
+            }
+            yield* deleteChildThreads(input);
+          }
+          yield* commit({ type: "project.delete", commandId: input.commandId, projectId });
+          // Detached contexts pointed at conversations this delete just removed.
+          yield* botGuard.forgetProject(projectId).pipe(Effect.mapError(botAttachmentError));
+        }),
+      );
       if (isFirstDelete) {
         yield* clearProjectSettingsOverrides(projectId);
       }
@@ -892,7 +925,9 @@ export const make = Effect.gen(function* () {
 
   const listPage: ProjectService["Service"]["listPage"] = Effect.fn("ProjectService.listPage")(
     function* ({ cursor, limit }) {
-      const rows = (yield* listRows).filter((project) => project.deletedAt === null);
+      const rows = (yield* listRows).filter(
+        (project) => project.deletedAt === null && !isBotHomeProjectId(project.projectId),
+      );
       const projects = yield* Effect.forEach(
         rows.slice(cursor, cursor + limit),
         (row) =>
@@ -927,5 +962,5 @@ export const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(ProjectService, make).pipe(
-  Layer.provide(ThreadCommandExecutor.layer),
+  Layer.provide(Layer.merge(ThreadCommandExecutor.layer, BotProjectGuard.layer)),
 );

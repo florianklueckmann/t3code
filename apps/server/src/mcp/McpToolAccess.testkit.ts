@@ -12,7 +12,9 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as BotService from "../bots/BotService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as McpCallerChanges from "./McpCallerChanges.ts";
 
 const EPOCH = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
 
@@ -59,9 +61,20 @@ export const liveThreadShell = (
   };
 };
 
+/** Callers of tests that are not about Bots belong to no Bot. */
+export const layerNoBotOwners = Layer.mock(BotService.BotService)({
+  writeOwnerOfThread: () => Effect.undefined,
+});
+
+/** Callers of tests that are not about No changes may change things. */
+export const layerCallerChangesAllowed = Layer.succeed(McpCallerChanges.McpCallerChanges, {
+  canReadThread: () => Effect.succeed(true),
+  forThread: () => Effect.succeed("allowed"),
+});
+
 export const liveThreadsLayer = Layer.mock(ThreadManagement.ThreadManagementService)({
   getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
-});
+}).pipe(Layer.provideMerge(layerCallerChangesAllowed));
 
 export const idleThreadProjection = (
   shell: OrchestrationV2ThreadShell,

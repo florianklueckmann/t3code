@@ -1,4 +1,5 @@
 import {
+  isBotHomeProjectId,
   type McpServerConfig,
   type McpServerName,
   type McpServerProjectOverride,
@@ -13,6 +14,7 @@ import * as Option from "effect/Option";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
+import { BOT_HOME_PROJECT_REFUSAL } from "../../../project/ProjectMutation.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
@@ -271,6 +273,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         const { settings } = yield* access;
         const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
         if (projectId !== undefined) {
+          if (isBotHomeProjectId(projectId)) return yield* invalid(BOT_HOME_PROJECT_REFUSAL);
           yield* requireProject(projectId);
           const entry =
             server === null

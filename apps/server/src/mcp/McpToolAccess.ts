@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  type OrchestrationV2BotOrigin,
   type OrchestrationV2LinkOrigin,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -15,8 +16,7 @@ import * as Ref from "effect/Ref";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
-import { McpSchema } from "effect/ai";
-import type { Tool, Toolkit } from "effect/ai";
+import { McpSchema, Tool, type Toolkit } from "effect/ai";
 
 import {
   DispatchModeLimit,
@@ -25,10 +25,13 @@ import {
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import {
   assertFullAccessNamingLink,
+  assertNoBotOrigin,
   assertNotLinked,
   assertSameLink,
+  callerBotOrigin,
   callerLinkOrigin,
 } from "./linkOrigin.ts";
+import * as McpCallerChanges from "./McpCallerChanges.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import {
@@ -133,14 +136,79 @@ const refuseReadOnlyClient = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
+const MAX_SUBAGENT_DEPTH = 16;
+
+const noChangesRefusal = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message:
+    "This task is set to No changes, so tools that change things are refused. Report what you found, or describe the change you propose, in your result.",
+});
+
+const restrictedRunRefusal = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message:
+    "This Bot maintenance turn may only save its own Home's working note, so other tools that change things are refused.",
+});
+
+const endedRestrictedRunRefusal = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message:
+    "This call comes from a Bot maintenance turn that has ended, so tools that change things are refused.",
+});
+
+const botHomeReadRefusal = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message:
+    "This Bot's Home has read access, so it changes nothing itself. Start a task with `t3_bot` action `start_task` for the change.",
+});
+
+const missingAncestorRefusal = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message:
+    "This subagent's parent thread could not be found, so tools that change things are refused.",
+});
+
+/**
+ * A subagent acts for its parents, so a restriction anywhere up its line applies to it. A
+ * recorded parent that cannot be found is unknown authority, not the end of the line.
+ */
+const refuseRestrictedCaller = Effect.fn("McpToolAccess.refuseRestrictedCaller")(function* (
+  caller: Caller,
+  botTasks: "allowed" | "refused" = "refused",
+) {
+  if (caller.caller === undefined) return;
+  // A sealed load serves only a restricted run, which these tools refuse whatever its state.
+  if ((yield* McpInvocationContext.McpInvocationContext).thread?.sealedLoad === true)
+    return yield* restrictedRunRefusal;
+  const changes = yield* McpCallerChanges.McpCallerChanges;
+  let shell = caller.caller;
+  for (let depth = 0; ; depth++) {
+    if (depth >= MAX_SUBAGENT_DEPTH) return yield* noChangesRefusal;
+    const answer = yield* changes.forThread(shell.id);
+    if (answer === "none") return yield* noChangesRefusal;
+    if (answer === "botTasks" && botTasks === "refused") return yield* botHomeReadRefusal;
+    if (answer !== "allowed" && answer !== "botTasks") return yield* restrictedRunRefusal;
+    const parentId =
+      shell.lineage.relationshipToParent === "subagent" ? shell.lineage.parentThreadId : null;
+    if (parentId === null) return;
+    const parent = yield* caller.threads
+      .getThreadShell(parentId)
+      .pipe(Effect.mapError(unavailable));
+    if (parent === null) return yield* missingAncestorRefusal;
+    shell = parent;
+  }
+});
+
 const writingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(loadCaller()),
   Effect.tap(assertLiveCaller),
+  Effect.tap((caller) => refuseRestrictedCaller(caller)),
 );
 
 const orchestratingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(readCaller()),
   Effect.tap(assertLiveCaller),
+  Effect.tap((caller) => refuseRestrictedCaller(caller)),
 );
 
 const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
@@ -151,6 +219,25 @@ export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>)
   declare(
     (params: P) => handle(params),
     () => Effect.void,
+  );
+
+const checkThreadRead = Effect.fn("McpToolAccess.checkThreadRead")(function* (target?: ThreadId) {
+  const { thread } = yield* McpInvocationContext.McpInvocationContext;
+  if (thread === undefined || target === thread.threadId) return;
+  const changes = yield* McpCallerChanges.McpCallerChanges;
+  if (yield* changes.canReadThread(thread.threadId, target)) return;
+  return yield* new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message: "This Home can read the work threads of tasks it started.",
+  });
+});
+
+export const readsThread = <P extends { readonly threadId: ThreadId }, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) =>
+  declare(
+    (params: P) => checkThreadRead(params.threadId).pipe(Effect.andThen(handle(params))),
+    () => checkThreadRead(),
   );
 
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
@@ -268,6 +355,8 @@ export interface StartedModes {
   readonly interactionMode: ProviderInteractionMode;
   /** The linked environment the caller acts for. The thread must carry it. */
   readonly linkOrigin: OrchestrationV2LinkOrigin | undefined;
+  /** The linked environment's Bot the caller works for. The thread must carry it too. */
+  readonly botOrigin: OrchestrationV2BotOrigin | undefined;
 }
 
 /**
@@ -292,13 +381,17 @@ export const startsThreads = <P, A, E, R>(
         requested.interactionMode,
       ),
       linkOrigin: callerLinkOrigin(caller),
+      botOrigin: callerBotOrigin(caller),
     } satisfies StartedModes;
   });
   return declare(
     (params: P) =>
       Effect.gen(function* () {
         const caller = yield* writingCaller;
-        if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
+        if (linked !== "stamped") {
+          yield* assertNotLinked(caller, linked.refused);
+          yield* assertNoBotOrigin(caller, linked.refused);
+        }
         return yield* handle(params, yield* started(caller, params));
       }),
     (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
@@ -325,6 +418,19 @@ export const either = <P, A, E, R, A2, E2, R2>(
           message: "This action acts as the calling thread, which is here. Omit environmentId.",
         }),
       ),
+  );
+};
+
+/** Adds a sending-side check after the declaration's existing checks and before the call leaves. */
+export const beforeForwarding = <P, A, E, R>(
+  declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
+  check: Effect.Effect<void, OrchestratorMcpFailure, CheckServices>,
+) => {
+  const remote = remoteCheckOf(declaration) as RemoteCheck<P> | undefined;
+  return declare(
+    checkedHandler(declaration),
+    remote === undefined ? undefined : (params) => remote(params).pipe(Effect.andThen(check)),
+    forwardedOf(declaration) as Forwarded<P, A, E, R> | undefined,
   );
 };
 
@@ -373,6 +479,53 @@ export const writesEnvironment = <P, A, E, R>(
   return declare(
     (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
     // Linked work never reaches a link at all; that is checked as the call goes.
+    () =>
+      orchestratingCaller.pipe(
+        Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
+      ),
+  );
+};
+
+/**
+ * Saves the calling Home's own working note: `writesEnvironment`'s checks, except that a restricted
+ * run may pass. Only a thread's own credential qualifies, never a subagent, outside client or link.
+ */
+export const writesOwnHomeNote = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) => {
+  const check = Effect.gen(function* () {
+    const scope = yield* requireThreadCaller;
+    const caller = yield* refuseReadOnlyClient.pipe(Effect.andThen(readCaller()));
+    yield* assertLiveCaller(caller);
+    yield* assertNotLinked(caller, "change projects or environment settings");
+    yield* assertFullAccess(caller, fullAccessRequired);
+    if (
+      scope.thread.subagent === true ||
+      caller.caller === undefined ||
+      caller.caller.lineage.relationshipToParent === "subagent"
+    )
+      return yield* restrictedRunRefusal;
+    const answer = yield* (yield* McpCallerChanges.McpCallerChanges).forThread(caller.caller.id);
+    if (answer === "none") return yield* noChangesRefusal;
+    if (answer === "allowed" && scope.thread.sealedLoad === true)
+      return yield* endedRestrictedRunRefusal;
+  });
+  return declare((params: P) => check.pipe(Effect.flatMap(() => handle(params))), undefined);
+};
+
+/**
+ * Starts or cancels a Bot's task or records its learning: `writesEnvironment`'s checks, except that
+ * the Bot-level Home with read access may pass, as it changes things only through tasks.
+ */
+export const writesBotTasks = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) => {
+  const check = refuseReadOnlyClient.pipe(
+    Effect.andThen(readCaller()),
+    Effect.tap(assertLiveCaller),
+    Effect.tap((caller) => refuseRestrictedCaller(caller, "allowed")),
+    Effect.tap((caller) => assertNotLinked(caller, "change projects or environment settings")),
+    Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
+  );
+  return declare(
+    (params: P) => check.pipe(Effect.flatMap(() => handle(params))),
+    // A linked environment cannot tell whose Home this is, so the read Home stays local.
     () =>
       orchestratingCaller.pipe(
         Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),

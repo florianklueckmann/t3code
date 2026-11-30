@@ -3,6 +3,8 @@ import * as NodeFSP from "node:fs/promises";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
 import {
+  BotId,
+  botHomeProjectId,
   EnvironmentId,
   GitCommandError,
   ProjectId,
@@ -27,6 +29,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
@@ -45,7 +48,10 @@ import * as SourceControlProviderRegistry from "../../../sourceControl/SourceCon
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../../vcs/VcsProcess.ts";
+import * as McpCallerChanges from "../../McpCallerChanges.ts";
+import type { McpCallerChangesValue } from "../../McpCallerChanges.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { layerCallerChangesAllowed, liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ProjectHandlers from "./handlers.ts";
 import { ProjectToolkit } from "./tools.ts";
@@ -131,6 +137,7 @@ const clientLaunchHarness = (input: {
       issuedAt: 0,
       capabilities: new Set(["orchestration" as const]),
     }),
+    layerCallerChangesAllowed,
     Layer.mock(ThreadManagement.ThreadManagementService)({
       // A thread exists once a launch started it.
       getThreadShell: (threadId) => {
@@ -216,6 +223,94 @@ const clientLaunchHarness = (input: {
   return { projectId, modelSelection, projectDefaults, dependencies: layerDependencies };
 };
 
+it.effect("a Home thread launches top-level work on its current model", () =>
+  Effect.gen(function* () {
+    const callerId = ThreadId.make("bot-home:mail-bot:project");
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const harness = clientLaunchHarness({ runtimeModeCeiling: "full-access", launched });
+    const dependencies = Layer.mergeAll(
+      harness.dependencies,
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("environment"),
+        requestNamespace: "provider:home",
+        thread: {
+          threadId: callerId,
+          providerSessionId: "provider:home",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        client: undefined,
+        issuedAt: 0,
+        capabilities: new Set(["orchestration" as const]),
+      }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+      }),
+    );
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const result = yield* toolkit
+      .handle("t3_thread_launch", {
+        projectId: harness.projectId,
+        title: "Requested work",
+        message: "Check the project.",
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(result.at(-1)?.isFailure).toBe(false);
+    expect(launched).toHaveLength(1);
+    expect(launched[0]).toMatchObject({
+      projectId: harness.projectId,
+      modelSelection: liveThreadShell(callerId).modelSelection,
+      initialMessage: { senderThreadId: callerId },
+      createdByThreadId: callerId,
+    });
+  }),
+);
+
+it.effect("a launch over a link records the link and the Bot it works for", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const harness = clientLaunchHarness({ runtimeModeCeiling: "full-access", launched });
+    const botOrigin = {
+      environmentId: EnvironmentId.make("environment-laptop"),
+      botId: BotId.make("researcher"),
+      botName: "Researcher",
+    };
+    const dependencies = Layer.mergeAll(
+      harness.dependencies,
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("environment"),
+        requestNamespace: "client:link",
+        thread: undefined,
+        client: {
+          sessionId: "session:link",
+          label: "T3 Code · Laptop",
+          access: "full-access",
+          linked: true,
+          botOrigin,
+        },
+        issuedAt: 0,
+        capabilities: new Set(["orchestration" as const]),
+      }),
+    );
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const result = yield* toolkit
+      .handle("t3_thread_launch", { projectId: harness.projectId, title: "Research" })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(result.at(-1)?.isFailure).toBe(false);
+    expect(launched[0]).toMatchObject({
+      linkOrigin: { sessionId: "session:link", access: "full-access" },
+      botOrigin,
+    });
+  }),
+);
+
 it.effect(
   "a client launches with the project's default model and mode, capped at its ceiling",
   () =>
@@ -269,6 +364,7 @@ it.effect(
       });
       expect(belowCeiling.launched[0]?.runtimeMode).toBe("approval-required");
       expect(belowCeiling.launched[0]?.initialMessage?.senderThreadId).toBeUndefined();
+      expect(belowCeiling.launched[0]?.createdByThreadId).toBeUndefined();
       expect(belowCeiling.launched[0]?.generateTitle).toBeUndefined();
       expect(belowCeiling.launched[0]?.titleRenamed).toBe(true);
 
@@ -420,6 +516,12 @@ it.effect("a worker launched by a thread starts with that thread's tool override
       callerThread: {
         id: ThreadId.make("thread:bot"),
         projectId: ProjectId.make("project:client-target"),
+        // A restriction on the caller's line is checked up to its root.
+        lineage: {
+          rootThreadId: ThreadId.make("thread:bot"),
+          parentThreadId: null,
+          relationshipToParent: null,
+        },
         modelSelection: {
           instanceId: ProviderInstanceId.make("claudeAgent"),
           model: "claude-opus",
@@ -1596,4 +1698,167 @@ it.effect("a project update or create that is refused tells the agent why", () =
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
     expect(dropped.at(-1)?.result).toMatchObject({ code: "invalid_request" });
   }),
+);
+
+it.effect.each(["invalid-input", "attached-bot"] as const)(
+  "a project mutation refused for %s tells the agent why",
+  (reason) =>
+    Effect.gen(function* () {
+      const harness = clientLaunchHarness({ runtimeModeCeiling: "full-access", launched: [] });
+      const rejection =
+        reason === "invalid-input"
+          ? new Project.ProjectInvalidError({
+              projectId: harness.projectId,
+              detail: "Project monograms must contain at most two characters.",
+            })
+          : new Project.ProjectBotAttachedError({
+              projectId: harness.projectId,
+              botNames: ["Companion"],
+            });
+      const dependencies = Layer.mergeAll(
+        harness.dependencies,
+        Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ discard: () => Effect.void }),
+        Layer.mock(Project.ProjectService)({
+          update: () => Effect.fail(rejection),
+          delete: () => Effect.fail(rejection),
+        }),
+      );
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const refused =
+        reason === "invalid-input"
+          ? yield* toolkit
+              .handle("t3_project_update", {
+                projectId: harness.projectId,
+                projectIcon: { kind: "monogram", text: "ABC", color: "blue" },
+              })
+              .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies))
+          : yield* toolkit
+              .handle("t3_project_delete", { projectId: harness.projectId })
+              .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(refused.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: rejection.message,
+      });
+    }),
+);
+
+const callProjectMutation = Effect.fn("test.callProjectMutation")(function* (
+  name: "t3_project_update" | "t3_project_delete",
+  updateFields: Record<string, unknown> = { title: "Renamed" },
+  callerChanges: McpCallerChangesValue = "allowed",
+  projectId = ProjectId.make("project:target"),
+) {
+  const threadId = ThreadId.make("thread:caller");
+  const reached = yield* Ref.make<ReadonlyArray<unknown>>([]);
+  const reach = (method: string, input?: unknown) =>
+    Ref.update(reached, (current) => [...current, input === undefined ? method : input]).pipe(
+      Effect.andThen(Effect.fail(new Project.ProjectInvalidError({ projectId, detail: method }))),
+    );
+  const result = yield* Effect.gen(function* () {
+    const toolkit = yield* ProjectToolkit;
+    const results = yield* toolkit
+      .handle(
+        name,
+        // Rows also pass input the tool schema must refuse.
+        { projectId, ...(name === "t3_project_update" ? updateFields : { force: true }) } as never,
+      )
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.exit);
+    return Exit.isSuccess(results) ? results.value.at(-1)?.result : "refused";
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            Layer.succeed(McpInvocationContext.McpInvocationContext, {
+              environmentId: EnvironmentId.make("environment:here"),
+              requestNamespace: "provider:caller",
+              thread: {
+                threadId,
+                providerSessionId: "provider:caller",
+                providerInstanceId: ProviderInstanceId.make("codex"),
+              },
+              client: undefined,
+              capabilities: new Set(["orchestration" as const]),
+              issuedAt: 0,
+            }),
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+            }),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              isScratchProject: () => Effect.succeed(false),
+            }),
+            Layer.succeed(McpCallerChanges.McpCallerChanges, {
+              canReadThread: () => Effect.succeed(true),
+              forThread: () => Effect.succeed(callerChanges),
+            }),
+            Layer.mock(Project.ProjectService)({
+              update: (input) =>
+                reach("update", "area" in updateFields ? { area: input.area } : undefined),
+              delete: () => reach("delete"),
+            }),
+            Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+            ServerSettings.layerTest(),
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+  return { result, reached: yield* Ref.get(reached) };
+});
+
+it.effect.each(["t3_project_update", "t3_project_delete"] as const)(
+  "%s reaches its service from a thread",
+  (name) =>
+    callProjectMutation(name).pipe(
+      Effect.map(({ reached }) => {
+        expect(reached).toEqual([name === "t3_project_update" ? "update" : "delete"]);
+      }),
+    ),
+);
+
+it.effect("t3_project_update refuses a Bot's hidden Home project before its service", () =>
+  callProjectMutation(
+    "t3_project_update",
+    undefined,
+    "allowed",
+    botHomeProjectId(BotId.make("bot")),
+  ).pipe(
+    Effect.map(({ result, reached }) => {
+      expect(reached).toEqual([]);
+      expect(result).toMatchObject({ message: expect.stringContaining("Bot's own Home") });
+    }),
+  ),
+);
+
+it.effect.each([
+  { area: "  Work  ", reached: [{ area: "Work" }] },
+  { area: null, reached: [{ area: null }] },
+  { area: "x".repeat(41), reached: [] },
+  { area: "Two\nlines", reached: [] },
+  { area: "   ", reached: [] },
+])("t3_project_update sets or clears an area: $area", ({ area, reached: expected }) =>
+  callProjectMutation("t3_project_update", { area }).pipe(
+    Effect.map(({ reached }) => {
+      expect(reached).toEqual(expected);
+    }),
+  ),
+);
+
+it.effect.each(["botNote", "botTasks"] as const)(
+  "a restricted Bot turn cannot change a project's area: %s",
+  (changes) =>
+    callProjectMutation("t3_project_update", { area: "Work" }, changes).pipe(
+      Effect.map(({ result, reached }) => {
+        expect(reached).toEqual([]);
+        expect(result).toMatchObject({ code: "capability_denied" });
+      }),
+    ),
 );
