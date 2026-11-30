@@ -59,10 +59,12 @@ import {
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
+  mayBeBotHomeThreadId,
   ProjectId,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
+import { useEnvironmentQuery } from "../state/query";
 import {
   resolveListedAncestorThreadRef,
   type OlderSettledScope,
@@ -75,7 +77,18 @@ import {
   FolderPlusIcon,
   PlusIcon,
   SettingsIcon,
+  TagIcon,
 } from "lucide-react";
+import {
+  botProjectKeys,
+  botRailKeys,
+  isBotInProjectScope,
+  isProjectGroupInArea,
+  listProjectAreas,
+  projectGroupAreas,
+} from "@t3tools/client-runtime/state/project-areas";
+import { botConversationForThread } from "@t3tools/client-runtime/bots";
+import { buildProjectAreaMenu } from "../projectAreas";
 import {
   useEffect,
   useLayoutEffect,
@@ -133,7 +146,7 @@ import {
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
-import { useProjectPin } from "../hooks/useProjectGroupUpdate";
+import { useProjectArea, useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
@@ -157,7 +170,7 @@ import {
   useQuietThreadShells,
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { primaryServerKeybindingsAtom } from "../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { environmentProjects } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
@@ -204,6 +217,7 @@ import {
   planSidebarThreadDrop,
   reduceSidebarProjectScopeMenuState,
   resolveAdjacentThreadId,
+  resolveOutOfScopeDot,
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
@@ -243,6 +257,7 @@ import { ProjectFavicon } from "./ProjectFavicon";
 import { deriveProviderEntriesByEnvironment } from "../providerInstances";
 import { useStableCallback } from "../hooks/useStableCallback";
 import {
+  completeSidebarRouteReveal,
   resolveSidebarRouteReveal,
   type SidebarRouteReveal,
   useActiveRowReveal,
@@ -872,10 +887,18 @@ function useSidebarLookups() {
   const projectGroupByScopeKey = new Map(
     projectGroups.map((project) => [project.projectKey, project] as const),
   );
-  const projectScopeItems = [
+  const pickableGroups = pickableProjectGroups(projectGroups);
+  const projectAreas = listProjectAreas(pickableGroups);
+  const projectScopeItems: SidebarScopeItem[] = [
     { value: ADD_PROJECT_SCOPE_ITEM_VALUE, label: gt`Add project` },
     { value: "all", label: gt`All projects` },
-    ...pickableProjectGroups(projectGroups).map((project) => ({
+    ...projectAreas.map((area) => ({ value: areaScopeItemValue(area), label: area, area })),
+    // Offered only when it narrows the list: some project has an area and some has none.
+    ...(projectAreas.length > 0 &&
+    pickableGroups.some((group) => projectGroupAreas(group).length === 0)
+      ? [{ value: areaScopeItemValue(null), label: gt`No area`, area: null }]
+      : []),
+    ...pickableGroups.map((project) => ({
       value: project.projectKey,
       label: project.displayName,
     })),
@@ -889,9 +912,29 @@ function useSidebarLookups() {
     projectByKey,
     projectDisplayNameByKey,
     projectGroupByScopeKey,
+    projectAreas,
     projectScopeItems,
   };
 }
+
+/** A filter row: all projects, an area (`area` set, `null` for "No area"), or a project group. */
+interface SidebarScopeItem {
+  readonly value: string;
+  readonly label: string;
+  readonly area?: string | null;
+}
+
+// The NUL prefix keeps area rows from colliding with project keys.
+const areaScopeItemValue = (area: string | null) =>
+  area === null ? "\u0000no-area" : `\u0000area:${area}`;
+
+const EMPTY_LAST_VISITED: Readonly<Record<string, string>> = {};
+
+const OUT_OF_SCOPE_DOT_CLASS_NAME = {
+  attention: "bg-warning",
+  failed: "bg-error",
+  unread: "bg-success",
+} as const;
 
 function ProjectScopeRowIcon(props: { isSelected: boolean; children: ReactNode }) {
   return (
@@ -962,6 +1005,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectByKey,
     projectDisplayNameByKey,
     projectGroupByScopeKey,
+    projectAreas,
     projectScopeItems: lookupProjectScopeItems,
   } = useSidebarLookups();
   const delegatedUnderParent = useDelegatedUnderParent();
@@ -987,6 +1031,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     markThreadUnread,
     archiveThread,
     deleteThread,
+    startFreshConversation,
   } = useThreadActions();
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
@@ -1055,6 +1100,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const projectGroupsRef = useRef(projectGroups);
   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
+  const persistedAreaScope = useUiStateStore((store) => store.sidebarAreaScope);
+  const setPersistedAreaScope = useUiStateStore((store) => store.setSidebarAreaScope);
   const [projectScopeMenuState, dispatchProjectScopeMenu] = useReducer(
     reduceSidebarProjectScopeMenuState,
     { open: false, query: "" },
@@ -1129,6 +1176,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setPersistedProjectScopeKeys(keys);
     scrollSidebarToTop(sidebarContentRef.current);
   };
+  const setAreaScope = (area: string | null) => {
+    clearSelection();
+    // A Home reveal still waiting on an offline machine must not undo this pick.
+    if (
+      routeThreadRef !== null &&
+      mayBeBotHomeThreadId(routeThreadRef.threadId) &&
+      routeReveal.pendingKey === scopedThreadKey(routeThreadRef)
+    ) {
+      completeSidebarRouteReveal(routeReveal);
+    }
+    setPersistedAreaScope({ area });
+    scrollSidebarToTop(sidebarContentRef.current);
+  };
   // A scope whose project is gone reads as all projects once every snapshot has
   // loaded. The stored keys are left alone, so the scope returns with its project.
   // An archived project's scope reads as all projects, matching the menu.
@@ -1136,15 +1196,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const archivedProjectKeys = new Set(
     projectGroups.filter((project) => project.archived).map((project) => project.projectKey),
   );
-  const chosenProjectScopeKeys = resolveSidebarProjectScopeKeys({
-    groups: projectGroups,
-    keys: persistedProjectScopeKeys,
-    settings: projectGroupingSettings,
-    canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
-  }).filter((key) => !archivedProjectKeys.has(key));
-  const chosenProjectGroups = scopeGroups.filter((project) =>
-    chosenProjectScopeKeys.includes(project.projectKey),
-  );
+  // Like a missing project, an area no open project carries any more reads as all projects.
+  const chosenAreaGroups =
+    persistedAreaScope === null
+      ? []
+      : scopeGroups.filter((project) => isProjectGroupInArea(project, persistedAreaScope.area));
+  // "No area" is offered only while an area exists.
+  const chosenAreaScope =
+    chosenAreaGroups.length > 0 && (persistedAreaScope?.area != null || projectAreas.length > 0)
+      ? persistedAreaScope
+      : null;
+  const chosenProjectScopeKeys =
+    persistedAreaScope !== null
+      ? []
+      : resolveSidebarProjectScopeKeys({
+          groups: projectGroups,
+          keys: persistedProjectScopeKeys,
+          settings: projectGroupingSettings,
+          canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
+        }).filter((key) => !archivedProjectKeys.has(key));
+  const chosenProjectGroups =
+    chosenAreaScope !== null
+      ? chosenAreaGroups
+      : scopeGroups.filter((project) => chosenProjectScopeKeys.includes(project.projectKey));
   const chosenScopeProjectKeys =
     chosenProjectGroups.length === 0
       ? null
@@ -1178,33 +1252,89 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // scrolled away; a remount starts at the top, so each mount scrolls to the open
   // thread once. Render decides the widening, so the first frame of the new route
   // already lists the row; the active row's ref callback scrolls to it.
-  const { widensScope: revealWidensScope } = resolveSidebarRouteReveal({
-    reveal: routeReveal,
-    routeKey: routeRowThreadKey,
-    routeKeyInPlace,
-    isSearching: isSearchingThreads,
-    scopedProjectKeys: chosenScopeProjectKeys,
-    delegatedUnderParent,
-    findThread: (key) => threads.find((candidate) => threadShellKey(candidate) === key),
-  });
+  const { pendingKey: revealPendingKey, widensScope: revealWidensList } = resolveSidebarRouteReveal(
+    {
+      reveal: routeReveal,
+      routeKey: routeRowThreadKey,
+      routeKeyInPlace,
+      isSearching: isSearchingThreads,
+      scopedProjectKeys: chosenScopeProjectKeys,
+      delegatedUnderParent,
+      findThread: (key) => threads.find((candidate) => threadShellKey(candidate) === key),
+    },
+  );
+  // A Home has no row, so the list reveal never widens for it or completes. Opening
+  // the Home of a Bot the area hides from the rail leaves the area, judged by the
+  // rail's own rule once that environment's Bots have loaded.
+  const routeHomeRef =
+    routeThreadRef !== null &&
+    mayBeBotHomeThreadId(routeThreadRef.threadId) &&
+    revealPendingKey === scopedThreadKey(routeThreadRef)
+      ? routeThreadRef
+      : null;
+  const routeHomeBots =
+    useEnvironmentQuery(
+      routeHomeRef === null
+        ? null
+        : serverEnvironment.botsLive({ environmentId: routeHomeRef.environmentId, input: {} }),
+    ).data?.bots ?? null;
+  const routeHomeBot =
+    routeHomeRef === null
+      ? undefined
+      : routeHomeBots === null
+        ? undefined
+        : (botConversationForThread(routeHomeBots, routeHomeRef.threadId)?.bot ?? undefined);
+  const revealsHiddenBotHome =
+    routeHomeRef !== null &&
+    routeHomeBot !== undefined &&
+    chosenAreaScope !== null &&
+    !isBotInProjectScope(
+      botProjectKeys(routeHomeBot, routeHomeRef.environmentId),
+      chosenScopeProjectKeys,
+    );
+  const revealWidensScope = revealWidensList || revealsHiddenBotHome;
   const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
-  const projectScopeKey = projectScopeKeys.length === 0 ? null : projectScopeKeys.join("\n");
+  const areaScope = revealWidensScope ? null : chosenAreaScope;
+  const projectScopeKey =
+    areaScope !== null
+      ? areaScopeItemValue(areaScope.area)
+      : projectScopeKeys.length === 0
+        ? null
+        : projectScopeKeys.join("\n");
   const toggleProjectScopeKey = (key: string) =>
     setProjectScopeKeys(
       projectScopeKeys.includes(key)
         ? projectScopeKeys.filter((candidate) => candidate !== key)
         : [...projectScopeKeys, key],
     );
+  // An area saved before the projects load cannot judge the Home yet.
+  const decidedHomeRevealKey =
+    routeHomeRef !== null &&
+    routeHomeBots !== null &&
+    (persistedAreaScope === null || (allProjectSnapshotsReady && allProjectConfigsReady))
+      ? scopedThreadKey(routeHomeRef)
+      : null;
   // The widened scope outlives the reveal, so it is written back to the persisted
   // scope. Route changes arrive from history, links and the palette, and only this
   // component holds the project groups that decide a widening, so no single
   // navigation handler can make the write.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes a route reveal's widened project scope back to the persisted sidebar scope and clears selection
   useEffect(() => {
-    if (!revealWidensScope) return;
-    clearSelection();
-    setPersistedProjectScopeKeys([]);
-  }, [clearSelection, revealWidensScope, setPersistedProjectScopeKeys]);
+    if (revealWidensScope) {
+      clearSelection();
+      setPersistedProjectScopeKeys([]);
+    }
+    // No row completes a Home's reveal, so an area picked later while it stays open sticks.
+    if (decidedHomeRevealKey !== null && routeReveal.pendingKey === decidedHomeRevealKey) {
+      completeSidebarRouteReveal(routeReveal);
+    }
+  }, [
+    clearSelection,
+    decidedHomeRevealKey,
+    revealWidensScope,
+    routeReveal,
+    setPersistedProjectScopeKeys,
+  ]);
   const revealActiveRow = useActiveRowReveal(routeReveal, routeRowThreadKey, routeKeyInPlace);
   const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
   if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
@@ -1221,11 +1351,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     (item) => item.value,
     projectScopeMenuState.open,
   );
+  const selectedScopeValue =
+    areaScope !== null ? areaScopeItemValue(areaScope.area) : (projectScopeKeys[0] ?? "all");
   const selectedProjectScopeItem =
     projectScopeKeys.length > 1
       ? null
-      : (projectScopeItems.find((item) => item.value === (projectScopeKeys[0] ?? "all")) ??
+      : (projectScopeItems.find((item) => item.value === selectedScopeValue) ??
         projectScopeItems.find((item) => item.value === "all")!);
+  const areaScopeLabel = areaScope === null ? null : (areaScope.area ?? gt`No area`);
+  const localLastVisitedAtById = useUiStateStore((store) =>
+    areaScope === null ? EMPTY_LAST_VISITED : store.threadLastVisitedAtById,
+  );
   const filteredProjectScopeItems = filterSidebarProjectScopeItems({
     items: projectScopeItems,
     query: projectScopeMenuState.query,
@@ -1302,6 +1438,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       openProjectSettings(projectGroup);
     },
   );
+  const { canSetProjectGroupArea, chooseProjectGroupArea } = useProjectArea();
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
     if (isMobile) setOpenMobile(false);
     const [entry] = buildSidebarProjectPickerEntries({
@@ -1322,6 +1459,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ) => {
       const api = readLocalApi();
       if (!api) return;
+      const areaMenu = canSetProjectGroupArea(group)
+        ? buildProjectAreaMenu({ areas: projectAreas, current: projectGroupAreas(group) })
+        : null;
       void (async () => {
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
@@ -1335,13 +1475,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       : { id: "pin", label: gt`Pin project`, icon: "pin" },
                   ]
                 : []),
+              ...(areaMenu ? [areaMenu.item] : []),
               { id: "project-settings", label: gt`Project settings`, icon: "settings" },
             ],
             position,
             source,
           ),
         );
-        if (clicked._tag === "Failure") return;
+        if (clicked._tag === "Failure" || clicked.value === null) return;
+        const areaChoice = areaMenu?.choiceFor(clicked.value) ?? null;
+        if (areaChoice) {
+          void chooseProjectGroupArea(group, areaChoice, projectAreas);
+          return;
+        }
         switch (clicked.value) {
           case "new-thread":
             startThreadInProjectFolder(group);
@@ -1417,6 +1563,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
+  const serverConfigsForBots = useServerConfigs();
+  // Only an area needs the rail's Bots, so other sidebars subscribe to nothing more.
+  const railBots = useAtomValue(
+    serverEnvironment.botsAcrossEnvironments(
+      areaScope === null
+        ? []
+        : [...serverConfigsForBots].flatMap(([environmentId, config]) =>
+            config.environment.capabilities.bots === true ? [environmentId] : [],
+          ),
+    ),
+  );
+  const outOfScopeDot =
+    areaScope !== null && scopedProjectKeys !== null
+      ? resolveOutOfScopeDot({
+          threads,
+          scopedProjectKeys,
+          railBotKeys: botRailKeys(railBots, scopedProjectKeys),
+          delegatedUnderParent,
+          localLastVisitedAtById,
+          now: snoozeNow,
+        })
+      : null;
 
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
@@ -2814,6 +2982,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 snooze: configLoaded,
                 pinning: configLoaded,
                 titleRegeneration: configLoaded,
+                conversationRecovery:
+                  serverConfigs.get(thread.environmentId)?.environment.capabilities
+                    .threadConversationRecovery === true,
               },
               snoozePresets,
             }),
@@ -2953,6 +3124,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               }),
             ]);
             if (toast) toastManager.add(toast);
+            return;
+          }
+          case "fresh-conversation": {
+            const result = await startFreshConversation(threadRef);
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt`Failed to start a fresh conversation`,
+                  description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+                }),
+              );
+            }
             return;
           }
           case "mark-unread":
@@ -3200,6 +3385,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       openAddProjectCommandPalette();
                     } else if (item.value === "all") {
                       setProjectScopeKeys([]);
+                    } else if (item.area !== undefined) {
+                      setAreaScope(item.area);
                     } else if (
                       eventDetails.event instanceof MouseEvent &&
                       eventDetails.event.shiftKey
@@ -3216,18 +3403,39 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     render={
                       <SidebarHeaderIconButton
                         label={
-                          scopedProjectGroups.length > 0
-                            ? gt`Projects: ${{
-                                projects: scopedProjectGroups
-                                  .map((project) => project.displayName)
-                                  .join(", "),
-                              }}`
-                            : gt`Projects`
+                          areaScopeLabel !== null
+                            ? outOfScopeDot
+                              ? gt`Area: ${{ area: areaScopeLabel }}, something outside needs you`
+                              : gt`Area: ${{ area: areaScopeLabel }}`
+                            : scopedProjectGroups.length > 0
+                              ? gt`Projects: ${{
+                                  projects: scopedProjectGroups
+                                    .map((project) => project.displayName)
+                                    .join(", "),
+                                }}`
+                              : gt`Projects`
                         }
+                        {...(areaScopeLabel !== null
+                          ? { size: "sm" as const, className: "w-auto max-w-32" }
+                          : {})}
                       />
                     }
                   >
-                    {scopedProjectGroups.length > 1 ? (
+                    {areaScopeLabel !== null ? (
+                      <span className="flex min-w-0 items-center gap-1">
+                        <TagIcon className="size-3.5 shrink-0" />
+                        <span className="truncate text-xs">{areaScopeLabel}</span>
+                        {outOfScopeDot ? (
+                          <span
+                            aria-hidden
+                            className={cn(
+                              "absolute top-0.5 right-0.5 size-1.5 rounded-full ring-2 ring-sidebar",
+                              OUT_OF_SCOPE_DOT_CLASS_NAME[outOfScopeDot],
+                            )}
+                          />
+                        ) : null}
+                      </span>
+                    ) : scopedProjectGroups.length > 1 ? (
                       <span className="flex shrink-0">
                         {scopedProjectGroups.slice(0, 2).map((project, index) => (
                           <span
@@ -3332,9 +3540,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           );
                         }
                         const project = projectGroupByScopeKey.get(item.value) ?? null;
-                        const isSelected = project
-                          ? projectScopeKeys.includes(item.value)
-                          : projectScopeKeys.length === 0;
+                        const isArea = item.area !== undefined;
+                        const isSelected = isArea
+                          ? areaScope !== null && areaScope.area === item.area
+                          : project
+                            ? projectScopeKeys.includes(item.value)
+                            : projectScopeKeys.length === 0 && areaScope === null;
                         return (
                           <ComboboxItem
                             key={item.value}
@@ -3357,6 +3568,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   )}
                                   className="size-4 shrink-0"
                                 />
+                              ) : isArea ? (
+                                <TagIcon className="size-4 shrink-0" />
                               ) : (
                                 <FolderIcon className="size-4 shrink-0" />
                               )}

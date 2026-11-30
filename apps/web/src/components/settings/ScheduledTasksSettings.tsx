@@ -5,6 +5,7 @@ import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
 import { AsyncResult } from "effect/reactivity";
 import {
   ChevronDownIcon,
+  BotMessageSquareIcon,
   Clock3Icon,
   CopyIcon,
   InboxIcon,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import type {
+  BotId,
   EnvironmentId,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
@@ -38,6 +40,7 @@ import {
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
+  isBotHomeProjectId,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
@@ -51,9 +54,9 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { msg, T, useGT, useLocale, useMessages, Var, plural, part, type Msg } from "gt-react";
-import { m, type MessageResolver } from "../../i18n/messages";
+import { m } from "../../i18n/messages";
 
-import { formatRelativeTime } from "../../timestampFormat";
+import { formatScheduledRelativeTimeLabel } from "../../timestampFormat";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance, selectsPlanAgent } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
@@ -157,8 +160,8 @@ import {
 } from "./settingsLayout";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
-const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
-const WEEKDAY_SHORT = [
+export const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
+export const WEEKDAY_SHORT = [
   msg({ context: "two-letter Sunday" })`Su`,
   msg({ context: "two-letter Monday" })`Mo`,
   msg({ context: "two-letter Tuesday" })`Tu`,
@@ -346,28 +349,19 @@ function Field({
   );
 }
 
-/** formatRelativeTime handles only the past; upcoming runs need future labels. */
-function relativeLabel(value: string | null, nowMs: number, resolve: MessageResolver = m): string {
-  if (!value) return resolve(msg("Not scheduled"));
-  const diffMs = new Date(value).getTime() - nowMs;
-  if (diffMs <= 0) {
-    const relative = formatRelativeTime(value, nowMs, resolve);
-    if (!relative) return resolve(msg("Not scheduled"));
-    return relative.label;
-  }
-  const minutes = Math.ceil(diffMs / 60_000);
-  if (minutes < 2) return resolve(msg("in under a minute"));
-  if (minutes < 60) return resolve(msg`in ${{ minutes }}m`);
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return resolve(msg`in ${{ hours }}h`);
-  return resolve(msg`in ${{ days: Math.round(hours / 24) }}d`);
-}
-
 // Use the label's minute tick because the compiler caches render-time Date.now() on the timestamp.
-export function ScheduledRelativeLabel(props: { value: string | null }) {
+export function ScheduledRelativeLabel(props: {
+  value: string | null;
+  mode?: "upcoming" | "past";
+}) {
   const messages = useMessages();
   const nowMinute = useNowMinute();
-  return relativeLabel(props.value, Date.parse(`${nowMinute}:00.000Z`), messages);
+  return formatScheduledRelativeTimeLabel(
+    props.value,
+    Date.parse(`${nowMinute}:00.000Z`),
+    props.mode ?? "upcoming",
+    messages,
+  );
 }
 
 function deliveryOutcomeVariant(outcome: string) {
@@ -392,7 +386,7 @@ const RUN_STATUS_LABELS: Record<ScheduledTask["lastRunStatus"], string | Msg> = 
   failed: msg({ context: "scheduled task run status" })`Failed`,
 };
 
-function statusVariant(status: ScheduledTask["lastRunStatus"]) {
+export function scheduledRunStatusVariant(status: ScheduledTask["lastRunStatus"]) {
   if (status === "failed") return "error";
   if (status === "succeeded") return "success";
   if (status === "running") return "info";
@@ -441,7 +435,10 @@ export function ScheduledTasksSettings(target: {
   }
   if (linkedTask && linkedEnvironmentId !== undefined && openedLinkTaskId !== target.taskId) {
     setOpenedLinkTaskId(target.taskId);
-    if (editor === null) setEditor({ environmentId: linkedEnvironmentId, task: linkedTask });
+    // Bot routines are edited in the Bot settings; this form has no Bot target.
+    if (editor === null && linkedTask.bot === undefined) {
+      setEditor({ environmentId: linkedEnvironmentId, task: linkedTask });
+    }
   }
   const navigate = useNavigate({ from: "/settings/scheduled-tasks" });
   const closeEditor = () => {
@@ -801,6 +798,23 @@ function ScheduledTaskRowsSkeleton() {
   );
 }
 
+function BotRoutineBadge({
+  environmentId,
+  botId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly botId: BotId;
+}) {
+  const gt = useGT();
+  const botsQuery = useEnvironmentQuery(serverEnvironment.botsLive({ environmentId, input: {} }));
+  const name = botsQuery.data?.bots.find((bot) => bot.id === botId)?.name;
+  return (
+    <Badge variant="outline">
+      {name === undefined ? gt`Bot routine` : gt`Bot routine · ${{ name }}`}
+    </Badge>
+  );
+}
+
 function ScheduledTaskRow({
   environmentId,
   task,
@@ -819,9 +833,11 @@ function ScheduledTaskRow({
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
   );
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [deliveriesOpen, setDeliveriesOpen] = useState(false);
   const isWebhook = task.schedule.type === "webhook";
+  const routineBotId = task.bot?.botId;
   const toggle = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
     label: "scheduled task enabled",
   });
@@ -860,7 +876,16 @@ function ScheduledTaskRow({
   };
   return (
     <SettingsRow
-      title={task.title}
+      title={
+        task.bot === undefined ? (
+          task.title
+        ) : (
+          <span className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="min-w-0 wrap-anywhere">{task.title}</span>
+            <BotRoutineBadge environmentId={environmentId} botId={task.bot.botId} />
+          </span>
+        )
+      }
       description={<span className="line-clamp-2">{task.prompt}</span>}
       status={
         <div className="flex flex-wrap items-center gap-2">
@@ -889,7 +914,7 @@ function ScheduledTaskRow({
             )}
           </span>
           {task.lastRunStatus !== "never" ? (
-            <Badge variant={statusVariant(task.lastRunStatus)}>
+            <Badge variant={scheduledRunStatusVariant(task.lastRunStatus)}>
               {messages(RUN_STATUS_LABELS[task.lastRunStatus])}
             </Badge>
           ) : null}
@@ -921,10 +946,28 @@ function ScheduledTaskRow({
               <MoreHorizontalIcon className="size-4" />
             </MenuTrigger>
             <MenuPopup align="end">
-              <MenuItem onClick={onEdit}>
-                <PencilIcon />
-                <T>Edit</T>
-              </MenuItem>
+              {routineBotId === undefined ? (
+                <MenuItem onClick={onEdit}>
+                  <PencilIcon />
+                  <T>Edit</T>
+                </MenuItem>
+              ) : (
+                <MenuItem
+                  onClick={() =>
+                    void navigate({
+                      to: "/settings/bots",
+                      search: {
+                        machine: environmentId,
+                        bot: routineBotId,
+                        section: isBotHomeProjectId(task.projectId) ? "home" : "projects",
+                      },
+                    })
+                  }
+                >
+                  <BotMessageSquareIcon />
+                  <T>Edit in Bots settings</T>
+                </MenuItem>
+              )}
               {isWebhook ? (
                 <MenuItem onClick={() => setDeliveriesOpen(true)}>
                   <InboxIcon />
@@ -1046,7 +1089,8 @@ function WebhookDeliveriesDialog({
                   {webhookDeliveryLabel(selected, messages)}
                 </Badge>
                 <span>
-                  {selected.method} · <ScheduledRelativeLabel value={selected.receivedAt} />
+                  {selected.method} ·{" "}
+                  <ScheduledRelativeLabel value={selected.receivedAt} mode="past" />
                 </span>
                 {selected.signatureVerified ? (
                   <span className="text-muted-foreground">
@@ -1116,7 +1160,7 @@ function WebhookDeliveriesDialog({
                     </Badge>
                     <span>{delivery.method}</span>
                     <span className="text-muted-foreground">
-                      <ScheduledRelativeLabel value={delivery.receivedAt} />
+                      <ScheduledRelativeLabel value={delivery.receivedAt} mode="past" />
                     </span>
                     {delivery.outcome === "filtered" && delivery.error ? (
                       <span className="text-muted-foreground">{delivery.error}</span>
