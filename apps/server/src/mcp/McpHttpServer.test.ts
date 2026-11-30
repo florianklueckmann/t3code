@@ -56,12 +56,14 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerHttp from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as MacCalendar from "../calendar/MacCalendar.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
+import * as McpCallerChanges from "./McpCallerChanges.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -109,6 +111,8 @@ const client = McpSchema.McpServerClient.of({
 });
 const layerTest = McpHttpServer.layerPreviewToolkit.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+  Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
   Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
   Layer.provideMerge(PreviewAutomationBroker.layer),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-test-" })),
@@ -116,6 +120,8 @@ const layerTest = McpHttpServer.layerPreviewToolkit.pipe(
 );
 const layerPullRequestsTest = McpHttpServer.layerPullRequestsToolkit.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+  Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
   Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
   Layer.provide(
     Layer.mergeAll(
@@ -255,6 +261,8 @@ it.effect.each([
       Effect.provide(
         McpHttpServer.layerDeviceToolkit.pipe(
           Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+          Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
           Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
           Layer.provide(
             Layer.mock(DeviceService.DeviceService)({
@@ -342,6 +350,8 @@ const layerRecordingTools = (calls: Array<unknown>) => {
     }),
   ).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+    Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
     Layer.provide(
       Layer.mergeAll(
         McpToolAccessTestkit.liveThreadsLayer,
@@ -1911,6 +1921,7 @@ it.effect("hides tools for links and refuses another environment while the beta 
       ).pipe(
         Layer.provide(Layer.succeedContext(settingsContext)),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
             resolve: (presented) => Effect.succeed(presented === token ? scope : undefined),
@@ -2313,11 +2324,12 @@ it.effect("admits an MCP request while the thread's forge lookup has not answere
 );
 
 it.effect(
-  "narrows an OAuth client's modes to the T3-Mode-Limit it sends, and never widens them",
+  "narrows an OAuth client to the T3-Mode-Limit and a link to the T3-Bot-Origin it sends",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
         const clientToken = "client-payload.client-signature";
+        const linkToken = "link-payload.link-signature";
         const clientScope: McpInvocationContext.McpInvocationScope = {
           environmentId,
           requestNamespace: "client:linked",
@@ -2325,6 +2337,10 @@ it.effect(
           client: { sessionId: "linked", label: "T3 Code · laptop", access: "auto" },
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
+        };
+        const linkScope: McpInvocationContext.McpInvocationScope = {
+          ...clientScope,
+          client: { ...clientScope.client!, linked: true },
         };
         // Starts a thread at the modes the gate hands it, so the outcome is those modes.
         const StartsToolkit = Toolkit.make(
@@ -2340,6 +2356,7 @@ it.effect(
             dependencies: [
               McpInvocationContext.McpInvocationContext,
               ThreadManagementService.ThreadManagementService,
+              McpCallerChanges.McpCallerChanges,
             ],
           }),
         );
@@ -2350,14 +2367,21 @@ it.effect(
               starts: McpToolAccess.startsThreads(
                 (input) => input,
                 (_, modes) =>
-                  Effect.succeed({ modes: `${modes.runtimeMode}/${modes.interactionMode}` }),
+                  Effect.succeed({
+                    modes: `${modes.runtimeMode}/${modes.interactionMode}${
+                      modes.botOrigin === undefined
+                        ? ""
+                        : ` for ${modes.botOrigin.botName} of ${modes.botOrigin.environmentId}`
+                    }`,
+                  }),
                 "stamped",
               ),
             }),
           ),
         ).pipe(
-          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
           Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
           Layer.provide(
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
               resolve: () => Effect.undefined,
@@ -2369,7 +2393,9 @@ it.effect(
                 Effect.succeed(
                   request.headers.authorization === `Bearer ${clientToken}`
                     ? clientScope
-                    : undefined,
+                    : request.headers.authorization === `Bearer ${linkToken}`
+                      ? linkScope
+                      : undefined,
                 ),
             }),
           ),
@@ -2396,12 +2422,17 @@ it.effect(
           ),
         );
         /** Starts a thread as the client, with `limit` as T3-Mode-Limit; the HTTP status or the outcome. */
-        const start = (limit: string | undefined, args: Record<string, string> = {}) =>
+        const start = (
+          limit: string | undefined,
+          args: Record<string, string> = {},
+          as: { readonly token?: string; readonly botOrigin?: string } = {},
+        ) =>
           Effect.gen(function* () {
             const headers = {
               accept: "application/json, text/event-stream",
-              authorization: `Bearer ${clientToken}`,
+              authorization: `Bearer ${as.token ?? clientToken}`,
               ...(limit === undefined ? {} : { "t3-mode-limit": limit }),
+              ...(as.botOrigin === undefined ? {} : { "t3-bot-origin": as.botOrigin }),
             };
             const initialize = yield* httpClient.post("/mcp", {
               headers,
@@ -2453,8 +2484,148 @@ it.effect(
         expect(yield* start("auto")).toBe(400);
         expect(yield* start("auto/default/extra")).toBe(400);
         expect(yield* start("root/default")).toBe(400);
+
+        // Only a link names the Bot its request works for, and only to narrow it.
+        const researcher = "environment-laptop/researcher/Research%20%26%20notes";
+        expect(yield* start(undefined, {}, { botOrigin: researcher })).toBe("auto/default");
+        expect(yield* start(undefined, {}, { token: linkToken, botOrigin: researcher })).toBe(
+          "auto/default for Research & notes of environment-laptop",
+        );
+        expect(yield* start(undefined, {}, { token: linkToken })).toBe("auto/default");
+        for (const malformed of [
+          "environment-laptop/researcher",
+          "environment-laptop/researcher/",
+          "a/bad:id/Name",
+          "a/b/c/d",
+        ]) {
+          expect(yield* start(undefined, {}, { token: linkToken, botOrigin: malformed })).toBe(400);
+        }
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("lists and runs only the sealed set for a sealed load, whatever it asks for", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const scope: McpInvocationContext.McpThreadInvocationScope = {
+        environmentId,
+        requestNamespace: "homeToken",
+        thread: {
+          threadId: ThreadId.make("thread-home"),
+          providerSessionId: "homeToken",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      const tool = (name: string) =>
+        Tool.make(name, {
+          description: name,
+          success: Schema.Struct({}),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+        });
+      const HomeToolkit = Toolkit.make(
+        tool("t3_bot"),
+        tool("t3_thread_read"),
+        tool("schedule_task"),
+        tool("task_status"),
+      );
+      const reads = McpToolAccess.reads(() => Effect.succeed({}));
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        Layer.mergeAll(
+          McpHttpServer.toolkitRegistration(
+            HomeToolkit,
+            McpToolAccess.toLayer(HomeToolkit, {
+              t3_bot: reads,
+              t3_thread_read: reads,
+              schedule_task: reads,
+              task_status: reads,
+            }),
+          ),
+          McpHttpServer.layerToolSearch,
+          McpHttpServer.layerSealedLoadTools,
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            resolve: (token) => Effect.succeed(token === "homeToken" ? scope : undefined),
+          }),
+        ),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const session = (sealed: boolean) =>
+        Effect.gen(function* () {
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization: "Bearer homeToken",
+            ...(sealed ? { [McpInvocationContext.SEALED_LOAD_HEADER]: "1" } : {}),
+          };
+          const initialize = yield* httpClient.post("/mcp", {
+            headers,
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+              "application/json",
+            ),
+          });
+          const rpc = (method: string, params: object) =>
+            httpClient
+              .post("/mcp", {
+                headers: {
+                  ...headers,
+                  "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                  "mcp-protocol-version": "2025-06-18",
+                },
+                body: HttpBody.text(
+                  JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                  "application/json",
+                ),
+              })
+              .pipe(
+                Effect.flatMap((response) => response.text),
+                Effect.map(
+                  (text) =>
+                    JSON.parse(text.replace(/^[\s\S]*?data: /u, "")) as {
+                      readonly result?: {
+                        readonly tools?: ReadonlyArray<{ readonly name: string }>;
+                        readonly structuredContent?: unknown;
+                      };
+                      readonly error?: { readonly message: string };
+                    },
+                ),
+              );
+          return {
+            listed: rpc("tools/list", {}).pipe(
+              Effect.map((body) => (body.result?.tools ?? []).map((listed) => listed.name).sort()),
+            ),
+            call: (name: string) => rpc("tools/call", { name, arguments: {} }),
+          };
+        });
+
+      const sealed = yield* session(true);
+      expect(yield* sealed.listed).toEqual(["t3_bot", "t3_thread_read"]);
+      expect((yield* sealed.call("t3_bot")).result?.structuredContent).toEqual({});
+      for (const name of ["schedule_task", "task_status", "tool_search", "tool_call"]) {
+        const refused = yield* sealed.call(name);
+        expect(refused.result?.structuredContent, name).toBeUndefined();
+        expect(JSON.stringify(refused), name).toContain(name);
+      }
+      const plain = yield* session(false);
+      expect(yield* plain.listed).toEqual([
+        "schedule_task",
+        "t3_bot",
+        "t3_thread_read",
+        "task_status",
+      ]);
+      expect((yield* plain.call("schedule_task")).result?.structuredContent).toEqual({});
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("lists optional tools to a deferring client only after tool_search loads them", () =>
@@ -2744,6 +2915,12 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       );
       const blockedMeta = yield* proxying.call("tool_call", { name: "tool_call", arguments: {} });
       expect(blockedMeta.error?.message).toContain("Cannot invoke 'tool_call'");
+      // Calendar tools answer only on a granted Calendar's own session.
+      const blockedCalendar = yield* proxying.call("tool_call", {
+        name: "create_event",
+        arguments: {},
+      });
+      expect(blockedCalendar.error?.message).toContain("Cannot invoke 'create_event'");
       const blockedDisabled = yield* proxying.call("tool_call", {
         name: "disabled_secret",
         arguments: {},
@@ -2766,6 +2943,185 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         "schedule_task",
         "small_budget_tool",
       ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("serves the calendar tool only on a thread's Calendar (this Mac) session", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const reads: Array<string> = [];
+      let writable = false;
+      const scopes = new Map<string, McpInvocationContext.McpThreadInvocationScope>([
+        [
+          "threadToken",
+          {
+            environmentId,
+            requestNamespace: "threadToken",
+            thread: {
+              threadId: ThreadId.make("thread-calendar"),
+              providerSessionId: "threadToken",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          },
+        ],
+      ]);
+      const OtherToolkit = Toolkit.make(
+        Tool.make("t3_thread_read", {
+          description: "Reads a thread.",
+          success: Schema.Struct({}),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+        }),
+      );
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        Layer.mergeAll(
+          McpHttpServer.toolkitRegistration(
+            OtherToolkit,
+            McpToolAccess.toLayer(OtherToolkit, {
+              t3_thread_read: McpToolAccess.reads(() => Effect.succeed({})),
+            }),
+          ),
+          McpHttpServer.layerCalendarToolkit,
+        ),
+      ).pipe(
+        Layer.provide(
+          Layer.mock(MacCalendar.MacCalendar)({
+            canWrite: (caller) => Effect.succeed(writable && !caller.sealedLoad),
+            listEvents: (caller) =>
+              Effect.sync(() => {
+                reads.push(caller.threadId);
+                return { timeZone: "Europe/Berlin", calendars: [], events: [], truncated: false };
+              }),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            resolve: (token) => Effect.succeed(scopes.get(token)),
+          }),
+        ),
+        Layer.provide(
+          Layer.succeed(McpHttpServer.McpClientAuthenticator)({
+            authenticate: (request) =>
+              Effect.succeed(
+                request.headers.authorization === "Bearer clientToken"
+                  ? {
+                      environmentId,
+                      requestNamespace: "clientToken",
+                      thread: undefined,
+                      client: { sessionId: "client", label: "Outside", access: "full-access" },
+                      capabilities: new Set(["orchestration"]),
+                      issuedAt: 1,
+                    }
+                  : undefined,
+              ),
+          }),
+        ),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const session = (token: string, toolset: string | undefined) =>
+        Effect.gen(function* () {
+          const headers = {
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${token}`,
+            ...(toolset === undefined ? {} : { "t3-toolset": toolset }),
+          };
+          const initialize = yield* httpClient.post("/mcp", {
+            headers,
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+              "application/json",
+            ),
+          });
+          const rpc = (method: string, params: object) =>
+            httpClient
+              .post("/mcp", {
+                headers: {
+                  ...headers,
+                  "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                  "mcp-protocol-version": "2025-06-18",
+                },
+                body: HttpBody.text(
+                  JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                  "application/json",
+                ),
+              })
+              .pipe(
+                Effect.flatMap((response) => response.text),
+                Effect.map(
+                  (text) =>
+                    JSON.parse(
+                      text
+                        .split("\n")
+                        .find((line) => line.startsWith("data: ") || line.startsWith("{"))!
+                        .replace(/^data: /u, ""),
+                    ) as {
+                      result?: {
+                        tools?: ReadonlyArray<{
+                          name: string;
+                          annotations?: { readOnlyHint?: boolean };
+                        }>;
+                        isError?: boolean;
+                      };
+                      error?: { message: string };
+                    },
+                ),
+              );
+          return {
+            listed: rpc("tools/list", {}).pipe(
+              Effect.map((body) => body.result?.tools?.map((tool) => tool.name) ?? []),
+            ),
+            tools: rpc("tools/list", {}).pipe(Effect.map((body) => body.result?.tools ?? [])),
+            call: (name: string) =>
+              rpc("tools/call", {
+                name,
+                arguments: name === "list_events" ? { start: "2026-11-18", end: "2026-11-19" } : {},
+              }),
+          };
+        });
+
+      // T3 Code's own server, as every thread loads it: no calendar tool, listed or called.
+      const t3 = yield* session("threadToken", undefined);
+      expect(yield* t3.listed).toEqual(["t3_thread_read"]);
+      expect((yield* t3.call("list_events")).error?.message).toBe("Tool 'list_events' not found");
+      // The granted calendar's server entry: only the calendar tool, marked read-only.
+      const calendar = yield* session("threadToken", "calendar");
+      expect(yield* calendar.listed).toEqual(["list_events"]);
+      expect((yield* calendar.tools)[0]?.annotations?.readOnlyHint).toBe(true);
+      expect((yield* calendar.call("t3_thread_read")).error?.message).toBe(
+        "Tool 't3_thread_read' not found",
+      );
+      expect((yield* calendar.call("list_events")).result?.isError).toBe(false);
+      expect(reads).toEqual(["thread-calendar"]);
+      expect((yield* calendar.call("create_event")).error?.message).toBe(
+        "Tool 'create_event' not found",
+      );
+      writable = true;
+      expect((yield* calendar.listed).toSorted()).toEqual([
+        "create_event",
+        "delete_event",
+        "list_events",
+        "update_event",
+      ]);
+      expect(yield* t3.listed).toEqual(["t3_thread_read"]);
+      expect(
+        (yield* calendar.tools).find(({ name }) => name === "create_event")?.annotations
+          ?.readOnlyHint,
+      ).toBe(false);
+      // An outside client never reaches it, whatever it sends.
+      const outside = yield* session("clientToken", "calendar");
+      expect(yield* outside.listed).toEqual([]);
+      expect((yield* outside.call("list_events")).error?.message).toBe(
+        "Tool 'list_events' not found",
+      );
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

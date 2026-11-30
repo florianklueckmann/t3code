@@ -1,3 +1,4 @@
+import * as BotContinuation from "./bots/BotContinuation.ts";
 import {
   AgentToolsListError,
   GitCommandError,
@@ -78,6 +79,7 @@ import {
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ThreadLaunchError,
+  type OrchestrationV2ThreadLaunchInput,
   type OrchestrationProjectShell,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
@@ -143,6 +145,13 @@ import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
+import * as BotAttention from "./bots/BotAttention.ts";
+import * as BotHomeCheck from "./bots/BotHomeCheck.ts";
+import * as BotHomeFolders from "./bots/BotHomeFolders.ts";
+import * as BotFailureDiagnosis from "./bots/BotFailureDiagnosis.ts";
+import * as BotMaintenance from "./bots/BotMaintenance.ts";
+import * as BotService from "./bots/BotService.ts";
+import * as BotTaskService from "./bots/BotTaskService.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
@@ -210,6 +219,9 @@ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ManagedProviders from "./policy/managedProviders.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import * as McpConnectionOAuth from "./mcpConnections/McpConnectionOAuth.ts";
+import * as McpConnections from "./mcpConnections/McpConnections.ts";
+import * as MacCalendar from "./calendar/MacCalendar.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
@@ -1508,6 +1520,7 @@ export const layerWsRpc = (
       const projectStore = yield* ProjectStore.ProjectStoreV2;
       const projectService = yield* ProjectService.ProjectService;
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const botHomeFolders = yield* BotHomeFolders.BotHomeFolders;
       const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
@@ -1544,6 +1557,44 @@ export const layerWsRpc = (
       // The service's messages are built from its own attributes, so they are safe to send.
       const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
         new WorkflowRequestError({ message: error.message });
+      const bots = yield* BotService.BotService;
+      /**
+       * Links a new conversation before launch, so its first turn already runs with its Bot.
+       * Succeeds with whether the launch is a Bot's thread, which works in the project root.
+       */
+      const prepareBotConversation = (input: OrchestrationV2ThreadLaunchInput) => {
+        const { botId, threadId } = input;
+        const refused = (message: string, cause?: unknown) =>
+          new OrchestrationV2ThreadLaunchError({
+            commandId: input.commandId,
+            projectId: input.projectId,
+            message,
+            cause,
+          });
+        if (botId === undefined)
+          // An agent may have started the conversation empty; the user's first message lands here.
+          return threadId === undefined || input.reuseExistingThread !== true
+            ? Effect.succeed(false)
+            : bots.scopeOfThread(threadId).pipe(
+                Effect.map((scope) => scope !== undefined),
+                Effect.mapError((cause) => refused(cause.message, cause)),
+              );
+        if (threadId === undefined)
+          return Effect.fail(refused("A Bot conversation needs a thread id at launch."));
+        return bots.prepareConversation({ botId, projectId: input.projectId, threadId }).pipe(
+          Effect.as(true),
+          Effect.mapError((cause) => refused(cause.message, cause)),
+        );
+      };
+      const botTasks = yield* BotTaskService.BotTaskService;
+      const botContinuation = yield* BotContinuation.BotContinuation;
+      const mcpConnections = yield* McpConnections.McpConnections;
+      const macCalendar = yield* MacCalendar.MacCalendar;
+      const mcpConnectionOAuth = yield* McpConnectionOAuth.McpConnectionOAuth;
+      const botMaintenance = yield* BotMaintenance.BotMaintenance;
+      const botHomeCheck = yield* BotHomeCheck.BotHomeCheck;
+      const botAttention = yield* BotAttention.BotAttention;
+      const botFailureDiagnosis = yield* BotFailureDiagnosis.BotFailureDiagnosis;
       const secretRequests = yield* SecretRequests.SecretRequests;
       const feedbackStore = yield* FeedbackStore.FeedbackStore;
       const guestShares = yield* GuestShareService.GuestShareService;
@@ -2026,6 +2077,7 @@ export const layerWsRpc = (
             onNone: () => ({}),
             onSome: (root) => ({ scratchWorkspaceRoot: root }),
           }),
+          botHomesRoot: botHomeFolders.root,
           newProjectsRoot: managedFolders.namedProjectsRoot,
           ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
           serverTime: DateTime.formatIso(yield* DateTime.now),
@@ -2309,7 +2361,16 @@ export const layerWsRpc = (
             Effect.andThen(
               startup
                 .enqueueCommand(
-                  threadLaunch.resolveClientWorkspaceStrategy(input).pipe(
+                  prepareBotConversation(input).pipe(
+                    // Like its Home, a Bot conversation works in the project root; tasks get worktrees.
+                    Effect.flatMap((botThread) =>
+                      threadLaunch.resolveClientWorkspaceStrategy(
+                        // Like its Home, a Bot conversation works in the project root; tasks get worktrees.
+                        botThread
+                          ? { projectId: input.projectId, workspaceStrategy: { type: "root" } }
+                          : input,
+                      ),
+                    ),
                     Effect.tap((workspaceStrategy) =>
                       threadLaunch.checkWorktreeBase({
                         commandId: input.commandId,
@@ -2349,6 +2410,7 @@ export const layerWsRpc = (
                             }),
                         createdBy: "user",
                         creationSource: input.creationSource ?? "web",
+                        ...(input.botId === undefined ? {} : { botId: input.botId }),
                       }),
                     ),
                     Effect.provide(intakeContext),
@@ -2526,6 +2588,61 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.rotateWebhookToken(input)),
           ),
+        [WS_METHODS.botsSubscribe]: (_input) => bots.subscribeList(),
+        [WS_METHODS.botsGet]: (input) => bots.get(input),
+        [WS_METHODS.botsGetContinuation]: (input) => botContinuation.get(input),
+        [WS_METHODS.botsListContinuationRevisions]: (input) => botContinuation.history(input),
+        [WS_METHODS.botsSaveContinuation]: (input) => botContinuation.save(input, { kind: "user" }),
+        [WS_METHODS.botsGetMaintenance]: (input) => botMaintenance.get(input),
+        [WS_METHODS.botsConfigureMaintenance]: (input) => botMaintenance.configure(input),
+        [WS_METHODS.botsRunMaintenance]: (input) => botMaintenance.run(input),
+        [WS_METHODS.botsGetHomeCheck]: (input) => botHomeCheck.get(input),
+        [WS_METHODS.botsConfigureHomeCheck]: (input) => botHomeCheck.configure(input),
+        [WS_METHODS.botsGetAttention]: (input) => botAttention.get(input.botId),
+        [WS_METHODS.botsConfigureAttention]: (input) => botAttention.configure(input),
+        [WS_METHODS.botsGetFailureDiagnosis]: (input) => botFailureDiagnosis.get(input),
+        [WS_METHODS.botsConfigureFailureDiagnosis]: (input) => botFailureDiagnosis.configure(input),
+        [WS_METHODS.botsCreate]: (input) => bots.create(input),
+        [WS_METHODS.botsUpdate]: (input) => bots.update(input),
+        [WS_METHODS.botsSetArchived]: (input) => bots.setArchived(input),
+        [WS_METHODS.botsSetMcpGrants]: (input) => bots.setMcpGrants(input),
+        [WS_METHODS.botsAttachProject]: (input) => bots.attachProject(input),
+        [WS_METHODS.botsUpdateProjectContext]: (input) => bots.updateProjectContext(input),
+        [WS_METHODS.botsDetachProject]: (input) => bots.detachProject(input),
+        [WS_METHODS.botsOpenHome]: (input) => bots.openHome(input),
+        [WS_METHODS.botsRemoveHome]: (input) => bots.removeHome(input),
+        [WS_METHODS.botsSubscribeTasks]: (input) => botTasks.subscribeList(input),
+        [WS_METHODS.botsGetTaskResult]: (input) => botTasks.getResult(input),
+        [WS_METHODS.botsStartTask]: (input) => botTasks.start(input),
+        [WS_METHODS.botsCancelTask]: (input) => botTasks.cancel(input),
+        [WS_METHODS.botsGetWorktreePool]: (input) => botTasks.worktreePool(input.projectId),
+        [WS_METHODS.botsClearWorktreePool]: (input) => botTasks.clearWorktreePool(input.projectId),
+        // The app's user records directly, so it is a standing instruction.
+        [WS_METHODS.botsRecordLearning]: (input) =>
+          bots
+            .recordLearning({ ...input, origin: "instruction", source: { kind: "user" } })
+            .pipe(Effect.map((recorded) => recorded.bot)),
+        [WS_METHODS.botsDecideLearning]: (input) => bots.decideLearning(input),
+        [WS_METHODS.botsRetireLearning]: (input) => bots.retireLearning(input),
+        [WS_METHODS.botsRestoreLearning]: (input) =>
+          bots.restoreLearning({ ...input, source: { kind: "user" } }),
+        [WS_METHODS.botsDecideLearningSuggestion]: (input) => bots.decideLearningSuggestion(input),
+        [WS_METHODS.botsSubscribeLearningNotices]: (input) => bots.subscribeLearningNotices(input),
+        [WS_METHODS.mcpConnectionsList]: (_input) => mcpConnections.list,
+        [WS_METHODS.mcpConnectionsCreate]: (input) => mcpConnections.create(input),
+        [WS_METHODS.mcpConnectionsUpdate]: (input) => mcpConnections.update(input),
+        [WS_METHODS.mcpConnectionsRemove]: (input) => mcpConnections.remove(input),
+        [WS_METHODS.mcpConnectionsRefresh]: (input) => mcpConnections.refresh(input),
+        [WS_METHODS.mcpConnectionsOAuthStart]: (input) => mcpConnectionOAuth.start(input),
+        [WS_METHODS.mcpConnectionsOAuthComplete]: (input) => mcpConnectionOAuth.complete(input),
+        [WS_METHODS.mcpConnectionsOAuthCancel]: (input) => mcpConnectionOAuth.cancel(input),
+        [WS_METHODS.mcpConnectionsOAuthDisconnect]: (input) =>
+          mcpConnectionOAuth.disconnect(input.connectionId),
+        [WS_METHODS.mcpConnectionsOAuthSubscribe]: (input) =>
+          mcpConnectionOAuth.subscribe(input.connectionId),
+        [WS_METHODS.mcpConnectionsCalendarInspect]: (_input) => macCalendar.inspect,
+        [WS_METHODS.mcpConnectionsCalendarSetup]: (_input) => macCalendar.setup,
+        [WS_METHODS.mcpConnectionsCalendarUpdate]: (input) => mcpConnections.updateCalendar(input),
         [WS_METHODS.guestShareCreate]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(guestShares.create(input)),
@@ -3184,6 +3301,7 @@ export const layerWsRpc = (
                   title: project.title,
                   workspaceRoot: project.workspaceRoot,
                   createWorkspaceRootIfMissing: true,
+                  ...(project.area === undefined ? {} : { area: project.area }),
                 })
                 .pipe(
                   Effect.asVoid,
@@ -3334,7 +3452,9 @@ export const layerWsRpc = (
                 new ProjectMutationError({
                   commandId: mutation.commandId,
                   message:
-                    cause._tag === "ProjectNotEmptyError" || cause._tag === "ProjectInvalidError"
+                    cause._tag === "ProjectNotEmptyError" ||
+                    cause._tag === "ProjectInvalidError" ||
+                    cause._tag === "ProjectBotAttachedError"
                       ? cause.message
                       : "Failed to mutate project.",
                   cause,

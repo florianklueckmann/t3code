@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isBotHomeProjectId,
   MessageId,
   type ModelSelection,
   ThreadId,
@@ -26,7 +27,10 @@ import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageInt
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
-import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
+import {
+  BOT_HOME_PROJECT_REFUSAL,
+  mutateProjectWithClone,
+} from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
@@ -59,11 +63,13 @@ function projectFailure(error: Project.ProjectServiceError) {
   const message =
     error._tag === "ProjectInvalidError"
       ? error.detail
-      : error._tag === "ProjectNotFoundError"
-        ? "The project was not found."
-        : error._tag === "ProjectConflictError"
-          ? "The workspace is already registered to a project."
-          : "The project is not empty; force=true is required to delete it.";
+      : error._tag === "ProjectBotAttachedError"
+        ? error.message
+        : error._tag === "ProjectNotFoundError"
+          ? "The project was not found."
+          : error._tag === "ProjectConflictError"
+            ? "The workspace is already registered to a project."
+            : "The project is not empty; force=true is required to delete it.";
   return new OrchestratorMcpFailure({ code: "invalid_request", message });
 }
 
@@ -230,7 +236,7 @@ const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_thread_launch: McpToolAccess.startsThreads(
     (input) => input,
-    (input, { runtimeMode, interactionMode, linkOrigin }) =>
+    (input, { runtimeMode, interactionMode, linkOrigin, botOrigin }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const context = yield* readCaller();
@@ -510,13 +516,15 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               }),
           createdBy: "agent",
           creationSource: "mcp",
+          ...(caller === undefined ? {} : { createdByThreadId: caller.id }),
           ...(linkOrigin === undefined ? {} : { linkOrigin }),
-          // Kept only alongside linkOrigin: thread.create drops it otherwise.
+          // Kept only alongside linkOrigin: thread.create drops them otherwise.
           ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
           // A link's word for it, like `delegatedFrom`: nothing else may name a run.
           ...(linkOrigin === undefined || input.workflowRun === undefined
             ? {}
             : { workflowRun: input.workflowRun }),
+          ...(botOrigin === undefined ? {} : { botOrigin }),
         }).pipe(
           Effect.mapError((error) => {
             if (error._tag === "AttachmentClaimError") {
@@ -557,8 +565,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   ),
   t3_thread_import: McpToolAccess.startsThreads(
     (input) => input,
-    (input, { runtimeMode, interactionMode, linkOrigin }) =>
+    (input, { runtimeMode, interactionMode, linkOrigin, botOrigin }) =>
       Effect.gen(function* () {
+        if (botOrigin !== undefined)
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "A Bot's thread cannot be imported without its Bot.",
+          });
         // The receiving half of a move, which only arrives over a link.
         if ((yield* McpInvocationContext.McpInvocationContext).client?.linked !== true)
           return yield* new OrchestratorMcpFailure({
@@ -683,12 +696,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             (input.scripts?.length ?? 0) > 0 ||
             (input.trackedFolders?.length ?? 0) > 0 ||
             input.createWorkspaceRootIfMissing !== undefined ||
-            (input.defaultModelSelection !== undefined && input.defaultModelSelection !== null)
+            (input.defaultModelSelection !== undefined && input.defaultModelSelection !== null) ||
+            input.area != null
           )
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
               message:
-                "A project started from its title takes only a title; set scripts or defaultModelSelection afterwards with t3_project_update.",
+                "A project started from its title takes only a title; set scripts, defaultModelSelection or area afterwards with t3_project_update.",
             });
           const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
           const created = yield* folders
@@ -736,6 +750,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   ),
   t3_project_update: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
+      if (isBotHomeProjectId(input.projectId))
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: BOT_HOME_PROJECT_REFUSAL,
+        });
       const projects = yield* Project.ProjectService;
       const updated = yield* projects
         .update({ ...input, commandId: yield* newCommandId() })

@@ -17,6 +17,7 @@ import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { BOT_DRIVERS } from "../bots/BotProviderSupport.ts";
 import { resolveServerInstallation } from "../cli/invocation.ts";
 import { readAgentActivityPublishingActive } from "../cloud/config.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
@@ -210,6 +211,8 @@ export const make = Effect.gen(function* () {
     serverConfig.desktopTelemetryControlFd !== undefined;
 
   const databaseMigration = databaseMigrationHead(serverConfig.dbPath);
+  // Fixed-time schedules run in the process's local zone.
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
   const descriptor: ExecutionEnvironmentDescriptor = {
     environmentId,
     label,
@@ -221,6 +224,7 @@ export const make = Effect.gen(function* () {
     serverVersion: packageJson.version,
     orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
     ...(databaseMigration === undefined ? {} : { databaseMigration }),
+    ...(timeZone === undefined ? {} : { timeZone }),
     capabilities: {
       repositoryIdentity: true,
       connectionProbe: true,
@@ -256,6 +260,7 @@ export const make = Effect.gen(function* () {
       threadSnooze: true,
       threadForceStop: true,
       hostPressure: true,
+      threadConversationRecovery: true,
       environmentThemes: true,
       usageLimitSources: true,
       providerWorkspaceSnapshotsOnDemand: true,
@@ -282,12 +287,31 @@ export const make = Effect.gen(function* () {
       environmentIcon: true,
       projectCloneTracking: true,
       projectOrganization: true,
+      projectAreas: true,
       ignoredFileListing: true,
       ignoredFileSearch: true,
       triage: true,
       oneTimeSchedules: true,
       freshContext: true,
       scheduledTaskThreadModes: true,
+      bots: true,
+      botContinuation: true,
+      botMaintenance: true,
+      botMaintenanceRun: true,
+      botHomeCheck: true,
+      botAttention: true,
+      botFailureDiagnosis: true,
+      botLearningNotices: true,
+      botWorktreePool: true,
+      botProviders: BOT_DRIVERS,
+      botAppearance: true,
+      botAppearanceParts: true,
+      botRoutines: true,
+      botHomeRoutines: true,
+      botTaskResults: true,
+      botConversations: true,
+      mcpConnections: true,
+      mcpConnectionsOAuth: true,
       npmReleaseLookup: true,
       voiceTranscription: isSpeechPlatformSupported(hostPlatform, hostArchitecture, hostLibc),
       cloudVoiceTranscription: true,
@@ -305,6 +329,7 @@ export const make = Effect.gen(function* () {
       linkThreadStream: true,
       linkClientPairing: true,
       linkPairingForLink: true,
+      botOrigin: true,
       threadImport: true,
       mcpApprovalCodes: true,
       peerLinkPairingCodes: true,

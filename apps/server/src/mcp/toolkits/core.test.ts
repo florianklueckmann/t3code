@@ -74,6 +74,7 @@ import * as PeerLinks from "../../peer/PeerLinks.ts";
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+  Layer.provide(McpToolAccessTestkit.layerNoBotOwners),
 );
 
 const declaredFailure = (result: McpSchema.CallToolResult) => {
@@ -98,6 +99,7 @@ const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
   Layer.provide(
     Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   ),
+  Layer.provide(McpToolAccessTestkit.layerNoBotOwners),
 );
 
 const threadId = ThreadId.make("mcp-core-thread");
@@ -146,6 +148,8 @@ it.effect("checks capability through the production registration", () =>
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
       ),
@@ -181,6 +185,8 @@ it.effect("an answered question reports already answered instead of not found", 
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -257,6 +263,7 @@ it.effect("a pending question read keeps option previews", () => {
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -394,6 +401,8 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
     Effect.provide(
       McpHttpServer.layerHtmlToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(McpProviderSessions.layer),
         Layer.provide(ThreadViewers.layer),
         Layer.provide(PreviewBrowser.layer),
@@ -415,6 +424,7 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
                 providerInstanceId: ProviderInstanceId.make("codex"),
                 runtimeMode: id === fullAccessThreadId ? "full-access" : "approval-required",
                 interactionMode: "default",
+                lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
               } as OrchestrationV2ThreadShell),
           }),
         ),
@@ -490,6 +500,8 @@ it.effect("records only failed calls of tools that hand off no work", () => {
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -583,6 +595,7 @@ it.effect("t3_queue list and read load only the queued runs and their messages",
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(historyReads(reads)),
       ),
@@ -625,6 +638,7 @@ it.effect("handoff analytics read only the caller's active run and its message",
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(historyReads(reads, { attachments, dispatched })),
         Layer.provide(
@@ -665,6 +679,8 @@ it.effect("rejects an unknown organize target instead of archiving the calling t
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -702,6 +718,8 @@ it.effect("keeps unexpected handler defects private through the production regis
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -820,6 +838,8 @@ it.effect("a client caller targets any thread within its ceiling and cannot act 
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -884,6 +904,7 @@ it.effect("an MCP pin lands above every existing pin, as a client pin does", () 
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -944,6 +965,8 @@ it.effect("search names the calling thread, so an agent can tell its own match a
       McpHttpServer.layerThreadToolkit.pipe(
         Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerNoBotOwners),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(
@@ -1007,6 +1030,8 @@ it.effect("a read-only client reads threads and is refused every write before it
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -1109,6 +1134,8 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
     Effect.provide(
       layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
       ),
@@ -1137,6 +1164,8 @@ it.effect("hides act-as-caller tools from a client caller", () =>
     Effect.provide(
       layerOrchestratorToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
         Layer.provide(ServerSettings.layerTest()),
@@ -1192,6 +1221,8 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
     Effect.provide(
       layerOrchestratorToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
         Layer.provide(ServerSettings.layerTest()),
@@ -1272,6 +1303,9 @@ it.effect.each([
       McpHttpServer.layerThreadToolkit.pipe(
         Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerNoBotOwners),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
         Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
@@ -1289,8 +1323,10 @@ it.effect.each([
   ),
 );
 
-it.effect("run_scheduled_task_now reports why a started run failed to dispatch", () =>
-  Effect.gen(function* () {
+it.effect("run_scheduled_task_now reports why a started run failed to dispatch", () => {
+  // The run counts as the user's own only when the caller's thread says so.
+  const requests: Array<{ readonly requestedIn: unknown } | undefined> = [];
+  return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const result = yield* server
       .callTool({ name: "run_scheduled_task_now", arguments: { taskId: "task-full-access" } })
@@ -1307,11 +1343,14 @@ it.effect("run_scheduled_task_now reports why a started run failed to dispatch",
       lastRunStatus: "failed",
       lastRunError: "the provider is disabled",
     });
+    expect(requests).toMatchObject([{ requestedIn: null }]);
   }).pipe(
     Effect.provide(
       McpHttpServer.layerThreadToolkit.pipe(
         Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerNoBotOwners),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
         Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
@@ -1322,21 +1361,23 @@ it.effect("run_scheduled_task_now reports why a started run failed to dispatch",
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({
             list: () =>
               Effect.succeed({ tasks: [scheduledTask("task-full-access", "full-access")] }),
-            runNow: () =>
-              Effect.succeed({
+            runNow: (_input, options) => {
+              requests.push(options);
+              return Effect.succeed({
                 threadId: null,
                 task: {
                   ...(scheduledTask("task-full-access", "full-access") as object),
                   lastRunStatus: "failed" as const,
                   lastRunError: "the provider is disabled",
                 },
-              } as never),
+              } as never);
+            },
           }),
         ),
       ),
     ),
-  ),
-);
+  );
+});
 
 function scheduledTask(id: string, runtimeMode: "auto" | "full-access"): never {
   return {
@@ -1386,6 +1427,8 @@ it.effect.each(["t3_thread_interrupt", "t3_workflow_stop"])(
       Effect.provide(
         layerOrchestratorToolkit.pipe(
           Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+          Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
           Layer.provide(NodeCrypto.layer),
           Layer.provide(
             Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -1455,6 +1498,8 @@ it.effect(
       Effect.provide(
         layerOrchestratorToolkit.pipe(
           Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+          Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
           Layer.provide(NodeCrypto.layer),
           Layer.provide(
             Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -1559,6 +1604,8 @@ it.effect("discovers workflow stop targets and requires orchestration capability
     Effect.provide(
       layerOrchestratorToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -1640,6 +1687,8 @@ it.effect("only the caller that prepared a pending upload can discard it", () =>
     Effect.provide(
       McpHttpServer.layerAttachmentToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(AssetSigner.layer.pipe(Layer.provideMerge(ServerSecretStore.layer))),
         Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-attachment-" })),
@@ -1722,6 +1771,8 @@ it.effect.each([
     Effect.provide(
       McpHttpServer.layerAttachmentToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
             getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
@@ -1779,6 +1830,8 @@ it.effect(
       Effect.provide(
         layerOrchestratorToolkit.pipe(
           Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
+          Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
           Layer.provide(NodeCrypto.layer),
           Layer.provide(
             Layer.mock(ThreadManagement.ThreadManagementService)({
