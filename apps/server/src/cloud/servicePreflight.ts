@@ -3,8 +3,14 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { BUILD_MIGRATION_HEAD, recordedMigrations } from "../persistence/databaseMigrationHead.ts";
-import { skippedV2Migrations } from "../persistence/Migrations.ts";
+import { legacyBotMigrationHead } from "../bots/persistence/legacyBotHistory.ts";
+import {
+  BUILD_MIGRATION_HEAD,
+  recordedForkMigrations,
+  recordedMigrations,
+} from "../persistence/databaseMigrationHead.ts";
+import { isLegacyForkMigration, unknownForkMigrations } from "../persistence/ForkMigrations.ts";
+import { migrationManifest, skippedV2Migrations } from "../persistence/Migrations.ts";
 import { reconciledV2PreviewHistory } from "../persistence/reconcileV2PreviewMigration.ts";
 import type * as ProcessRunner from "../processRunner.ts";
 import {
@@ -59,12 +65,24 @@ export function runServicePreflight(input: {
   }
 
   const recorded = recordedMigrations(input.databasePath);
-  if (recorded === null) {
+  const recordedFork = recordedForkMigrations(input.databasePath);
+  if (recorded === null || recordedFork === null) {
     return {
       status: "blocked",
       version,
       reason: `Could not read this database to confirm t3@${version} supports it.`,
     };
+  }
+  const unknownFork = unknownForkMigrations(recordedFork);
+  if (unknownFork.length > 0) {
+    return {
+      status: "blocked",
+      version,
+      reason: `This database has fork migrations that t3@${version} does not know: ${unknownFork.join(", ")}. A newer or different fork build wrote them, and running t3@${version} on this database is not safe. Stay on the build that wrote them.`,
+    };
+  }
+  if (legacyBotMigrationHead(recorded) !== undefined) {
+    return { status: "ready", version, launcherProtocol };
   }
   const newer = recorded
     .filter(({ id }) => id > BUILD_MIGRATION_HEAD)
@@ -78,7 +96,21 @@ export function runServicePreflight(input: {
   }
 
   // Startup reconciles V2 preview ids before it checks the history, so check what it will see.
-  const reconciled = reconciledV2PreviewHistory(recorded);
+  const knownForkProvenance =
+    recorded.length === 81 &&
+    recorded[80]?.id === 81 &&
+    recorded[80].name === "ScheduledTaskCreationProvenance" &&
+    recorded
+      .slice(0, 80)
+      .every(
+        ({ id, name }, index) =>
+          id === migrationManifest[index]?.[0] && name === migrationManifest[index][1],
+      );
+  const reconciled = reconciledV2PreviewHistory(
+    knownForkProvenance
+      ? recorded.slice(0, -1)
+      : recorded.filter((row) => !isLegacyForkMigration(row)),
+  );
   const incompatible =
     reconciled === null ? ["an unexpected V2 preview history"] : skippedV2Migrations(reconciled);
   if (incompatible.length > 0) {
