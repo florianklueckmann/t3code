@@ -25,10 +25,21 @@ import {
   formatWorkingDurationLabel,
   resolveThreadWorkingStartedAt,
 } from "@t3tools/client-runtime/state/models";
-import { type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
+import {
+  mayBeBotWorkThreadId,
+  type BotAppearance,
+  type BotSummary,
+  type EnvironmentId,
+  type EnvironmentMachineKind,
+} from "@t3tools/contracts";
+import { resolveBotAppearance } from "@t3tools/client-runtime/bot-appearance";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
-import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  canSnooze,
+  hasUnseenCompletion,
+  type SnoozePreset,
+} from "@t3tools/client-runtime/state/thread-settled";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { useNavigation } from "@react-navigation/native";
@@ -50,6 +61,9 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
+import { BotAvatar } from "../../components/BotAvatar";
+import { useWorkThreadBot } from "../bots/useWorkThreadBot";
+import { useHomeThreadBot } from "./useHomeThreadBot";
 import {
   ProviderIcon,
   ProviderInstanceIcon,
@@ -77,6 +91,7 @@ import { ThreadSwipeable } from "../home/thread-swipe-actions";
 import { buildThreadTitleRegenerationMenuItems } from "./thread-title-regeneration-menu";
 import { useCanMoveThreadWorkspace } from "./useThreadWorkspace";
 import { canTurnThreadIntoProject, turnThreadIntoProject } from "./turnThreadIntoProject";
+import { canStartFreshConversation, startFreshConversation } from "./startFreshConversation";
 import { threadCanArchive } from "../home/threadArchive";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import {
@@ -84,7 +99,6 @@ import {
   resolveThreadListV2SnoozeGateExpiryMs,
   resolveThreadListV2SnoozeMenuSelection,
   resolveThreadListV2SnoozePresets,
-  threadHasUnseenCompletion,
   resolveThreadListV2RowStatus,
   resolveThreadListV2Status,
   resolveThreadListV2ProviderStack,
@@ -886,7 +900,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
   );
 });
 
-export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
+interface ThreadListV2RowProps {
   readonly thread: EnvironmentThreadShell;
   readonly variant: "card" | "slim";
   readonly hasQueuedMessages?: boolean;
@@ -947,7 +961,31 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly searchMatch?: EnvironmentThreadSearchMatch;
   readonly searchQuery?: string;
   readonly simultaneousSwipeGesture?: ComponentProps<typeof ThreadSwipeable>["simultaneousWith"];
-}) {
+}
+
+/** Only `bot-work:` rows and conversations with a Bot read Bot data; other rows render without it. */
+export const ThreadListV2Row = memo(function ThreadListV2Row(props: ThreadListV2RowProps) {
+  return mayBeBotWorkThreadId(props.thread.id) ? (
+    <BotWorkThreadListV2Row {...props} />
+  ) : props.thread.botId !== undefined ? (
+    <BotConversationListV2Row {...props} />
+  ) : (
+    <ThreadListV2RowContent {...props} bot={null} />
+  );
+});
+
+function BotWorkThreadListV2Row(props: ThreadListV2RowProps) {
+  const bot = useWorkThreadBot(props.thread);
+  return <ThreadListV2RowContent {...props} bot={bot} />;
+}
+
+/** A conversation with a Bot shows the Bot ahead of its project, or alone in the Bot's own Home. */
+function BotConversationListV2Row(props: ThreadListV2RowProps) {
+  const bot = useHomeThreadBot(props.thread);
+  return <ThreadListV2RowContent {...props} bot={bot} />;
+}
+
+function ThreadListV2RowContent(props: ThreadListV2RowProps & { readonly bot: BotSummary | null }) {
   const { width: windowWidth } = useWindowDimensions();
   const metrics = useThreadRowMetrics();
   const gt = useGT();
@@ -1011,7 +1049,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const rawStatus = resolveThreadListV2Status(thread);
   const status = resolveThreadListV2RowStatus(thread);
-  const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
+  const isUnread = status === "ready" && hasUnseenCompletion(thread);
   const showsWoke = status === "ready" && props.wokeAt !== null;
   const statusEntry = threadRowStatusLabel(status, {
     goalActive: thread.goal?.status === "active",
@@ -1032,7 +1070,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const hostPressure = useThreadHostPressureNote(thread.environmentId, thread.id);
   const baseAccessibilityLabel = threadListV2RowAccessibilityLabel(
     {
-      title: thread.title,
+      title: !props.bot
+        ? thread.title
+        : mayBeBotWorkThreadId(thread.id)
+          ? gt`${{ title: thread.title }}, by ${{ bot: props.bot.name }}`
+          : gt`${{ title: thread.title }}, with ${{ bot: props.bot.name }}`,
       variant,
       woke: showsWoke,
       // Working and waiting rows show only an icon and a duration, so name them for speech.
@@ -1214,6 +1256,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     [gt, props.autoSettleOptOutSupported, thread.autoSettleDisabledAt],
   );
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
+  const canStartFresh = canStartFreshConversation(thread);
   const titleMenuItems = useMemo<MenuAction[]>(
     () => [
       {
@@ -1231,6 +1274,16 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       ...(thread.latestRun?.completedAt != null && threadCanArchive(thread.runtime)
         ? [{ id: "mark-unread", title: gt`Mark unread`, image: "envelope.badge" }]
         : []),
+      ...(canStartFresh
+        ? [
+            {
+              id: "fresh-conversation",
+              title: gt`Start fresh conversation`,
+              image: "arrow.uturn.backward",
+              attributes: { disabled: !threadCanArchive(thread.runtime) },
+            } satisfies MenuAction,
+          ]
+        : []),
       ...(canTurnIntoProject
         ? [
             {
@@ -1244,6 +1297,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ],
     [
       canTurnIntoProject,
+      canStartFresh,
       gt,
       m,
       props.titleRegenerationSupported,
@@ -1412,6 +1466,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           input: { threadId: thread.id },
         });
       }
+      if (nativeEvent.event === "fresh-conversation") void startFreshConversation(thread);
       if (nativeEvent.event === "copy-thread") {
         const target = threadChipCopyTarget(
           { environmentId: thread.environmentId, threadId: thread.id },
@@ -1572,6 +1627,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       isRegeneratingTitle && "opacity-55",
     ),
     project: props.project,
+    bot: props.bot ? { name: props.bot.name, appearance: resolveBotAppearance(props.bot) } : null,
     branch: thread.branch,
     issues: thread.issues,
     pr,
@@ -1746,7 +1802,14 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             sidebarPane && "px-3",
           )}
         >
-          {props.project ? (
+          {props.bot ? (
+            <View className="opacity-40">
+              <BotAvatar
+                appearance={resolveBotAppearance(props.bot)}
+                size={metrics.projectIconSize}
+              />
+            </View>
+          ) : props.project ? (
             <View className="opacity-40">
               <ProjectFavicon
                 environmentId={thread.environmentId}
@@ -1857,7 +1920,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       </ThreadSwipeable>
     </View>
   );
-});
+}
 
 export type ThreadRowMetrics = ReturnType<typeof useThreadRowMetrics>;
 
@@ -1901,6 +1964,8 @@ export interface ThreadRowItemContent {
         readonly title: string;
       })
     | null;
+  /** A Bot's task shows the Bot in place of the project icon and ahead of the project name. */
+  readonly bot?: { readonly name: string; readonly appearance: BotAppearance } | null;
   readonly branch: string | null;
   readonly issues: ReadonlyArray<{ readonly displayKey: string }> | undefined;
   readonly pr: ThreadPrPresentation | null;
@@ -1933,7 +1998,7 @@ export function threadRowItemNode(
   token: SidebarRowToken,
   content: ThreadRowItemContent,
 ): ReactNode {
-  const { metrics, tone, project, pr, agents } = content;
+  const { metrics, tone, project, bot, pr, agents } = content;
   switch (token.id) {
     case "title":
       return (
@@ -1946,7 +2011,11 @@ export function threadRowItemNode(
         </Text>
       );
     case "projectIcon":
-      return project ? (
+      return bot ? (
+        <View className="justify-center" style={{ height: metrics.titleLineHeight }}>
+          <BotAvatar appearance={bot.appearance} size={metrics.projectIconSize} />
+        </View>
+      ) : project ? (
         <View className="justify-center" style={{ height: metrics.titleLineHeight }}>
           <ProjectFavicon
             environmentId={content.environmentId}
@@ -1959,9 +2028,9 @@ export function threadRowItemNode(
         </View>
       ) : null;
     case "projectName":
-      return project ? (
+      return bot || project ? (
         <Text className={cn("text-xs", tone.text)} numberOfLines={1}>
-          {project.title}
+          {[bot?.name, project?.title].filter(Boolean).join(" · ")}
         </Text>
       ) : null;
     case "environment":
@@ -2169,7 +2238,7 @@ export function ThreadRowLines(props: {
       0,
       layout[titleLine].findIndex((token) => token.id === "title"),
     )
-    .some((token) => token.id === "projectIcon" && content.project)
+    .some((token) => token.id === "projectIcon" && (content.bot || content.project))
     ? metrics.projectIconSize + 8
     : 0;
   const renderItems = (tokens: ReadonlyArray<SidebarRowToken>) =>
