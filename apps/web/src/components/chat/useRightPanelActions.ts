@@ -104,6 +104,9 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
 
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const onToggleDiff = () => {
+    if (!diffOpen && !diffAvailable) {
+      return;
+    }
     if (!diffOpen) {
       onDiffPanelOpen?.();
     }

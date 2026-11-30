@@ -23,6 +23,8 @@ import {
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   type ResponseStreamingMode,
   type QuitConfirmationMode,
+  BotMotion,
+  SidebarBotBarPosition,
   SidebarProjectSortOrder,
   ScreenReaderAnnouncements,
   ToolCallVisibility,
@@ -158,6 +160,19 @@ const SIDEBAR_PROJECT_SORT_ORDER_LABELS: Record<SidebarProjectSortOrder, string>
   manual: msg("Manual"),
 };
 const isSidebarProjectSortOrder = Schema.is(SidebarProjectSortOrder);
+
+const SIDEBAR_BOT_BAR_POSITION_LABELS: Record<SidebarBotBarPosition, string> = {
+  bottom: msg("Bottom"),
+  top: msg("Top"),
+  left: msg("Left"),
+};
+const isSidebarBotBarPosition = Schema.is(SidebarBotBarPosition);
+const BOT_MOTION_LABELS: Record<BotMotion, string> = {
+  off: msg("Off"),
+  subtle: msg("Subtle"),
+  expressive: msg("Expressive"),
+};
+const isBotMotion = Schema.is(BotMotion);
 
 const TIMESTAMP_FORMAT_LABELS = {
   locale: msg("System default"),
@@ -553,6 +568,10 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [gt`Working section`]
       : []),
+    ...(settings.sidebarBotBarPosition !== DEFAULT_UNIFIED_SETTINGS.sidebarBotBarPosition
+      ? [gt`Bot bar position`]
+      : []),
+    ...(settings.botMotion !== DEFAULT_UNIFIED_SETTINGS.botMotion ? [gt`Bot motion`] : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [gt`Auto-settle inactive threads`]
       : []),
@@ -750,6 +769,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+      sidebarBotBarPosition: DEFAULT_UNIFIED_SETTINGS.sidebarBotBarPosition,
+      botMotion: DEFAULT_UNIFIED_SETTINGS.botMotion,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
@@ -997,6 +1018,86 @@ export function GeneralSettingsPanel() {
               }
               aria-label={gt`Working section`}
             />
+          }
+        />
+        <SettingsRow
+          {...setting("bot-bar-position")}
+          description={
+            <T>
+              Where your Bots sit. Top and bottom put them inside the sidebar; left keeps them
+              visible while the sidebar is collapsed.
+            </T>
+          }
+          resetAction={
+            settings.sidebarBotBarPosition !== DEFAULT_UNIFIED_SETTINGS.sidebarBotBarPosition ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset bot bar position to default`}
+                onClick={() =>
+                  updateSettings({
+                    sidebarBotBarPosition: DEFAULT_UNIFIED_SETTINGS.sidebarBotBarPosition,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Select
+              value={settings.sidebarBotBarPosition}
+              onValueChange={(value) => {
+                if (isSidebarBotBarPosition(value)) {
+                  updateSettings({ sidebarBotBarPosition: value });
+                }
+              }}
+            >
+              <SelectTrigger size="sm" className="w-full sm:w-44" aria-label={gt`Bot bar position`}>
+                <SelectValue>
+                  {m(SIDEBAR_BOT_BAR_POSITION_LABELS[settings.sidebarBotBarPosition])}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {SidebarBotBarPosition.literals.map((position) => (
+                  <SelectItem hideIndicator key={position} value={position}>
+                    {m(SIDEBAR_BOT_BAR_POSITION_LABELS[position])}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+        <SettingsRow
+          {...setting("bot-motion")}
+          description={
+            <T>
+              How Bots react when they start working, need you, finish or fail. Subtle moves once
+              per change; expressive keeps working Bots in motion. Reduced motion turns it off.
+            </T>
+          }
+          resetAction={
+            settings.botMotion !== DEFAULT_UNIFIED_SETTINGS.botMotion ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset bot motion to default`}
+                onClick={() => updateSettings({ botMotion: DEFAULT_UNIFIED_SETTINGS.botMotion })}
+              />
+            ) : null
+          }
+          control={
+            <Select
+              value={settings.botMotion}
+              onValueChange={(value) => {
+                if (isBotMotion(value)) updateSettings({ botMotion: value });
+              }}
+            >
+              <SelectTrigger size="sm" className="w-full sm:w-44" aria-label={gt`Bot motion`}>
+                <SelectValue>{m(BOT_MOTION_LABELS[settings.botMotion])}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {BotMotion.literals.map((level) => (
+                  <SelectItem hideIndicator key={level} value={level}>
+                    {m(BOT_MOTION_LABELS[level])}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
           }
         />
       </SettingsSection>

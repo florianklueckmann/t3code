@@ -32,6 +32,8 @@ export type SettingsPath =
   | "/settings/browser"
   | "/settings/devices"
   | "/settings/scheduled-tasks"
+  | "/settings/bots"
+  | "/settings/mcp-connections"
   | "/settings/source-control"
   | "/settings/worktrees"
   | "/settings/connections"
@@ -120,6 +122,8 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/about": msg("About"),
   "/settings/voice": msg("Voice"),
   "/settings/archived": msg("Archive"),
+  "/settings/bots": msg("Bots"),
+  "/settings/mcp-connections": msg("MCP connections"),
 };
 
 /** Sidebar labels; an entry of its own lets a translator shorten one below its page title. */
@@ -158,6 +162,8 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/browser",
       "/settings/devices",
       "/settings/scheduled-tasks",
+      "/settings/bots",
+      "/settings/mcp-connections",
     ],
   },
   {
@@ -518,6 +524,18 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Working section"),
     to: "/settings/general",
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
+  },
+  {
+    id: "bot-bar-position",
+    title: msg("Bot bar position"),
+    to: "/settings/general",
+    searchTerms: [msg("bots rail capsule sidebar top bottom left placement")],
+  },
+  {
+    id: "bot-motion",
+    title: msg("Bot motion"),
+    to: "/settings/general",
+    searchTerms: [msg("bots animation mood status expressive subtle reduced motion")],
   },
   {
     id: "boring-sidebar",
@@ -1560,6 +1578,29 @@ export const SETTINGS_SEARCH_ITEMS = [
     secretProvidersOnly: true,
   },
   {
+    id: "bots",
+    title: msg("Bots"),
+    to: "/settings/bots",
+    searchTerms: [
+      msg(
+        "assistant agent instructions project conversation preferred sources learning own home distribute tasks",
+      ),
+    ],
+  },
+  {
+    id: "mcp-connections",
+    title: msg("MCP connections"),
+    to: "/settings/mcp-connections",
+    searchTerms: [msg("mcp server tool account credentials header token stdio http bindings")],
+  },
+  {
+    id: "mcp-connections-add",
+    title: msg("Add MCP connection"),
+    to: "/settings/mcp-connections",
+    targetId: "mcp-connections",
+    searchTerms: [msg("new mcp server tool account")],
+  },
+  {
     id: "archive",
     title: msg("Archived threads"),
     to: "/settings/archived",
@@ -1591,6 +1632,8 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/access": "connections",
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
+  "/settings/bots": null,
+  "/settings/mcp-connections": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,
