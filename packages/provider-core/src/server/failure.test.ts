@@ -132,6 +132,19 @@ it("preserves actionable T3 errors wrapped by turn startup", () => {
     }).message,
     unanswered.message,
   );
+  // Claude's Bot isolation errors arrive inside the query runner's error.
+  for (const _tag of [
+    "ClaudeStrictMcpRefusalError",
+    "ClaudeIsolatedMcpRegistrationError",
+    "ClaudeBotInstructionsTooLargeError",
+  ]) {
+    const message = `${_tag} explains itself.`;
+    const cause = {
+      _tag: "ProviderAdapterTurnStartError",
+      cause: { _tag: "ClaudeAgentSdkQueryRunnerError", cause: { _tag, message } },
+    };
+    assert.equal(makeProviderFailure({ cause: Cause.fail(cause) }).message, message);
+  }
 });
 
 it("tells the user to sign in only when an ACP agent answers auth_required", () => {
