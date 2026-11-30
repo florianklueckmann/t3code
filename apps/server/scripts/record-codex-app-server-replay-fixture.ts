@@ -1,10 +1,7 @@
 import * as NodeOS from "node:os";
 
 import { CODEX_THREAD_CONFIG } from "../src/orchestration-v2/Adapters/CodexAdapterV2.ts";
-import {
-  revertCodexThread,
-  revertCodexThreadAfterTurn,
-} from "../src/provider/CodexThreadRevert.ts";
+import { revertCodexThread, revertCodexThreadAfter } from "../src/provider/CodexThreadRevert.ts";
 import { buildCodexInitializeParams } from "../src/provider/CodexProvider.ts";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -1225,7 +1222,7 @@ const runReplaySession = Effect.fn("record-codex-app-server-replay-fixture.runRe
       approvalGate ? Deferred.await(approvalGate) : Effect.void;
     const model = scenarioModel(scenario);
     const threadRuntimeParams = { cwd: process.cwd(), model, config: CODEX_THREAD_CONFIG };
-    const turnIdsByThread = new Map<string, Array<string>>();
+    const turnIdsByThread = new Map<string, ReadonlyArray<string>>();
     const runningCommandProcessIds = new Map<string, Map<string, string>>();
 
     const initializeClient = Effect.gen(function* () {
@@ -1323,11 +1320,17 @@ const runReplaySession = Effect.fn("record-codex-app-server-replay-fixture.runRe
       numTurns: number,
     ) {
       const turnIds = turnIdsByThread.get(threadId) ?? [];
-      const keptTurnId = turnIds.at(-1 - numTurns);
-      yield* keptTurnId === undefined
+      const retained = turnIds.slice(0, Math.max(turnIds.length - numTurns, 0));
+      yield* retained.length === 0
         ? revertCodexThread(client, threadId, numTurns)
-        : revertCodexThreadAfterTurn(client, threadId, keptTurnId, numTurns);
-      turnIdsByThread.set(threadId, turnIds.slice(0, Math.max(turnIds.length - numTurns, 0)));
+        : revertCodexThreadAfter(
+            client,
+            threadId,
+            new Set(retained),
+            numTurns,
+            new Set(turnIds.slice(retained.length)),
+          );
+      turnIdsByThread.set(threadId, retained);
     });
 
     if (scenario.name === "provider_thread_resume") {
