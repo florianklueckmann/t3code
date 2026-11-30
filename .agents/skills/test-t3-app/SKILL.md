@@ -47,6 +47,11 @@ Navigate to the complete startup pairing URL once with
 If the token was consumed or expired, run `node apps/server/src/bin.ts pair`
 for a fresh one. Keep using the same tab.
 
+If a snapshot reports that the browser is not producing screenshot frames,
+show the tab and retry once. Record the error if the second snapshot also
+fails. For an external service, check which browser profile is signed in.
+A sign-in redirect can reflect the Browser panel's profile.
+
 ## Verify and retain
 
 Exercise the affected flow and capture the state that proves it works. Actually
