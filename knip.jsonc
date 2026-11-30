@@ -19,7 +19,12 @@
     },
     "evals": {
       // The grader loads these answers by path, as the server loads a definitions file.
-      "entry": ["workflow-authoring/fixtures/*.ts"],
+      // Started by path: a fixture MCP server for Codex, a fake calendar helper for `open`.
+      "entry": [
+        "workflow-authoring/fixtures/*.ts",
+        "bot-grants/mailServer.ts",
+        "bot-calendar/fakeHelper.ts",
+      ],
     },
     "scripts": {
       // Knip loads its preprocessor through a CLI option; native verification and
