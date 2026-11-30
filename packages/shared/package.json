@@ -124,6 +124,10 @@
       "types": "./src/otelEnvironment.ts",
       "import": "./src/otelEnvironment.ts"
     },
+    "./telemetryDefault": {
+      "types": "./src/telemetryDefault.ts",
+      "import": "./src/telemetryDefault.ts"
+    },
     "./httpObservability": {
       "types": "./src/httpObservability.ts",
       "import": "./src/httpObservability.ts"
@@ -528,6 +532,10 @@
       "types": "./src/Array.ts",
       "import": "./src/Array.ts"
     },
+    "./conversationRecovery": {
+      "types": "./src/conversationRecovery.ts",
+      "import": "./src/conversationRecovery.ts"
+    },
     "./orchestrationV2PendingBackgroundWork": {
       "types": "./src/orchestrationV2PendingBackgroundWork.ts",
       "import": "./src/orchestrationV2PendingBackgroundWork.ts"
@@ -563,6 +571,10 @@
     "./codexAuthCallback": {
       "types": "./src/codexAuthCallback.ts",
       "import": "./src/codexAuthCallback.ts"
+    },
+    "./loopbackAuthCallback": {
+      "types": "./src/loopbackAuthCallback.ts",
+      "import": "./src/loopbackAuthCallback.ts"
     },
     "./codexAuthHandoff": {
       "types": "./src/codexAuthHandoff.ts",

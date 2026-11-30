@@ -31,6 +31,12 @@ import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
 import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
 import {
+  DEFAULT_MAC_CALENDAR_SETTINGS,
+  MacCalendarSettings,
+  McpConnectionDefinition,
+  McpConnectionId,
+} from "./mcpConnection.ts";
+import {
   EnvironmentMachineKind,
   EnvironmentName,
   ThreadEnvMode,
@@ -96,6 +102,15 @@ export const DEFAULT_SIDEBAR_PROJECT_SORT_ORDER: SidebarProjectSortOrder = "upda
 export const SidebarThreadSortOrder = Schema.Literals(["updated_at", "created_at"]);
 export type SidebarThreadSortOrder = typeof SidebarThreadSortOrder.Type;
 const DEFAULT_SIDEBAR_THREAD_SORT_ORDER: SidebarThreadSortOrder = "updated_at";
+
+export const SidebarBotBarPosition = Schema.Literals(["bottom", "top", "left"]);
+export type SidebarBotBarPosition = typeof SidebarBotBarPosition.Type;
+const DEFAULT_SIDEBAR_BOT_BAR_POSITION: SidebarBotBarPosition = "bottom";
+
+/** How Bots react to their state: subtle plays one short motion per change, never in idle. */
+export const BotMotion = Schema.Literals(["off", "subtle", "expressive"]);
+export type BotMotion = typeof BotMotion.Type;
+const DEFAULT_BOT_MOTION: BotMotion = "subtle";
 
 export const SidebarProjectGroupingMode = Schema.Literals([
   "repository",
@@ -605,6 +620,10 @@ export const ClientSettingsSchema = Schema.Struct({
   sidebarThreadSortOrder: SidebarThreadSortOrder.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_THREAD_SORT_ORDER)),
   ),
+  sidebarBotBarPosition: SidebarBotBarPosition.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_BOT_BAR_POSITION)),
+  ),
+  botMotion: BotMotion.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_MOTION))),
   timestampFormat: TimestampFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMESTAMP_FORMAT)),
   ),
@@ -1690,6 +1709,18 @@ export const ServerSettings = Schema.Struct({
   secretProviders: Schema.Record(SecretProviderId, SecretProviderConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  /** Written only through the MCP connections service, never through a settings patch. */
+  mcpConnections: Schema.Record(McpConnectionId, McpConnectionDefinition).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  /** Removed connection ids, kept so a retried or replayed create cannot reuse one. */
+  retiredMcpConnectionIds: Schema.Array(McpConnectionId).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  /** Calendar (this Mac). Written only through the calendar service, never a settings patch. */
+  macCalendar: MacCalendarSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_MAC_CALENDAR_SETTINGS)),
+  ),
 
   usageHistoryRetentionDays: UsageHistoryRetentionDays.pipe(
     Schema.withDecodingDefault(Effect.succeed(92)),
@@ -2504,6 +2535,8 @@ export const ClientSettingsPatch = Schema.Struct({
   ),
   sidebarProjectSortOrder: Schema.optionalKey(SidebarProjectSortOrder),
   sidebarThreadSortOrder: Schema.optionalKey(SidebarThreadSortOrder),
+  sidebarBotBarPosition: Schema.optionalKey(SidebarBotBarPosition),
+  botMotion: Schema.optionalKey(BotMotion),
   timestampFormat: Schema.optionalKey(TimestampFormat),
   voiceMicrophone: Schema.optionalKey(Schema.String),
   voiceMicrophones: Schema.optionalKey(Schema.Array(VoiceMicrophoneEntry)),
