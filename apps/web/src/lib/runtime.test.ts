@@ -57,11 +57,11 @@ describe("web runtime relay telemetry policy", () => {
       exports: true,
     },
     {
-      // The hosted app is served by no T3 server, so nothing can answer for it.
-      surface: "hosted app",
+      // The hosted app is served by no T3 server, so the fork's off default applies.
+      surface: "hosted app follows the fork's off default",
       desktopBridge: undefined,
       location: new URL("https://app.example.test/"),
-      exports: true,
+      exports: false,
     },
   ])("applies $surface before the first relay span", async (surface) => {
     const { desktopBridge, exports } = surface;

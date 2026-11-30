@@ -3,6 +3,7 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import {
   resolveThreadConnectionStatus,
   resolveThreadWorkingStartedAt,
+  type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -21,7 +22,9 @@ import {
   type ThreadSearchShell,
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
+import { threadsHiddenByProjectScope } from "@t3tools/client-runtime/state/project-areas";
 import {
+  mayBeBotHomeThreadId,
   type ContextMenuItem,
   type EnvironmentId,
   type ResolvedKeybindingsConfig,
@@ -32,6 +35,7 @@ import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/c
 import type { AsyncResult } from "effect/reactivity";
 import {
   effectiveSnoozed,
+  hasUnseenCompletion,
   hasUnseenRunFailure,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
@@ -609,6 +613,8 @@ export function filterSidebarV2VisibleThreads<
   return threads.filter(
     (thread) =>
       thread.archivedAt === null &&
+      // Bot home conversations live in the Bot rail instead.
+      !mayBeBotHomeThreadId(thread.id) &&
       !isShownUnderParent(
         { environmentId: thread.environmentId, threadId: thread.id },
         thread.lineage,
@@ -661,6 +667,7 @@ type ThreadStatusInput = Pick<
   | "pendingGuestMessageCount"
   | "interactionMode"
   | "latestRun"
+  | "markedUnreadAt"
   | "runtime"
   | "connectionPhase"
 > & {
@@ -778,20 +785,6 @@ export function resolveThreadLastVisitedAt(
   // servers.
   if (serverLastVisitedAt === undefined) return localLastVisitedAt;
   return serverLastVisitedAt ?? undefined;
-}
-
-export function hasUnseenCompletion(thread: ThreadStatusInput): boolean {
-  if (!thread.latestRun?.completedAt) return false;
-  if (thread.latestRun.status === "interrupted" || thread.latestRun.status === "cancelled") {
-    return false;
-  }
-  const completedAt = Date.parse(thread.latestRun.completedAt);
-  if (Number.isNaN(completedAt)) return false;
-  if (!thread.lastVisitedAt) return false;
-
-  const lastVisitedAt = Date.parse(thread.lastVisitedAt);
-  if (Number.isNaN(lastVisitedAt)) return true;
-  return completedAt > lastVisitedAt;
 }
 
 // Suppress trailing double-click navigation; keyboard and synthetic clicks use detail 0.
@@ -1061,6 +1054,45 @@ export function resolveSidebarFolderDot(
   if (hasUnread) return "unread";
   if (statuses.has("working") || statuses.has("preparing")) return "working";
   return null;
+}
+
+/**
+ * The dot on the filter button while an area hides part of the list: the most
+ * urgent state among hidden threads and the homes of Bots the rail hides.
+ * Settled, snoozed and working threads stay quiet.
+ */
+export function resolveOutOfScopeDot(input: {
+  readonly threads: readonly EnvironmentThreadShell[];
+  readonly scopedProjectKeys: ReadonlySet<string>;
+  /** `environmentId:botId` of the Bots the rail shows, from `botRailKeys`. */
+  readonly railBotKeys: ReadonlySet<string>;
+  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly localLastVisitedAtById: Readonly<Record<string, string>>;
+  readonly now: string;
+}): "attention" | "failed" | "unread" | null {
+  const hidden = threadsHiddenByProjectScope(
+    input.threads,
+    input.scopedProjectKeys,
+    input.railBotKeys,
+  ).filter(
+    (thread) =>
+      thread.settledOverride !== "settled" &&
+      !effectiveSnoozed(thread, { now: input.now }) &&
+      (mayBeBotHomeThreadId(thread.id) ||
+        filterSidebarV2VisibleThreads([thread], null, input.delegatedUnderParent).length === 1),
+  );
+  const dot = resolveSidebarFolderDot(
+    hidden.map((thread) => ({
+      ...thread,
+      lastVisitedAt: resolveThreadLastVisitedAt(
+        thread.lastVisitedAt,
+        input.localLastVisitedAtById[
+          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
+        ],
+      ),
+    })),
+  );
+  return dot === "working" ? null : dot;
 }
 
 /**

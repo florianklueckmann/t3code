@@ -1,5 +1,6 @@
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { ThreadContextRecord, ProjectId } from "@t3tools/contracts";
+import type { ThreadLinkMessage } from "@t3tools/shared/threadLinks";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT } from "gt-react";
@@ -9,6 +10,7 @@ import { buildThreadRouteParams } from "~/threadRoutes";
 import { useProject, useThreadShell } from "~/state/entities";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
+import { openThreadFindOnQuery } from "./chat/threadFindStore";
 import { ContextChip, ContextChipLabel } from "./ContextChip";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { ThreadChipHoverCard } from "./ThreadChipHoverCard";
@@ -20,9 +22,12 @@ export function ThreadContextChip(props: {
   projectId?: ProjectId | null;
   copyMarkdown?: string;
   unreadable?: boolean;
+  /** Opens the thread with find at this message, so the message is in view. */
+  openAt?: ThreadLinkMessage | undefined;
 }) {
   const gt = useGT();
   const { environmentId, threadId } = props.record;
+  const openAt = props.openAt;
   const shell = useThreadShell({ environmentId, threadId });
   const lookup = useEnvironmentQuery(
     shell === null && props.projectId === undefined
@@ -49,6 +54,12 @@ export function ThreadContextChip(props: {
                 to="/$environmentId/$threadId"
                 params={{ environmentId, threadId }}
                 onClick={(event) => {
+                  if (openAt !== undefined) {
+                    openThreadFindOnQuery(scopedThreadKey({ environmentId, threadId }), {
+                      query: openAt.find,
+                      start: { entryId: openAt.messageId, occurrence: 0 },
+                    });
+                  }
                   if (shell?.lineage.sideChat !== true || event.button !== 0) return;
                   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                   // A side chat opens as a tab beside its parent, not as its own page.

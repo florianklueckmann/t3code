@@ -242,6 +242,8 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
         remoteUrl,
         destinationPath: destinationPath.trim(),
         files: [...selectedFiles.keys()],
+        // An area belongs to the project on every machine; older targets drop it.
+        ...(project.area ? { area: project.area } : {}),
       });
       if (useRequest.getState().request === request) {
         const targetRef = scopeProjectRef(target.environmentId, projectId);

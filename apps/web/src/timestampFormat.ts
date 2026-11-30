@@ -404,6 +404,26 @@ export function formatRelativeTimeLabel(
   return elapsedMs === null ? "" : relativeElapsedLabel(elapsedMs, resolve);
 }
 
+/** Past mode reads a timestamp ahead of this clock (a webhook's receipt) as just now. */
+export function formatScheduledRelativeTimeLabel(
+  value: string | null,
+  nowMs: number,
+  mode: "upcoming" | "past",
+  resolve: MessageResolver = m,
+): string {
+  if (!value) return resolve(msg("Not scheduled"));
+  const diffMs = mode === "past" ? 0 : Date.parse(value) - nowMs;
+  if (diffMs <= 0 || Number.isNaN(diffMs)) {
+    return formatRelativeTimeLabel(value, nowMs, resolve) || resolve(msg("Not scheduled"));
+  }
+  const minutes = Math.ceil(diffMs / 60_000);
+  if (minutes < 2) return resolve(msg("in under a minute"));
+  if (minutes < 60) return resolve(msg("in {minutes}m", { minutes }));
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return resolve(msg("in {hours}h", { hours }));
+  return resolve(msg("in {days}d", { days: Math.round(hours / 24) }));
+}
+
 export function formatElapsedDurationLabel(
   isoDate: string,
   nowMs: number = Date.now(),

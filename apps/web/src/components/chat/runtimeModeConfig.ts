@@ -15,6 +15,8 @@ import {
   PenLineIcon,
   ShieldCheckIcon,
   ShieldOffIcon,
+  CircleHelpIcon,
+  EyeIcon,
 } from "lucide-react";
 
 export const runtimeModeConfig: Record<
@@ -133,6 +135,44 @@ export function runtimeModeDenial(
       mode: resolve(runtimeModeConfig[ceiling].label),
     }),
   );
+}
+
+const taskPermissionConfig = {
+  none: {
+    label: msg("No changes"),
+    description: msg("This routine task can read and report, but not change anything."),
+    icon: EyeIcon,
+    disabledReason: msg(
+      "This routine task is set to No changes. To make the changes it proposes, ask the Bot directly.",
+    ),
+  },
+  unknown: {
+    label: msg("Checking permission"),
+    description: msg("Loading this task's permission."),
+    icon: CircleHelpIcon,
+    disabledReason: msg("Permissions stay locked until this task's permission loads."),
+  },
+};
+
+/**
+ * A Bot task's only permission while it is No changes or not yet known: fixed, so no thread mode
+ * can appear to lift it. It keeps the thread's mode as its value, which the server ignores here.
+ */
+export function taskRuntimeModeOptions(
+  mode: RuntimeMode,
+  changes: "none" | "unknown",
+  resolve: MessageResolver = m,
+) {
+  const config = taskPermissionConfig[changes];
+  return [
+    {
+      mode,
+      icon: config.icon,
+      label: resolve(config.label),
+      description: resolve(config.description),
+      disabledReason: resolve(config.disabledReason),
+    },
+  ];
 }
 
 /**
