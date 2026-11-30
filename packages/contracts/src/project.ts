@@ -22,6 +22,12 @@ const PROJECT_SEARCH_ENTRIES_MAX_LIMIT = 200;
 const PROJECT_SEARCH_CONTENTS_MAX_LIMIT = 500;
 export const PROJECT_SEARCH_CONTENTS_QUERY_MAX_LENGTH = 256;
 const PROJECT_FILE_PATH_MAX_LENGTH = 4096;
+export const PROJECT_AREA_MAX_LENGTH = 40;
+
+export const ProjectArea = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(PROJECT_AREA_MAX_LENGTH),
+  Schema.isPattern(/^[^\r\n\u2028\u2029]+$/),
+);
 
 export const ProjectScriptIcon = Schema.Literals([
   "play",
@@ -194,6 +200,8 @@ export const Project = Schema.Struct({
   trackedFolders: Schema.optional(ProjectTrackedFolders),
   pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  /** Looser than `ProjectArea` so a later limit still decodes. */
+  area: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   deletedAt: Schema.NullOr(IsoDateTime),
@@ -213,6 +221,11 @@ export const ProjectCreatePayload = Schema.Struct({
   defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   scripts: Schema.optional(Schema.Array(ProjectScript)),
   trackedFolders: Schema.optional(ProjectAddedFolders),
+  area: Schema.optional(
+    Schema.NullOr(ProjectArea).annotate({
+      description: "Sidebar group for the project. One line, at most 40 characters.",
+    }),
+  ),
 });
 export type ProjectCreatePayload = typeof ProjectCreatePayload.Type;
 
@@ -234,6 +247,11 @@ export const ProjectUpdatePayload = Schema.Struct({
   archived: Schema.optional(
     Schema.Boolean.annotate({
       description: "Threads and files are kept.",
+    }),
+  ),
+  area: Schema.optional(
+    Schema.NullOr(ProjectArea).annotate({
+      description: "Sidebar group for the project. One line, at most 40 characters. null clears.",
     }),
   ),
 });
@@ -573,6 +591,8 @@ export type ProjectEnsureScratchResult = typeof ProjectEnsureScratchResult.Type;
 
 export const ProjectCreateNewInput = Schema.Struct({
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+  /** Servers without the `projectAreas` capability drop it. */
+  area: Schema.optionalKey(ProjectArea),
 });
 export type ProjectCreateNewInput = typeof ProjectCreateNewInput.Type;
 
