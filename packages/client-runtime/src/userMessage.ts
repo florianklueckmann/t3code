@@ -1,7 +1,10 @@
 import {
+  botHomeRunOf,
   type ChatAttachment,
   type ChatFileAttachment,
   type GuestMessageAttribution,
+  idleCompactionOf,
+  isBotMaintenanceCompaction,
   type OrchestrationMessageContext,
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
@@ -18,17 +21,31 @@ import { imageMimeType } from "@t3tools/shared/image";
 import { videoMimeType } from "@t3tools/shared/video";
 import { msg } from "gt-i18n";
 
+/** Why T3 Code sent a `/compact` on its own. */
+export type AutomaticCompaction = OrchestrationV2IdleCompaction | "botMaintenance";
+
+export function automaticCompactionOf(
+  message: NonNullable<Parameters<typeof isBotMaintenanceCompaction>[0]>,
+): AutomaticCompaction | undefined {
+  return (
+    idleCompactionOf(message) ??
+    (isBotMaintenanceCompaction(message) ? "botMaintenance" : undefined)
+  );
+}
+
 /** The working row while T3 Code's own compaction runs. */
 export const IDLE_COMPACTING_LABELS = {
   beforeCacheExpires: msg("Compacting before the cache expires…"),
   onReturn: msg("Compacting…"),
-} satisfies Record<OrchestrationV2IdleCompaction, string>;
+  botMaintenance: msg("Compacting for Bot maintenance…"),
+} satisfies Record<AutomaticCompaction, string>;
 
 /** Leads the finished compaction's token counts, in place of "Context compacted". */
 export const IDLE_COMPACTION_TITLES = {
   beforeCacheExpires: msg("Auto-compacted before cache expiry"),
   onReturn: msg("Context compacted before sending"),
-} satisfies Record<OrchestrationV2IdleCompaction, string>;
+  botMaintenance: msg("Context compacted by Bot maintenance"),
+} satisfies Record<AutomaticCompaction, string>;
 
 const LEGACY_AUTOMATION_PREFIX = /^\[Triggered by schedule task: [^\r\n]+\]\r?\n\r?\n/;
 const LEGACY_AUTOMATION_MESSAGE_ID = /^scheduled-task-message:(.+):\d+:(?:scheduled|manual)$/;
@@ -59,6 +76,13 @@ export function resolveUserMessageFileCards(message: {
   return remaining.trim() === "" ? files : null;
 }
 
+const BOT_HOME_RUN_TITLES = {
+  homeCheck: "Home check",
+  earlyHomeCheck: "Early Home check",
+  noteRefresh: "Note refresh",
+  taskUpdate: "Task update",
+} as const satisfies Record<NonNullable<ReturnType<typeof botHomeRunOf>>, string>;
+
 export function resolveUserMessagePresentation(message: {
   readonly id?: string;
   readonly role: string;
@@ -73,6 +97,8 @@ export function resolveUserMessagePresentation(message: {
   readonly scheduledTaskId: ScheduledTaskId | undefined;
   /** Set when `attribution` is "guest". */
   readonly guestName?: string;
+  /** Names an automation that has no scheduled task to take its title from. */
+  readonly title?: string;
 } {
   if (message.role !== "user") {
     return { text: message.text, attribution: null, scheduledTaskId: undefined };
@@ -103,6 +129,15 @@ export function resolveUserMessagePresentation(message: {
       text: message.text.slice(legacyPrefix[0].length),
       attribution: "automation",
       scheduledTaskId: legacyTaskId === undefined ? undefined : ScheduledTaskId.make(legacyTaskId),
+    };
+  }
+  const botHomeRun = botHomeRunOf(message);
+  if (botHomeRun !== undefined) {
+    return {
+      text: message.text,
+      attribution: "automation",
+      scheduledTaskId: undefined,
+      title: BOT_HOME_RUN_TITLES[botHomeRun],
     };
   }
   return {
