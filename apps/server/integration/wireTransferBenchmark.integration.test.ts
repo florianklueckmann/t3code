@@ -164,6 +164,17 @@ import * as ProjectSetupScriptRunner from "../src/project/ProjectSetupScriptRunn
 import * as RepositoryIdentityResolver from "../src/project/RepositoryIdentityResolver.ts";
 import * as ThreadWorkspaceService from "../src/project/ThreadWorkspaceService.ts";
 import * as WorktreeSetupTracker from "../src/project/WorktreeSetupTracker.ts";
+import * as BotAttention from "../src/bots/BotAttention.ts";
+import * as BotContinuation from "../src/bots/BotContinuation.ts";
+import * as BotFailureDiagnosis from "../src/bots/BotFailureDiagnosis.ts";
+import * as BotHomeCheck from "../src/bots/BotHomeCheck.ts";
+import * as BotHomeFolders from "../src/bots/BotHomeFolders.ts";
+import * as BotMaintenance from "../src/bots/BotMaintenance.ts";
+import * as BotService from "../src/bots/BotService.ts";
+import * as BotTaskService from "../src/bots/BotTaskService.ts";
+import * as MacCalendar from "../src/calendar/MacCalendar.ts";
+import * as McpConnectionOAuth from "../src/mcpConnections/McpConnectionOAuth.ts";
+import * as McpConnections from "../src/mcpConnections/McpConnections.ts";
 import * as AcpRegistrySessions from "../src/provider/AcpRegistrySessions.ts";
 import * as AntigravityInstallation from "../src/provider/AntigravityInstallation.ts";
 import * as CodexInstallation from "../src/provider/CodexInstallation.ts";
@@ -1379,6 +1390,17 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
         Workflows.layerDisabled,
         Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
+        Layer.mock(BotContinuation.BotContinuation)({}),
+        Layer.mock(McpConnections.McpConnections)({}),
+        Layer.mock(MacCalendar.MacCalendar)({}),
+        Layer.mock(McpConnectionOAuth.McpConnectionOAuth)({}),
+        Layer.mock(BotMaintenance.BotMaintenance)({}),
+        Layer.mock(BotHomeCheck.BotHomeCheck)({}),
+        Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
+        Layer.mock(BotAttention.BotAttention)({}),
+        Layer.mock(BotFailureDiagnosis.BotFailureDiagnosis)({}),
+        Layer.mock(BotService.BotService)({}),
+        Layer.mock(BotTaskService.BotTaskService)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(FeedbackStore.FeedbackStore)({}),
         Layer.mock(SecretResolver.SecretResolver)({}),

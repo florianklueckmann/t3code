@@ -1,6 +1,12 @@
+import * as BotDatabase from "../bots/persistence/BotDatabase.ts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ProjectId, ThreadId } from "@t3tools/contracts";
+import * as Ref from "effect/Ref";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { expect, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -12,7 +18,6 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -26,6 +31,67 @@ import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
+
+it.effect("refuses saves to hidden Homes and edits to deleted tasks, keeping creation source", () =>
+  Effect.gen(function* () {
+    const layerDependencies = Layer.mergeAll(
+      NodeCrypto.layer,
+      Scheduler.layer,
+      ManagedPolicy.layerTest(),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        isScratchProject: () => Effect.succeed(false),
+      }),
+      Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const input = yield* decodeUpsertInput({
+        id: "scheduled-task:edit-after-delete",
+        title: "Review",
+        prompt: "Review the open pull requests.",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: "project-stale-schedule",
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const hidden = { ...input, projectId: ProjectId.make("bot-home-companion") };
+      const refused = yield* service.upsert(hidden).pipe(Effect.flip);
+      expect(refused.message).toContain("which runs only that Bot's routines");
+      expect((yield* service.list()).tasks).toEqual([]);
+      const created = yield* service.upsert(input);
+      const move = yield* service.upsert({ ...hidden, requireExisting: true }).pipe(Effect.flip);
+      expect(move.message).toBe(refused.message);
+      expect((yield* service.list()).tasks[0]?.projectId).toBe(input.projectId);
+      const edit = yield* decodeUpsertInput({
+        ...input,
+        requireExisting: true,
+        title: "Edited",
+        createdBy: undefined,
+        creationSource: "web",
+      });
+      const edited = yield* service.upsert(edit);
+      expect(edited.task.title).toBe("Edited");
+      expect(edited.task.createdBy).toBe("agent");
+      expect(edited.task.creationSource).toBe("mcp");
+      expect((yield* service.list()).tasks[0]?.creationSource).toBe("mcp");
+      yield* service.delete({ id: created.task.id });
+
+      const failure = yield* service.upsert(edit).pipe(Effect.flip);
+      expect(failure.message).toBe("Schedule task not found.");
+      expect((yield* service.list()).tasks).toEqual([]);
+
+      expect((yield* service.upsert(input)).task.id).toBe(created.task.id);
+    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
 
 it.effect("keeps one queued occurrence of a recurring task while its bound thread is busy", () =>
   Effect.gen(function* () {
@@ -490,4 +556,83 @@ it.effect(
         expect(yield* Ref.get(sends)).toBe(0);
       }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each(["agent", "client"] as const)(
+  "preserves server-controlled schedule provenance across database reopen for %s",
+  (caller) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "schedule-provenance-" });
+      const dbPath = path.join(directory, "statev2.sqlite");
+      const creator = ThreadId.make("bot-home:mail:project");
+      const forged = ThreadId.make("bot-home:forged:project");
+      const launches = yield* Ref.make<ThreadLaunchService.ThreadLaunchInput[]>([]);
+      const dependencies = Layer.mergeAll(
+        NodeCrypto.layer,
+        ManagedPolicy.layerTest(),
+        Layer.succeed(Scheduler.Scheduler, { register: () => Effect.void }),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: (input) =>
+            Ref.update(launches, (all) => [...all, input]).pipe(
+              Effect.as({ threadId: ThreadId.make("scheduled-child"), resumed: false } as never),
+            ),
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/synthetic/projects",
+          isScratchProject: () => Effect.succeed(false),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      );
+      const persisted = () =>
+        ScheduledTaskService.layer.pipe(
+          Layer.provide(dependencies),
+          Layer.provideMerge(SqlitePersistence.layerFromPath(dbPath)),
+        );
+      const input = yield* decodeUpsertInput({
+        id: "schedule:provenance",
+        title: "Check mail",
+        prompt: "Check the granted account",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: "project:mail",
+        threadMode: "new_thread",
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdByThreadId: forged,
+      });
+      const id = yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const { task } = yield* service.upsert(
+          input,
+          caller === "agent" ? { createdByThreadId: creator } : undefined,
+        );
+        yield* service.upsert({ ...input, title: "Edited by a client" });
+        return task.id;
+      }).pipe(Effect.provide(persisted()));
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const bots = yield* BotDatabase.BotDatabase;
+        const rows =
+          yield* bots`SELECT created_by_thread_id FROM bot_routines WHERE task_id = ${id}`;
+        assert.deepEqual(rows, caller === "agent" ? [{ created_by_thread_id: creator }] : []);
+        for (let run = 0; run < 2; run++) {
+          const result = yield* service.runNow({ id });
+          assert.equal(result.threadId, "scheduled-child");
+          assert.isUndefined(result.task.bot);
+        }
+        const inputs = yield* Ref.get(launches);
+        assert.equal(inputs.length, 2);
+        assert.isTrue(
+          inputs.every(
+            (launch) => launch.createdByThreadId === (caller === "agent" ? creator : undefined),
+          ),
+        );
+      }).pipe(Effect.provide(persisted()));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

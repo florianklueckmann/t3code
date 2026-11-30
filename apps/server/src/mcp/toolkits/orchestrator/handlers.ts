@@ -1,13 +1,14 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, type ScheduledTaskId } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
+import * as BotService from "../../../bots/BotService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { readCaller } from "../../threadAccess.ts";
+import { localBotWritesOnly, readCaller, SCHEDULED_TASKS_STAY_LOCAL } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
@@ -19,6 +20,11 @@ const groupsHidden = Effect.map(
   (scope) => scope.threadGroups !== true,
 );
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
+
+const isBotRoutine = (id: ScheduledTaskId) =>
+  Effect.flatMap(OrchestratorMcpService.OrchestratorMcpService, (service) =>
+    service.isBotRoutine(id),
+  );
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -115,9 +121,20 @@ const handlers = {
         }),
       // A scheduled run starts long after its caller, with nothing to carry the link.
       { refused: "schedule tasks in this environment" },
+      (input) => Effect.succeed(input.botId !== undefined),
     ),
     McpToolAccess.writes(
-      ({ scheduledTaskId, prompt, title, schedule, enabled, freshSession, bindToCurrentThread }) =>
+      ({
+        scheduledTaskId,
+        prompt,
+        title,
+        schedule,
+        enabled,
+        freshSession,
+        bindToCurrentThread,
+        allowChanges,
+        watch,
+      }) =>
         Effect.gen(function* () {
           if (scheduledTaskId === undefined) return yield* Effect.die("unreachable");
           const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -130,8 +147,14 @@ const handlers = {
             enabled,
             freshSession,
             bindToCurrentThread,
+            allowChanges,
+            watch,
           });
         }),
+      {
+        botTasks: ({ scheduledTaskId }) =>
+          scheduledTaskId === undefined ? Effect.succeed(false) : isBotRoutine(scheduledTaskId),
+      },
     ),
   ),
   list_scheduled_tasks: McpToolAccess.reads((input) =>
@@ -141,12 +164,14 @@ const handlers = {
       return yield* service.listScheduledTasks(scope, input);
     }),
   ),
-  delete_scheduled_task: McpToolAccess.writes((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.deleteScheduledTask(scope, input);
-    }),
+  delete_scheduled_task: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.deleteScheduledTask(scope, input);
+      }),
+    { botTasks: (input) => isBotRoutine(input.scheduledTaskId) },
   ),
   request_secret: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
@@ -176,7 +201,7 @@ const handlers = {
       ),
   ),
   t3_thread_read: McpToolAccess.afterForwarding(
-    McpToolAccess.readsHistory((input) =>
+    McpToolAccess.readsThread((input) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -300,4 +325,23 @@ const handlers = {
   ),
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
 
-export const layer = McpToolAccess.toLayer(OrchestratorToolkit, handlers);
+export const layer = McpToolAccess.toLayer(
+  OrchestratorToolkit,
+  Effect.gen(function* () {
+    const scheduledTasksStayLocal = localBotWritesOnly(
+      yield* BotService.BotService,
+      SCHEDULED_TASKS_STAY_LOCAL,
+    );
+    return {
+      ...handlers,
+      schedule_task: McpToolAccess.beforeForwarding(
+        handlers.schedule_task,
+        scheduledTasksStayLocal,
+      ),
+      delete_scheduled_task: McpToolAccess.beforeForwarding(
+        handlers.delete_scheduled_task,
+        scheduledTasksStayLocal,
+      ),
+    } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
+  }),
+);

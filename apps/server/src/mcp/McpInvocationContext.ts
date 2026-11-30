@@ -7,6 +7,7 @@ import {
   PreviewAutomationUnavailableError,
   type ProviderInstanceId,
   type ProviderInteractionMode,
+  type OrchestrationV2BotOrigin,
   type OrchestrationV2LinkedSender,
   type RuntimeMode,
   type ThreadId,
@@ -16,7 +17,11 @@ import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
-import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
+import {
+  formatThreadLink,
+  hostedThreadLink,
+  type ThreadLinkMessage,
+} from "@t3tools/shared/threadLinks";
 
 const ALL_MCP_CAPABILITIES = [
   "preview",
@@ -35,7 +40,53 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  /**
+   * Sent from a load sealed for a restricted run (`SEALED_LOAD_HEADER`). Its native children keep
+   * that load's headers after the run ends, so its calls never get more than a restricted run.
+   */
+  readonly sealedLoad?: true;
 }
+
+/** Only narrows what a thread credential may do, so a caller gains nothing by sending it. */
+export const SEALED_LOAD_HEADER = "t3-sealed-load";
+
+/**
+ * The only tools a sealed load lists or calls: t3_bot plus T3 Code's reads. Leaves out
+ * task_status (it acknowledges results) and t3_thread_wait (it would hold the Home's next message).
+ */
+export const SEALED_LOAD_TOOLS: ReadonlyArray<string> = [
+  "t3_bot",
+  "t3_thread_read",
+  "t3_thread_list",
+  "t3_thread_search",
+  "list_scheduled_tasks",
+  "t3_project_list",
+  "t3_project_read",
+  "t3_environment_read",
+  "t3_environment_links",
+  "t3_worktree_list",
+  "list_thread_pull_requests",
+];
+
+/**
+ * T3 Code's tools a Bot's read Home calls without approval although they may write: its Bot's
+ * tasks and routines. T3 Code's server decides each call; a provider would refuse them unasked.
+ */
+export const READ_HOME_T3_TOOLS: ReadonlyArray<string> = [
+  "t3_bot",
+  "t3_thread_read",
+  "schedule_task",
+  "delete_scheduled_task",
+  "run_scheduled_task_now",
+];
+
+/**
+ * `T3-Toolset: calendar` turns a thread's `/mcp` session into its granted Calendar (this Mac)
+ * server: it lists only the calendar tool, which every other session hides. Listing only; the
+ * calendar service checks the grant on each call.
+ */
+export const TOOLSET_HEADER = "t3-toolset";
+export const CALENDAR_TOOLSET = "calendar";
 
 export interface McpClientCaller {
   readonly sessionId: string;
@@ -55,6 +106,8 @@ export interface McpClientCaller {
   readonly narrowedTo?: ClientModes | undefined;
   /** A linked environment's thread this request is made for (`T3-Sender-Thread`). */
   readonly senderThread?: OrchestrationV2LinkedSender | undefined;
+  /** The Bot a linked environment's request works for (`T3-Bot-Origin`). */
+  readonly botOrigin?: OrchestrationV2BotOrigin | undefined;
   /** An outside client's thread links go through this hosted app, as Copy thread's do. */
   readonly hostedAppUrl?: string | undefined;
 }
@@ -86,6 +139,13 @@ export const SENDER_THREAD_HEADER = "t3-sender-thread";
  * Read only from a linked client.
  */
 export const LINK_LABEL_HEADER = "t3-link-label";
+
+/**
+ * `T3-Bot-Origin: <environmentId>/<botId>/<botName>`, each URI-encoded: the Bot whose work a
+ * linked environment's request is, set by that environment's server. Read only from a linked
+ * client, and it only narrows: what that request starts here keeps the Bot's limits.
+ */
+export const BOT_ORIGIN_HEADER = "t3-bot-origin";
 
 export interface ClientModes {
   readonly runtimeMode: RuntimeMode;
@@ -191,11 +251,13 @@ export const threadLinkFor = (
   scope: Pick<McpInvocationScope, "environmentId" | "client">,
   threadId: ThreadId,
   title?: string,
+  /** Only app links open at a message; a hosted link opens the thread. */
+  message?: ThreadLinkMessage,
 ): string => {
   const hostedAppUrl = scope.client?.hostedAppUrl;
   const ref = { environmentId: scope.environmentId, threadId };
   return hostedAppUrl === undefined
-    ? formatThreadLink(ref, title)
+    ? formatThreadLink(message === undefined ? ref : { ...ref, message }, title)
     : hostedThreadLink(ref, hostedAppUrl);
 };
 

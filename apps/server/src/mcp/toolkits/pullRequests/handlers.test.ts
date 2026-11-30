@@ -239,6 +239,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     NodeServices.layer,
     ServerSettings.layerTest({}, options.managedPolicy),
     McpToolAccessTestkit.liveThreadsLayer,
+    McpToolAccessTestkit.layerCallerChangesAllowed,
   );
   const toolkit = yield* PullRequestsToolkit.pipe(
     Effect.provide(

@@ -1,5 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import {
+  BotId,
+  botHomeProjectId,
   CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -24,7 +26,7 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
+import { layerCallerChangesAllowed, liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import * as EnvironmentHandlers from "./handlers.ts";
 import { EnvironmentToolkit } from "./tools.ts";
 
@@ -63,6 +65,7 @@ const layerEnvironment = (overrides: {
     Layer.mock(ThreadManagement.ThreadManagementService)({
       getThreadShell: overrides.getThreadShell,
     }),
+    layerCallerChangesAllowed,
     Layer.mock(Environment.ServerEnvironment)({
       getDescriptor: Effect.succeed({
         environmentId,
@@ -221,6 +224,20 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
   let saved: unknown;
   return Effect.gen(function* () {
     const toolkit = yield* EnvironmentToolkit;
+    // A Bot's own Home project is T3 Code's, so its servers are not the agent's to change.
+    const refused = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        projectId: botHomeProjectId(BotId.make("bot")),
+        name: "docs",
+        server: { enabled: true },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(refused.at(-1)?.result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("Bot's own Home"),
+    });
+    expect(saved).toBeUndefined();
+
     const result = yield* toolkit
       .handle("t3_mcp_server_update", { projectId, name: "docs", server: { enabled: false } })
       .pipe(Stream.unwrap, Stream.runCollect);

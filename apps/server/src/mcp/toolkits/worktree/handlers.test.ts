@@ -205,6 +205,7 @@ const handoffFrom = <A, E>(
             (results) =>
               results.at(-1)?.result as WorktreeMcpHandoffResult & { readonly message?: string },
           ),
+          Effect.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
           Effect.orDie,
         ),
       writeLayout: fileSystem

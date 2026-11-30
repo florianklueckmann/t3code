@@ -61,6 +61,7 @@ export interface ProjectCloneHooks {
     readonly title: string;
     readonly workspaceRoot: string;
     readonly createdAt: string;
+    readonly area?: string | undefined;
   }) => Effect.Effect<void, OrchestrationDispatchCommandError | ProjectConflictError>;
   readonly onCloned: (input: {
     readonly projectId: ProjectId;
@@ -345,6 +346,7 @@ export const make = Effect.gen(function* () {
               title: input.title,
               workspaceRoot: prepared.destinationPath,
               createdAt: input.createdAt,
+              area: input.area,
             })
             .pipe(
               Effect.as(input.projectId),

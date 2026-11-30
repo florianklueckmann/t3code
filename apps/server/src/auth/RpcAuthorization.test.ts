@@ -44,6 +44,41 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("allows continuation and maintenance inspection with read and guards user edits with operate", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsGetContinuation)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsListContinuationRevisions)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsSaveContinuation)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsOpenHome)).toBe(AuthOrchestrationOperateScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsRemoveHome)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsGetMaintenance)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsConfigureMaintenance)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsRunMaintenance)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsGetHomeCheck)).toBe(AuthOrchestrationReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsConfigureHomeCheck)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsGetFailureDiagnosis)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsConfigureFailureDiagnosis)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
+
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,
@@ -61,8 +96,33 @@ describe("RPC authorization scopes", () => {
     );
   });
 
+  it("lets thread readers see MCP connection statuses and keeps every connection edit behind settings", () => {
+    for (const method of [WS_METHODS.mcpConnectionsList, WS_METHODS.mcpConnectionsOAuthSubscribe]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
+    }
+    for (const method of [
+      WS_METHODS.mcpConnectionsCreate,
+      WS_METHODS.mcpConnectionsUpdate,
+      WS_METHODS.mcpConnectionsRemove,
+      WS_METHODS.mcpConnectionsRefresh,
+      WS_METHODS.mcpConnectionsOAuthStart,
+      WS_METHODS.mcpConnectionsOAuthComplete,
+      WS_METHODS.mcpConnectionsOAuthCancel,
+      WS_METHODS.mcpConnectionsOAuthDisconnect,
+      WS_METHODS.botsSetMcpGrants,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthSettingsWriteScope);
+    }
+  });
+
   it("keeps triage, which seeds an agent that reads logs and the database, behind operate scope", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.serverPrepareTriage)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
+
+  it("keeps thread commands, such as rewinding or restarting a conversation, behind operate scope", () => {
+    expect(requiredScopeForRpcMethod(ORCHESTRATION_V2_WS_METHODS.dispatchCommand)).toBe(
       AuthOrchestrationOperateScope,
     );
   });
