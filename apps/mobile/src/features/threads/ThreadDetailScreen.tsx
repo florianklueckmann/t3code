@@ -86,7 +86,11 @@ import {
   type ProviderSubagentStatus,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
-import { AuthOrchestrationOperateScope, isProviderNativeSubagentThread } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  isProviderNativeSubagentThread,
+  mayBeBotHomeThreadId,
+} from "@t3tools/contracts";
 import type { QueuedRunEdit } from "../../state/queued-run-edit";
 import type { FollowUpBehavior } from "../../lib/followUpBehavior";
 import type { ActiveTurnComposerAction } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -229,6 +233,7 @@ import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
 import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
+import { BotHomeCards } from "./BotHomeCards";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
@@ -1802,6 +1807,20 @@ function ThreadDetailBody(
                       <ThreadSideChatsRow
                         environmentId={props.environmentId}
                         threadId={props.selectedThread.id}
+                      />
+                    )}
+                    {props.draftMode ||
+                    !mayBeBotHomeThreadId(props.selectedThread.id) ||
+                    (props.serverConfig?.environment.capabilities.botRoutines !== true &&
+                      props.serverConfig?.environment.capabilities.botLearningNotices !==
+                        true) ? null : (
+                      <BotHomeCards
+                        environmentId={props.environmentId}
+                        threadId={props.selectedThread.id}
+                        tasks={props.serverConfig?.environment.capabilities.botRoutines === true}
+                        learningNotices={
+                          props.serverConfig?.environment.capabilities.botLearningNotices === true
+                        }
                       />
                     )}
                     {props.feedbackSubmissions.map((submission) => (

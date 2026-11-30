@@ -10,6 +10,7 @@ import {
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
+  hasUnseenCompletion,
   hasUnseenRunFailure,
   type SnoozePreset,
 } from "@t3tools/client-runtime/state/thread-settled";
@@ -269,21 +270,6 @@ export function threadListV2LayoutTime(input: {
 export const THREAD_LIST_V2_SETTLED_INITIAL_COUNT = 10;
 export const THREAD_LIST_V2_SETTLED_PAGE_COUNT = 25;
 
-export function threadHasUnseenCompletion(
-  thread: Pick<EnvironmentThreadShell, "latestRun" | "lastVisitedAt">,
-): boolean {
-  const completedAt = thread.latestRun?.completedAt;
-  if (!completedAt) return false;
-  const status = thread.latestRun?.status;
-  if (status === "interrupted" || status === "cancelled") return false;
-  const completedAtMs = Date.parse(completedAt);
-  if (Number.isNaN(completedAtMs)) return false;
-  if (!thread.lastVisitedAt) return false;
-  const lastVisitedAtMs = Date.parse(thread.lastVisitedAt);
-  if (Number.isNaN(lastVisitedAtMs)) return true;
-  return completedAtMs > lastVisitedAtMs;
-}
-
 export function resolveThreadListV2WokeAt(
   thread: EnvironmentThreadShell,
   options: { readonly now: string },
@@ -399,6 +385,46 @@ export function resolveThreadListV2RowStatus(
   // A runtime failure without a failed run has nothing to date it, so it stays.
   if (status !== "failed" || thread.latestRun?.status !== "failed") return status;
   return hasUnseenRunFailure(thread) ? status : "ready";
+}
+
+type ThreadListV2ConnectionStatus = "connecting" | "reconnecting" | "offline";
+
+/** What a thread asks of the user, or null; a connection state is the machine's, not the thread's. */
+export type ThreadListV2Attention =
+  | Exclude<ThreadListV2Status, "waiting" | "ready" | ThreadListV2ConnectionStatus>
+  | "done";
+
+export function resolveThreadListV2Attention(
+  thread: Parameters<typeof resolveThreadListV2Status>[0] &
+    Parameters<typeof hasUnseenCompletion>[0],
+): ThreadListV2Attention | null {
+  const status = resolveThreadListV2Status(thread);
+  switch (status) {
+    case "ready":
+      return hasUnseenCompletion(thread) ? "done" : null;
+    case "waiting":
+    case "connecting":
+    case "reconnecting":
+    case "offline":
+      return null;
+    default:
+      return status;
+  }
+}
+
+const THREAD_LIST_V2_ATTENTION_URGENCY: Record<ThreadListV2Attention, number> = {
+  approval: 4,
+  input: 4,
+  request: 4,
+  failed: 3,
+  limited: 3,
+  done: 2,
+  working: 1,
+};
+
+/** Higher needs the user sooner: a request, then a failure, then unread work, then work. */
+export function threadListV2AttentionUrgency(attention: ThreadListV2Attention | null): number {
+  return attention === null ? 0 : THREAD_LIST_V2_ATTENTION_URGENCY[attention];
 }
 
 function parseTimestampMs(isoDate: string): number {
@@ -614,7 +640,7 @@ function resolveThreadListV2ItemTimeLabel(
     variant === "card" &&
     (resolveThreadListV2RowStatus(thread) !== "ready" ||
       item.wokeAt !== null ||
-      threadHasUnseenCompletion(thread))
+      hasUnseenCompletion(thread))
   )
     return "";
   const settledTimestamp =

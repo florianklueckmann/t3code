@@ -37,6 +37,7 @@ import {
   toolGroupAction,
   resolveWorkEntryToolPresentation,
   summarizeToolGroup,
+  systemNoticeLevel,
   toolGroupSummaryKind,
   workEntriesViewedImages,
   type ToolGroupSummaryKind,
@@ -68,7 +69,7 @@ import type {
   ScheduledTaskId,
   TurnItemId,
 } from "@t3tools/contracts";
-import { idleCompactionOf, isCompactionCommandMessage, RunId, ThreadId } from "@t3tools/contracts";
+import { isCompactionCommandMessage, RunId, ThreadId } from "@t3tools/contracts";
 import {
   classifyToolActivity,
   collectToolFilePaths,
@@ -95,6 +96,7 @@ import { msg, plural, part, type Msg } from "gt-react-native";
 import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import { m, type MessageResolver } from "../i18n/messages";
 import {
+  automaticCompactionOf,
   IDLE_COMPACTION_TITLES,
   IDLE_COMPACTING_LABELS,
 } from "@t3tools/client-runtime/user-message";
@@ -416,7 +418,7 @@ export function threadFeedCompactionLabels(
   const labelsByEntryId = new Map<string, { title: string; compacting: string }>();
   const pendingResumeAgeByRunId = new Map<RunId, string>();
   for (const entry of feed) {
-    const reason = entry.type === "message" ? idleCompactionOf(entry.message) : undefined;
+    const reason = entry.type === "message" ? automaticCompactionOf(entry.message) : undefined;
     if (entry.type === "message" && entry.message.runId !== null && reason !== undefined) {
       labelsByRunId.set(entry.message.runId, {
         title: resolve(IDLE_COMPACTION_TITLES[reason]),
@@ -632,7 +634,7 @@ function itemIcon(item: OrchestrationV2TurnItem): ThreadFeedActivity["icon"] {
     case "subagent":
       return "hammer";
     case "system_notice":
-      return item.level === "info" ? "zap" : "warning";
+      return systemNoticeLevel(item) === "info" ? "zap" : "warning";
     case "run_interrupt_request":
     case "run_interrupt_result":
       return "stop";
@@ -952,7 +954,11 @@ function toFeedActivity(
         ? readPaths.join("\n") || null
         : item.type === "notification"
           ? item.detail?.trim() || null
-          : formatItemFullDetail(row, item),
+          : item.type === "system_notice"
+            ? item.detail?.trim()
+              ? `${item.message}\n\n${item.detail}`
+              : item.message
+            : formatItemFullDetail(row, item),
   );
   const getCopyText = memoizeValue(() =>
     item.type === "proposed_plan"

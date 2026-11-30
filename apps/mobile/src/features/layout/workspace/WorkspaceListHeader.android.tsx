@@ -82,6 +82,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
               {
                 title: gt`Filter threads`,
                 icon: workspaceListFilterIcon(props.filter.customized),
+                ...(props.filter.dotClassName ? { dotClassName: props.filter.dotClassName } : {}),
                 items: props.filter.items,
               },
             ]
