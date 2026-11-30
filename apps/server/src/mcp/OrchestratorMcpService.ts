@@ -58,6 +58,7 @@ import {
   ProviderRequestKind,
   type RuntimeMode,
   type ScheduledTask,
+  type ScheduledTaskId,
   type ScheduledTaskUpsertInput,
   scheduledTaskThreadMode,
   type ServerProvider,
@@ -68,7 +69,11 @@ import {
   resolveProjectProviderInstanceEnabled,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
-import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
+import {
+  getProviderOptionCurrentValue,
+  invalidOptionSelections,
+  withLegacyUltracodeEffort,
+} from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -118,6 +123,8 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as BotService from "../bots/BotService.ts";
+import * as BotRoutineMcp from "./BotRoutineMcp.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
@@ -239,6 +246,7 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpDeleteScheduledTaskInput,
   ) => Effect.Effect<OrchestratorMcpDeleteScheduledTaskResult, OrchestratorMcpFailure>;
+  readonly isBotRoutine: (id: ScheduledTaskId) => Effect.Effect<boolean>;
   /** Only status reaches the agent, never this value. */
   readonly requestSecret: (
     scope: McpInvocationScope,
@@ -323,6 +331,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     projectId: task.projectId,
     boundThreadId: task.threadId,
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
+    ...BotRoutineMcp.summaryFields(task),
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus: task.lastRunStatus,
@@ -553,41 +562,6 @@ function knownOptions(
 ): ReadonlyArray<ProviderOptionSelection> | undefined {
   if (options === undefined || descriptors === undefined) return options;
   return options.filter((option) => descriptors.some((descriptor) => descriptor.id === option.id));
-}
-
-/** Skip checks without descriptors; reject duplicate IDs because consumers disagree on precedence. */
-function invalidOptionSelections(
-  selections: ReadonlyArray<ProviderOptionSelection>,
-  descriptors: ReadonlyArray<ProviderOptionDescriptor> | undefined,
-): ReadonlyArray<string> {
-  const problems: Array<string> = [];
-  const seen = new Set<string>();
-  for (const selection of selections) {
-    if (seen.has(selection.id)) {
-      problems.push(`Option ${selection.id} was specified more than once.`);
-      continue;
-    }
-    seen.add(selection.id);
-    if (descriptors === undefined) continue;
-    const descriptor = descriptors.find((candidate) => candidate.id === selection.id);
-    if (descriptor === undefined) {
-      const known = descriptors.map((candidate) => candidate.id).join(", ");
-      problems.push(`Unknown option ${selection.id}; supported options: ${known || "none"}.`);
-      continue;
-    }
-    if (descriptor.type === "boolean" && typeof selection.value !== "boolean") {
-      problems.push(`Option ${selection.id} expects a boolean value.`);
-      continue;
-    }
-    if (
-      descriptor.type === "select" &&
-      !descriptor.options.some((choice) => choice.id === selection.value)
-    ) {
-      const choices = descriptor.options.map((choice) => choice.id).join(", ");
-      problems.push(`Option ${selection.id} must be one of: ${choices}.`);
-    }
-  }
-  return problems;
 }
 
 /** Validate and normalize requested options against the model's advertised option descriptors. */
@@ -1229,7 +1203,7 @@ function withoutWebhookSigningSecret(toolInput: unknown): unknown {
   return { ...input, schedule: { ...schedule, signature: { ...signature, secret: WITHHELD } } };
 }
 
-function turnItemText(item: OrchestrationV2TurnItem): string | null {
+export function turnItemText(item: OrchestrationV2TurnItem): string | null {
   switch (item.type) {
     case "notification":
       return [item.summary, item.detail].filter((part) => part !== undefined).join("\n");
@@ -1296,8 +1270,9 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
       return jsonText(item.files);
     case "run_interrupt_request":
     case "run_interrupt_result":
-    case "system_notice":
       return item.message;
+    case "system_notice":
+      return item.detail === undefined ? item.message : `${item.message}\n\n${item.detail}`;
     case "error":
       return item.failure.message;
     case "compaction":
@@ -1502,6 +1477,7 @@ const make = Effect.gen(function* () {
     return selection;
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
+  const botRoutines = yield* BotRoutineMcp.make();
 
   const requireCapability = (scope: McpInvocationScope) =>
     scope.capabilities.has("orchestration")
@@ -2594,12 +2570,16 @@ const make = Effect.gen(function* () {
   return OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
+      yield* botRoutines.assertManages(scope, { botId: input.botId });
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
+      yield* BotRoutineMcp.refuseHomeSchedule(projectId, input.botId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
       const project = yield* requireProject(projectId);
+      yield* BotRoutineMcp.refuseSchedule(input, limits.runtimeMode);
       const bindToCurrentThread =
-        input.bindToCurrentThread ??
-        (parent !== undefined && parent.thread.projectId === projectId);
+        input.botId === undefined &&
+        (input.bindToCurrentThread ??
+          (parent !== undefined && parent.thread.projectId === projectId));
       if (bindToCurrentThread && (parent === undefined || parent.thread.projectId !== projectId)) {
         return yield* failure(
           "invalid_request",
@@ -2609,8 +2589,15 @@ const make = Effect.gen(function* () {
         );
       }
       const modelSelection =
-        parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
+        (yield* botRoutines.modelSelection(input.botId, projectId)) ??
+        parent?.thread.modelSelection ??
+        (yield* projectDefaultModelSelection(project));
       const derivedTitle = promptTitle(input.prompt);
+      const scheduled = yield* botRoutines.alreadyScheduled(projectId, input);
+      if (scheduled !== undefined) {
+        const summary = yield* summarizeScheduledTask(scope, { parent, limits }, scheduled);
+        return { ...summary, alreadyScheduled: true as const };
+      }
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
       // Scope the idempotency key by provider session so two callers
@@ -2641,6 +2628,7 @@ const make = Effect.gen(function* () {
         interactionMode: limits.interactionMode,
         createdBy: "agent",
         creationSource: "mcp",
+        ...BotRoutineMcp.scheduleBotField(input),
         ...(commandId === undefined ? {} : { commandId }),
       };
       // A replayed key rewrites the task it created, which its user may since have raised or
@@ -2658,10 +2646,14 @@ const make = Effect.gen(function* () {
         if (replayed !== undefined) yield* requireScheduledTaskWithinLimits(replayed, limits);
       }
       const { task } = yield* scheduledTasks
-        .upsert(upsertInput)
+        .upsert(
+          upsertInput,
+          parent === undefined ? undefined : { createdByThreadId: parent.thread.id },
+          botRoutines.access(scope),
+        )
         .pipe(
           Effect.mapError((error) =>
-            failure("orchestration_error", `Could not schedule task: ${error.message}`),
+            BotRoutineMcp.scheduledTaskFailure(error, "Could not schedule task: "),
           ),
         );
       return yield* summarizeScheduledTask(scope, { parent, limits }, task);
@@ -2692,7 +2684,9 @@ const make = Effect.gen(function* () {
       function* (scope, input) {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
+        yield* botRoutines.assertManages(scope, { botId: existing.bot?.botId, id: existing.id });
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
+        yield* BotRoutineMcp.refuseUpdate(input, existing);
         if (
           input.bindToCurrentThread === true &&
           (parent === undefined || parent.thread.projectId !== existing.projectId)
@@ -2754,12 +2748,13 @@ const make = Effect.gen(function* () {
           interactionMode: existing.interactionMode,
           createdBy: existing.createdBy,
           creationSource: existing.creationSource,
+          ...BotRoutineMcp.updateBotField(input, existing),
         };
         const { task } = yield* scheduledTasks
-          .upsert(upsertInput)
+          .upsert(upsertInput, undefined, botRoutines.access(scope))
           .pipe(
             Effect.mapError((error) =>
-              failure("orchestration_error", `Could not update scheduled task: ${error.message}`),
+              BotRoutineMcp.scheduledTaskFailure(error, "Could not update scheduled task: "),
             ),
           );
         return scheduledTaskSummary(task, false);
@@ -2769,17 +2764,19 @@ const make = Effect.gen(function* () {
       function* (scope, input) {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
+        yield* botRoutines.assertManages(scope, { botId: existing.bot?.botId, id: existing.id });
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
         yield* scheduledTasks
-          .delete({ id: existing.id })
+          .delete({ id: existing.id }, botRoutines.access(scope))
           .pipe(
             Effect.mapError((error) =>
-              failure("orchestration_error", `Could not delete scheduled task: ${error.message}`),
+              BotRoutineMcp.scheduledTaskFailure(error, "Could not delete scheduled task: "),
             ),
           );
         return { scheduledTaskId: existing.id, deleted: true };
       },
     ),
+    isBotRoutine: Effect.fn("OrchestratorMcpService.isBotRoutine")(botRoutines.isBotRoutine),
     requestSecret: Effect.fn("OrchestratorMcpService.requestSecret")(function* (scope, input) {
       const { scope: threadScope, parent } = yield* loadThreadCaller(scope, "request_secret");
       const threadId = threadScope.thread.threadId;
@@ -3611,9 +3608,13 @@ const make = Effect.gen(function* () {
                   ...(parent.thread.toolOverrides === undefined
                     ? {}
                     : { toolOverrides: parent.thread.toolOverrides }),
+                  createdByThreadId: scope.thread.threadId,
                   ...(parent.thread.linkOrigin === undefined
                     ? {}
                     : { linkOrigin: parent.thread.linkOrigin }),
+                  ...(parent.thread.botOrigin === undefined
+                    ? {}
+                    : { botOrigin: parent.thread.botOrigin }),
                   ...(initialMessage === undefined ? {} : { initialMessage }),
                 })
                 .pipe(
@@ -3913,7 +3914,13 @@ const make = Effect.gen(function* () {
             );
       // A read past the end of an item's text shows the agent nothing to acknowledge.
       const readPastEnd = (input.textOffset ?? 0) > 0 && items.every((item) => !item.text);
-      if (parent !== undefined && scope.thread !== undefined && tasks.length > 0 && !readPastEnd) {
+      if (
+        parent !== undefined &&
+        scope.thread !== undefined &&
+        tasks.length > 0 &&
+        !readPastEnd &&
+        scope.thread.sealedLoad !== true
+      ) {
         for (const task of tasks) {
           const transfer = taskResultTransfer(parent.thread.id, target, task);
           const resultRunId = transfer?.sourcePoint.runId ?? delegatedTaskRun(target, task)?.id;
@@ -4194,4 +4201,5 @@ export const layer: Layer.Layer<
   | SecretRequests.SecretRequests
   | ServerSettings.ServerSettingsService
   | RemoteDelegation.RemoteDelegation
+  | BotService.BotService
 > = Layer.effect(OrchestratorMcpService, make);

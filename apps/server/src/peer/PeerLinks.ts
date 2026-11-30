@@ -84,6 +84,8 @@ export interface ResolvedPeerLink {
   readonly token: string;
   /** What the peer said it can do when it answered. */
   readonly capabilities: ExecutionEnvironmentCapabilities;
+  /** Whether it holds a Bot's work there to the Bot's limits (`T3-Bot-Origin`). */
+  readonly keepsBotLimits: boolean;
 }
 
 /** What a link's session is called in the peer's Connections, before this environment's label. */
@@ -809,6 +811,7 @@ const make = Effect.gen(function* () {
         url,
         token: new TextDecoder().decode(stored.value),
         capabilities: peer.capabilities,
+        keepsBotLimits: peer.capabilities.botOrigin === true,
       };
     },
   );

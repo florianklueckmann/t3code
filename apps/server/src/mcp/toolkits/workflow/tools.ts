@@ -6,6 +6,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import { WorkflowRun, WorkflowRunStatus, WorkflowStep } from "../../../workflows/WorkflowStore.ts";
+import * as McpCallerChanges from "../../McpCallerChanges.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 export const WORKFLOW_READ_ACTIONS = ["list", "read", "questions", "store"] as const;
@@ -65,6 +66,7 @@ const WorkflowTool = Tool.make("t3_workflow", {
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [
+    McpCallerChanges.McpCallerChanges,
     McpInvocationContext.McpInvocationContext,
     Workflows.Workflows,
     ThreadManagementService.ThreadManagementService,

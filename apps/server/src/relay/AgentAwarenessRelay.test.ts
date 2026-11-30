@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
+  BotId,
+  BotTaskId,
   EnvironmentId,
   EventId,
   NodeId,
@@ -26,6 +28,12 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as BotAttention from "../bots/BotAttention.ts";
+import * as BotTaskService from "../bots/BotTaskService.ts";
+import * as BotDatabase from "../bots/persistence/BotDatabase.ts";
+import * as ServerConfig from "../config.ts";
+import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import {
@@ -38,6 +46,8 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
+import * as Layer from "effect/Layer";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
 const SECOND_THREAD_ID = ThreadId.make("relay-thread-2");
@@ -159,14 +169,48 @@ describe("startup agent activity", () => {
   });
 });
 
+/**
+ * Just before the default quiet hours (22:00 to 07:00, UTC) start: the completion is confirmed,
+ * and only then admitted, inside them. And the moment they end.
+ */
+const QUIET_NIGHT = "2026-09-04T21:59:58.000Z";
+const QUIET_END = "2026-09-05T07:00:00.000Z";
+const botDatabase = SqlitePersistence.layerMemory.pipe(
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "relay-bot-alerts-test-" })),
+  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(NodeCrypto.layer),
+);
+const seedBot = Effect.gen(function* () {
+  const sql = yield* BotDatabase.BotDatabase;
+  yield* sql`INSERT INTO bots (bot_id, name, instructions, model_selection_json, learning_policy, created_at, updated_at)
+    VALUES ('bot', 'Companion', '', '{"instanceId":"codex","model":"gpt-6-luna"}', 'after_adoption', ${NOW}, ${NOW})`;
+});
+
+/** A task the user started unless `byHand` says otherwise, so the alert budget stays out. */
+type TestTask = Omit<
+  BotTaskService.BotTaskAwareness,
+  "botId" | "homeThreadId" | "byHand" | "quiet" | "needsYou" | "watchPending"
+> & {
+  byHand?: boolean;
+  quiet?: boolean;
+  needsYou?: boolean;
+  watchPending?: boolean;
+};
+const HOME_THREAD_ID = ThreadId.make("bot-home:bot:relay-project");
+
 const makeTestRelay = Effect.fnUntraced(function* (
   options: {
+    readonly taskChanges?: Stream.Stream<BotTaskId>;
+    readonly botTasks?: ReadonlyArray<TestTask>;
+    readonly attention?: BotAttention.BotAttention["Service"];
     readonly respond?: (attempt: number) => Response;
     readonly failSecretRead?: (name: string) => boolean;
     readonly linked?: boolean;
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+    /** The message that started each run, for record reads. */
+    readonly runMessages?: ReadonlyMap<string, string>;
   } = {},
 ) {
   const values = new Map<string, Uint8Array>(
@@ -200,6 +244,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getOrCreateRandom: unused,
   });
   const currentShell = yield* Ref.make<OrchestrationV2ThreadShell | null>(shell());
+  const digestTick = yield* Ref.make<Effect.Effect<void>>(Effect.void);
   const shellReads: ThreadId[] = [];
   const catchUp = { activitySnapshotReads: 0 };
   const threads = ThreadManagementService.ThreadManagementService.of({
@@ -226,6 +271,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getThreadLinkMetadata: unused,
     ensureLegacyTranscript: unused,
     dispatch: unused,
+    withBotResultDelivery: unused,
     searchThread: () => Effect.die("unused"),
     searchThreadStream: () => Stream.empty,
     getThreadHistoryPage: () => Effect.die("unused"),
@@ -234,7 +280,15 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getRunCount: () => Effect.die("unused run count"),
     getMessagesById: () => Effect.die("unused messages by id"),
     getTurnItem: () => Effect.die("unused turn item read"),
-    getThreadRecords: () => Effect.die("unused record read"),
+    getThreadRecords: (threadId, _fields, filter) =>
+      options.runMessages === undefined
+        ? Effect.die("unused record read")
+        : (Effect.succeed({
+            runs: (filter?.runIds ?? []).flatMap((id) => {
+              const userMessageId = options.runMessages?.get(id);
+              return userMessageId === undefined ? [] : [{ id, threadId, userMessageId }];
+            }),
+          }) as never),
     getWorkspaceMoveBlocker: unused,
     hasUnsettledCheckpointCapture: unused,
     awaitActiveSteerDelivery: unused,
@@ -309,6 +363,85 @@ const makeTestRelay = Effect.fnUntraced(function* (
     deletedAt: null,
   };
   const relay = yield* AgentAwarenessRelay.make.pipe(
+    Effect.provideService(BotTaskService.BotTaskService, {
+      start: unused,
+      admitRoutine: unused,
+      requireRunnable: unused,
+      requireSupportedModel: unused,
+      get: (taskId) => {
+        const task = options.botTasks?.find((task) => task.taskId === taskId);
+        return task === undefined
+          ? unused()
+          : Effect.succeed({
+              id: task.taskId,
+              botId: BotId.make("bot"),
+              projectId: task.projectId,
+              homeThreadId: ThreadId.make("home"),
+              workThreadId: task.workThreadId,
+              origin: "direct",
+              title: "Private task prompt",
+              status: task.status,
+              scheduledTaskId: null,
+              occurrenceDueAt: null,
+              sessionAt: null,
+              runtimeMode: "full-access",
+              detail: null,
+              createdAt: NOW,
+              updatedAt: NOW,
+              completedAt: task.completedAt,
+            });
+      },
+      getResult: unused,
+      list: unused,
+      subscribeList: () => Stream.empty,
+      cancel: unused,
+      cancelForContext: unused,
+      reconcile: Effect.void,
+      worktreePool: unused,
+      clearWorktreePool: unused,
+      changes: Effect.succeed(options.taskChanges ?? Stream.empty),
+      getAwarenessTasks: (threadId) =>
+        Effect.succeed(
+          (options.botTasks ?? [])
+            .filter((task) => threadId === undefined || task.workThreadId === threadId)
+            .map((task) => ({
+              ...task,
+              botId: BotId.make("bot"),
+              homeThreadId: HOME_THREAD_ID,
+              byHand: task.byHand ?? true,
+              quiet: task.quiet ?? false,
+              watchPending: task.watchPending ?? false,
+              needsYou: task.needsYou ?? false,
+            })),
+        ),
+    }),
+    Effect.provideService(
+      BotAttention.BotAttention,
+      options.attention ??
+        BotAttention.BotAttention.of({
+          get: unused,
+          status: unused,
+          configure: unused,
+          admit: () => Effect.die("results of work the user started skip the budget"),
+          hasHeldAlerts: Effect.succeed(false),
+          claimDigests: Effect.succeed([]),
+          canSendDigest: unused,
+          markDigestSent: unused,
+          counts: unused(),
+          changes: Effect.succeed(Stream.empty),
+        }),
+    ),
+    Effect.provideService(
+      Scheduler.Scheduler,
+      Scheduler.Scheduler.of({
+        register: <E, R>(_name: string, run: Effect.Effect<void, E, R>) =>
+          Effect.context<R>().pipe(
+            Effect.flatMap((context) =>
+              Ref.set(digestTick, run.pipe(Effect.provideContext(context), Effect.orDie)),
+            ),
+          ),
+      }),
+    ),
     Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
@@ -333,7 +466,16 @@ const makeTestRelay = Effect.fnUntraced(function* (
     Effect.provideService(FetchHttpClient.Fetch, fetch),
     Effect.provide(NodeCrypto.layer),
   );
-  return { relay, secrets, secretReads, currentShell, shellReads, publications, catchUp };
+  return {
+    relay,
+    secrets,
+    secretReads,
+    currentShell,
+    shellReads,
+    publications,
+    catchUp,
+    digestTick: Effect.flatten(Ref.get(digestTick)),
+  };
 });
 
 describe("AgentAwarenessRelay", () => {
@@ -578,6 +720,35 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
+  it.effect.each([
+    {
+      label: "stays quiet when a task update started it",
+      message: "bot-task-update:t:completed:r",
+    },
+    { label: "alerts when the user started it", message: "user-message" },
+  ])("a Bot's own Home turn $label", ({ message }) =>
+    Effect.gen(function* () {
+      const home = ThreadId.make("bot-home:bot:bot-home-bot");
+      const lineage = { rootThreadId: home, parentThreadId: null, relationshipToParent: null };
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        runMessages: new Map([["home-run", message]]),
+      });
+      yield* Ref.set(currentShell, shell({ id: home, lineage }));
+      yield* relay.publishThread(home);
+      yield* Ref.set(
+        currentShell,
+        shell({ id: home, lineage, status: "completed", latestRunId: RunId.make("home-run") }),
+      );
+      yield* relay.publishThread(home);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.phase ?? null),
+        ["running", message === "user-message" ? "completed" : null],
+      );
+    }),
+  );
+
   it.effect("still publishes a completion when the thread settles during the hold", () =>
     Effect.gen(function* () {
       const { relay, currentShell, publications } = yield* makeTestRelay();
@@ -704,6 +875,374 @@ describe("AgentAwarenessRelay", () => {
       yield* relay.drain;
       assert.equal(publications.length, 2);
     }),
+  );
+
+  it.effect(
+    "publishes one saved Bot result through the work-thread identity after reconciliation",
+    () =>
+      Effect.gen(function* () {
+        const botTasks: TestTask[] = [
+          {
+            taskId: BotTaskId.make("bot-task:saved"),
+            projectId: PROJECT_ID,
+            workThreadId: THREAD_ID,
+            status: "running",
+            resultRunId: null as RunId | null,
+            completedAt: null as string | null,
+          },
+        ];
+        const { relay, currentShell, publications } = yield* makeTestRelay({ botTasks });
+        yield* relay.publishThread(THREAD_ID);
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "completed",
+            latestRunId: RunId.make("saved"),
+            latestRunCompletedAt: DateTime.makeUnsafe(NOW),
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.isFalse(publications.some((p) => p.state?.phase === "completed"));
+        Object.assign(botTasks[0]!, {
+          status: "completed",
+          resultRunId: RunId.make("saved"),
+          completedAt: NOW,
+        });
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        const completed = publications.filter((p) => p.state?.phase === "completed");
+        assert.lengthOf(completed, 1);
+        assert.equal(completed[0]?.state?.threadId, THREAD_ID);
+        assert.equal(
+          completed[0]?.state?.deepLink,
+          "/threads/relay-environment/relay-thread?botTaskId=bot-task%3Asaved",
+        );
+        assert.equal(completed[0]?.state?.threadTitle, "Bot task result");
+        assert.equal(completed[0]?.state?.updatedAt, NOW);
+        yield* relay.publishThread(THREAD_ID);
+        assert.lengthOf(
+          publications.filter((p) => p.state?.phase === "completed"),
+          1,
+        );
+      }),
+  );
+
+  it.effect("publishes persisted task completion without another work-thread event", () =>
+    Effect.gen(function* () {
+      const changes = yield* Queue.unbounded<BotTaskId>();
+      const pulls = yield* Queue.unbounded<void>();
+      const botTasks: TestTask[] = [
+        {
+          taskId: BotTaskId.make("bot-task:changed"),
+          projectId: PROJECT_ID,
+          workThreadId: THREAD_ID,
+          status: "running",
+          resultRunId: null,
+          completedAt: null,
+        },
+      ];
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        botTasks,
+        taskChanges: Stream.fromEffectRepeat(
+          Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(changes))),
+        ),
+      });
+      yield* relay.start();
+      yield* Queue.take(pulls);
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(
+        currentShell,
+        shell({ status: "completed", latestRunId: RunId.make("saved") }),
+      );
+      Object.assign(botTasks[0]!, {
+        status: "completed",
+        resultRunId: RunId.make("saved"),
+        completedAt: NOW,
+      });
+      yield* Queue.offer(changes, botTasks[0]!.taskId);
+      yield* Queue.take(pulls);
+      yield* relay.drain;
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((p) => p.state?.phase),
+        ["running", "completed"],
+      );
+      assert.equal(publications[1]?.state?.threadTitle, "Bot task result");
+      assert.notInclude(publications[1]?.state?.detail ?? "", "Private task prompt");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    { completedAt: "2026-09-04T11:59:30.000Z", expectedPublications: 1 },
+    { completedAt: "2026-09-04T11:57:00.000Z", expectedPublications: 0 },
+  ])(
+    "only catches up fresh saved results and reuses their identity: $completedAt",
+    ({ completedAt, expectedPublications }) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(NOW)));
+        const botTasks: TestTask[] = [
+          {
+            taskId: BotTaskId.make("bot-task:restart"),
+            projectId: PROJECT_ID,
+            workThreadId: THREAD_ID,
+            status: "completed",
+            resultRunId: RunId.make("saved"),
+            completedAt,
+          },
+        ];
+        const { relay, secrets, currentShell, publications } = yield* makeTestRelay({ botTasks });
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "completed",
+            latestRunId: RunId.make("saved"),
+            latestRunCompletedAt: DateTime.makeUnsafe(completedAt),
+          }),
+        );
+        yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
+        yield* relay.publishThread(THREAD_ID);
+        assert.lengthOf(publications, 0);
+        yield* relay.start();
+        yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
+        yield* TestClock.adjust("1 second");
+        yield* relay.drain;
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.lengthOf(publications, expectedPublications);
+        if (expectedPublications > 0) {
+          assert.equal(publications[0]?.state?.updatedAt, botTasks[0]?.completedAt);
+          assert.include(publications[0]?.state?.deepLink ?? "", "botTaskId=bot-task%3Arestart");
+        }
+        yield* relay.publishThread(THREAD_ID);
+        yield* relay.requestCatchUp();
+        yield* TestClock.adjust("1 second");
+        yield* relay.drain;
+        assert.lengthOf(publications, expectedPublications);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    {
+      status: "cancelled" as const,
+      sameRun: true,
+      sameProject: true,
+      phase: null,
+      savedLink: false,
+    },
+    {
+      status: "cancelled" as const,
+      sameRun: false,
+      sameProject: true,
+      phase: "completed",
+      savedLink: false,
+    },
+    {
+      status: "completed" as const,
+      sameRun: false,
+      sameProject: true,
+      phase: "completed",
+      savedLink: false,
+    },
+    {
+      status: "completed" as const,
+      sameRun: true,
+      sameProject: false,
+      phase: "completed",
+      savedLink: false,
+    },
+    {
+      status: "completed" as const,
+      sameRun: true,
+      sameProject: true,
+      phase: "completed",
+      savedLink: true,
+    },
+    {
+      status: "failed" as const,
+      sameRun: true,
+      sameProject: true,
+      phase: "failed",
+      savedLink: false,
+    },
+  ])(
+    "keeps Bot $status awareness scoped to the saved run and project ($sameRun/$sameProject)",
+    ({ status, sameRun, sameProject, phase, savedLink }) =>
+      Effect.gen(function* () {
+        const { relay, currentShell, publications } = yield* makeTestRelay({
+          botTasks: [
+            {
+              taskId: BotTaskId.make("bot-task:scope"),
+              projectId: sameProject ? PROJECT_ID : ProjectId.make("other"),
+              workThreadId: THREAD_ID,
+              status,
+              resultRunId: RunId.make("saved"),
+              completedAt: NOW,
+            },
+          ],
+        });
+        yield* relay.publishThread(THREAD_ID);
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: status === "failed" ? "failed" : "completed",
+            latestRunId: RunId.make(sameRun ? "saved" : "follow-up"),
+            latestRunCompletedAt: DateTime.makeUnsafe(NOW),
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        const terminal = publications.at(-1)?.state ?? null;
+        assert.equal(terminal?.phase ?? null, phase);
+        assert.equal(terminal?.deepLink.includes("botTaskId=") ?? false, savedLink);
+        if (terminal !== null) assert.equal(terminal.projectTitle, "Project");
+      }),
+  );
+
+  it.effect("publishes a watch's blocking request before its task row reconciles", () =>
+    Effect.gen(function* () {
+      const botTasks: TestTask[] = [
+        {
+          taskId: BotTaskId.make("bot-task:watch-request"),
+          projectId: PROJECT_ID,
+          workThreadId: THREAD_ID,
+          status: "running",
+          resultRunId: null,
+          completedAt: null,
+          byHand: false,
+          watchPending: true,
+        },
+      ];
+      const { relay, currentShell, publications } = yield* makeTestRelay({ botTasks });
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(
+        currentShell,
+        shell({
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("watch-request"),
+            kind: "user_input",
+            createdAt: DateTime.makeUnsafe(NOW),
+          },
+        }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.at(-1)?.state?.phase, "waiting_for_input");
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    { byHand: false, watch: false, quiet: false, needsYou: false, alerts: 0, held: 1 },
+    { byHand: true, watch: false, quiet: false, needsYou: false, alerts: 1, held: 0 },
+    // A result that waits for the user goes through the budget even when the user started it.
+    { byHand: true, watch: false, quiet: false, needsYou: true, alerts: 0, held: 1 },
+    // An unattended watch run shows no work; its post is held like any proactive result.
+    { byHand: false, watch: true, quiet: false, needsYou: false, alerts: 0, held: 1 },
+    // A watch run with nothing new is no alert at all: not sent, not held, not in a digest.
+    { byHand: false, watch: true, quiet: true, needsYou: false, alerts: 0, held: 0 },
+  ])(
+    "holds a proactive Bot result in quiet hours and over the limit and sends one digest as they end (by hand: $byHand, watch: $watch, quiet: $quiet, needs you: $needsYou)",
+    ({ byHand, watch, quiet, needsYou, alerts, held }) =>
+      Effect.gen(function* () {
+        yield* seedBot;
+        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(QUIET_NIGHT)));
+        const attention = yield* BotAttention.make.pipe(
+          Effect.provide(DateTime.layerCurrentZoneOffset(0)),
+        );
+        const { quietHours, remit } = yield* attention.get(BotId.make("bot"));
+        yield* attention.configure({
+          botId: BotId.make("bot"),
+          baseRevision: 0,
+          dailyLimit: 0,
+          quietHours,
+          remit,
+        });
+        const botTasks: TestTask[] = [
+          {
+            taskId: BotTaskId.make("bot-task:night"),
+            projectId: PROJECT_ID,
+            workThreadId: THREAD_ID,
+            status: "running",
+            resultRunId: null,
+            completedAt: null,
+            byHand,
+            watchPending: watch,
+          },
+        ];
+        const { relay, currentShell, publications } = yield* makeTestRelay({
+          botTasks,
+          attention,
+        });
+        yield* relay.start();
+        yield* relay.publishThread(THREAD_ID);
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "completed",
+            latestRunId: RunId.make("saved"),
+            latestRunCompletedAt: DateTime.makeUnsafe(QUIET_NIGHT),
+          }),
+        );
+        Object.assign(botTasks[0]!, {
+          status: "completed",
+          resultRunId: RunId.make("saved"),
+          completedAt: QUIET_NIGHT,
+          quiet,
+          needsYou,
+          watchPending: false,
+        });
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        const completed = (all: typeof publications) =>
+          all.filter((p) => p.state?.phase === "completed");
+        assert.lengthOf(completed(publications), alerts);
+        assert.equal(
+          publications.some((p) => p.state?.phase === "running"),
+          !watch,
+        );
+        if (held > 0) assert.isNull(publications.at(-1)?.state ?? null);
+
+        // A restart forgets what was published but not what was decided.
+        const restarted = yield* makeTestRelay({
+          botTasks,
+          attention: yield* BotAttention.make.pipe(
+            Effect.provide(DateTime.layerCurrentZoneOffset(0)),
+          ),
+        });
+        yield* Ref.set(restarted.currentShell, yield* Ref.get(currentShell));
+        yield* restarted.relay.start();
+        yield* restarted.relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* restarted.relay.drain;
+        assert.lengthOf(completed(restarted.publications), alerts);
+        assert.deepInclude(yield* attention.get(BotId.make("bot")), {
+          sentToday: 0,
+          held,
+        });
+
+        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(QUIET_END)));
+        yield* restarted.digestTick;
+        yield* restarted.relay.drain;
+        yield* restarted.digestTick;
+        yield* restarted.relay.drain;
+        const digests = completed(restarted.publications).slice(alerts);
+        assert.lengthOf(digests, held);
+        if (held === 1) {
+          const digest = digests[0]!.state!;
+          assert.deepInclude(digest, {
+            threadId: ThreadId.make(`bot-alert-digest:bot:${QUIET_END}`),
+            threadTitle: "Companion: 1 alert held",
+            phase: "completed",
+            updatedAt: QUIET_END,
+            deepLink: `/threads/relay-environment/${encodeURIComponent(HOME_THREAD_ID)}`,
+          });
+          assert.equal((yield* attention.get(BotId.make("bot"))).held, 0);
+        }
+      }).pipe(Effect.scoped, Effect.provide(botDatabase)),
   );
 });
 
