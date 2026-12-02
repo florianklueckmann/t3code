@@ -702,6 +702,13 @@
       </div>
     </div>
     <script>
+      // Keep in sync with F3_CODE.name; this runs before any module loads.
+      if (window.desktopBridge?.getAppBranding?.()?.baseName === "F3 Code") {
+        const bootLogo = document.getElementById("boot-shell-logo");
+        bootLogo.src = "/f3-code-icon.png";
+        bootLogo.alt = "F3 Code";
+        document.getElementById("boot-shell-card").ariaLabel = "F3 Code splash screen";
+      }
       const migrationLabel = document.getElementById("boot-shell-progress");
       const readMigrationProgress = window.desktopBridge?.getDatabaseMigrationProgress;
       if (readMigrationProgress && migrationLabel) {
