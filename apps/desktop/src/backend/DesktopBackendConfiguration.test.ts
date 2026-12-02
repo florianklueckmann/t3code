@@ -62,6 +62,7 @@ const layerServerExposure = Layer.succeed(DesktopServerExposure.DesktopServerExp
 function layerEnvironment(
   baseDir: string,
   options?: {
+    readonly appName?: string;
     readonly appPath?: string;
     readonly dirname?: string;
     readonly isPackaged?: boolean;
@@ -76,6 +77,7 @@ function layerEnvironment(
   },
 ) {
   return DesktopEnvironment.layer({
+    ...(options?.appName === undefined ? {} : { appName: options.appName }),
     dirname: options?.dirname ?? "/repo/apps/desktop/src",
     homeDirectory: baseDir,
     platform: options?.platform ?? "darwin",
@@ -115,6 +117,7 @@ const withHarness = <A, E, R>(
     | DesktopBackendConfiguration.DesktopBackendConfiguration
   >,
   prepared = true,
+  environmentOptions?: Parameters<typeof layerEnvironment>[1],
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -129,7 +132,7 @@ const withHarness = <A, E, R>(
           Layer.provideMerge(DesktopAppSettings.layerTest()),
           Layer.provideMerge(DesktopWslEnvironment.layerTest()),
           Layer.provideMerge(DesktopWslServerTree.layerTest()),
-          Layer.provideMerge(layerEnvironment(baseDir)),
+          Layer.provideMerge(layerEnvironment(baseDir, environmentOptions)),
         ),
       ),
     );
@@ -228,6 +231,20 @@ const withPackagedWslHarness = <A, E, R>(
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 describe("DesktopBackendConfiguration", () => {
+  it.effect("starts the F3 backend in its own home even with a configured T3 home", () =>
+    withHarness(
+      Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+        const config = yield* configuration.resolvePrimary;
+        assert.match(environment.baseDir, /[\\/]\.f3$/);
+        assert.equal(config.bootstrap.t3Home, environment.baseDir);
+        assert.equal(config.env.T3CODE_HOME, environment.baseDir);
+      }),
+      true,
+      { appName: "F3 Code" },
+    ),
+  );
   it.effect("resolvePrimary produces a stable scoped bootstrap token", () =>
     withHarness(
       Effect.gen(function* () {
