@@ -25,6 +25,7 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
   type OrchestrationV2StopReach,
+  isBotHomeProjectId,
   ProjectId,
   type RuntimeMode,
   ThreadId,
@@ -766,6 +767,7 @@ const make = Effect.gen(function* () {
   /**
    * Where the work thread runs: a task that may change files gets a pooled worktree on its own
    * branch, or the project folder one at a time when the project has no Git. Null while it waits.
+   * A Bot's own Home always works in its folder: a branch of that hidden repository reaches nobody.
    */
   const claimWorkspace = Effect.fn("BotTaskService.claimWorkspace")(function* (
     row: BotTaskRow,
@@ -773,12 +775,14 @@ const make = Effect.gen(function* () {
   ) {
     if (!writesFiles(row)) return { workspaceStrategy: { type: "root" } } as const;
     const branch = row.branch ?? taskBranchName(row);
-    const claim = yield* worktrees.take({
-      projectId: ProjectId.make(row.project_id),
-      workThreadId,
-      branch,
-      baseBranch: row.base_branch,
-    });
+    const claim = isBotHomeProjectId(ProjectId.make(row.project_id))
+      ? ({ _tag: "no-git" } as const)
+      : yield* worktrees.take({
+          projectId: ProjectId.make(row.project_id),
+          workThreadId,
+          branch,
+          baseBranch: row.base_branch,
+        });
     switch (claim._tag) {
       case "full":
         yield* waitFor(

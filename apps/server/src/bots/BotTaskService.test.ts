@@ -3442,8 +3442,7 @@ it.effect(
           assert.equal((yield* services.tasks.get(watchTask.id)).status, "completed");
           assert.lengthOf(yield* world.commandsMatching("send bot-task-update:"), 0);
 
-          // A one-time routine may change files; the Home's folder has no Git.
-          yield* Ref.set(world.poolClaims, [{ _tag: "no-git" }]);
+          // A one-time routine may change files, in the Home's folder rather than a worktree.
           const { task: once } = yield* services.routines.upsert(
             atHome("once", { type: "once", runAt: iso(START + HOUR) }, { allowChanges: true }),
           );
