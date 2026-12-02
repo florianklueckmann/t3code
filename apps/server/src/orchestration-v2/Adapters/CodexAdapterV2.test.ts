@@ -8228,6 +8228,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               tools: {
                 t3_bot: { approval_mode: "approve" },
                 t3_thread_read: { approval_mode: "approve" },
+                schedule_task: { approval_mode: "approve" },
+                delete_scheduled_task: { approval_mode: "approve" },
+                run_scheduled_task_now: { approval_mode: "approve" },
               },
             },
             "t3-code-direct": {

@@ -30,8 +30,9 @@ changed most of the upstream thread model and broken older clients, so project
 lists leave this project out while a lookup by id still finds it. The folder is
 its own Git repository. Otherwise a T3 home inside a checkout, such as `.t3` in
 every dev worktree, would put the Home's checkpoints on that checkout. Queries
-about attached projects skip its binding (`kind = 'bot'`), and no task or
-routine runs in it.
+about attached projects skip its binding (`kind = 'bot'`). Direct tasks never
+run in it; only its own Bot's routines do, so a Bot with no attached project can
+still keep a briefing or a watch. Removing the Home pauses those routines.
 
 ## Context and permissions at turn start
 
@@ -53,8 +54,10 @@ for a **No changes** routine comes from the admitted task. Editing the routine
 or following up in its work thread cannot widen the thread's access. T3 MCP
 tools that change state check the same constraint. The Bot-level Home with read
 access gets the same read-only load and changes things only through its Bot:
-T3 MCP tools let it start and cancel tasks, record learning and save its notes,
-and refuse every other change. With full access it runs as a project Home does.
+T3 MCP tools let it start and cancel tasks, manage its Bot's routines, record
+learning and save its notes, and refuse every other change. Its routines are
+tasks too, so a routine's own No changes or Changes allowed decides what a run
+may do, not the Home's access. With full access it runs as a project Home does.
 If an adapter cannot enforce a required restriction, the server refuses the turn. See [Providers](./03_providers.md#cross-provider-traps-and-testing)
 for the adapter contract.
 
@@ -80,7 +83,9 @@ submits the result to Home under the thread's existing permissions. That return
 holds one result per Home input and waits for the Home's other tasks, so a Home
 that fans out cannot use it. [BotHomeUpdates](../../apps/server/src/bots/BotHomeUpdates.ts)
 serves the Bot's own Home instead: one message per completion, failure,
-interruption or question of a task it started, sent from the task's work thread.
+interruption or question of a direct task it started, sent from the task's work
+thread. Its routines' results stay cards, as in a project Home, so a daily routine
+does not cost a Home turn per run.
 A message from another thread queues behind a Bot Home's running turn, and the
 command id per task, status and run keeps a retried or restarted send to one.
 The message folds into an automation row, and a turn it starts is not user

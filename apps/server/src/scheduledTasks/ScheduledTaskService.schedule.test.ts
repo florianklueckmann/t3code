@@ -64,7 +64,7 @@ it.effect("refuses saves to hidden Homes and edits to deleted tasks, keeping cre
       });
       const hidden = { ...input, projectId: ProjectId.make("bot-home-companion") };
       const refused = yield* service.upsert(hidden).pipe(Effect.flip);
-      expect(refused.message).toContain("which runs no scheduled tasks");
+      expect(refused.message).toContain("which runs only that Bot's routines");
       expect((yield* service.list()).tasks).toEqual([]);
       const created = yield* service.upsert(input);
       const move = yield* service.upsert({ ...hidden, requireExisting: true }).pipe(Effect.flip);

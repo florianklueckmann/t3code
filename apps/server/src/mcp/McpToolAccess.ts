@@ -173,21 +173,34 @@ const missingAncestorRefusal = new OrchestratorMcpFailure({
  * A subagent acts for its parents, so a restriction anywhere up its line applies to it. A
  * recorded parent that cannot be found is unknown authority, not the end of the line.
  */
-const refuseRestrictedCaller = Effect.fn("McpToolAccess.refuseRestrictedCaller")(function* (
-  caller: Caller,
-  botTasks: "allowed" | "refused" = "refused",
-) {
+/**
+ * Whether the Bot-level Home with read access may make this call, as for a Bot routine, which is
+ * one of its Bot's tasks. The handler still checks that the routine belongs to the caller's Bot.
+ * It runs only for such a Home.
+ */
+type BotTasksRule<P, R> = (params: P) => Effect.Effect<boolean, never, R>;
+
+const notBotTasks = Effect.succeed(false);
+
+const botTasksCheck = <P, R>(rule: BotTasksRule<P, R> | undefined, params: P) =>
+  rule === undefined ? notBotTasks : rule(params);
+
+const refuseRestrictedCaller = Effect.fn("McpToolAccess.refuseRestrictedCaller")(function* <
+  R = never,
+>(caller: Caller, botTasks: Effect.Effect<boolean, never, R> = notBotTasks) {
   if (caller.caller === undefined) return;
   // A sealed load serves only a restricted run, which these tools refuse whatever its state.
   if ((yield* McpInvocationContext.McpInvocationContext).thread?.sealedLoad === true)
     return yield* restrictedRunRefusal;
   const changes = yield* McpCallerChanges.McpCallerChanges;
+  let botTasksAllowed: boolean | undefined;
   let shell = caller.caller;
   for (let depth = 0; ; depth++) {
     if (depth >= MAX_SUBAGENT_DEPTH) return yield* noChangesRefusal;
     const answer = yield* changes.forThread(shell.id);
     if (answer === "none") return yield* noChangesRefusal;
-    if (answer === "botTasks" && botTasks === "refused") return yield* botHomeReadRefusal;
+    if (answer === "botTasks" && !(botTasksAllowed ??= yield* botTasks))
+      return yield* botHomeReadRefusal;
     if (answer !== "allowed" && answer !== "botTasks") return yield* restrictedRunRefusal;
     const parentId =
       shell.lineage.relationshipToParent === "subagent" ? shell.lineage.parentThreadId : null;
@@ -200,17 +213,23 @@ const refuseRestrictedCaller = Effect.fn("McpToolAccess.refuseRestrictedCaller")
   }
 });
 
-const writingCaller = refuseReadOnlyClient.pipe(
-  Effect.andThen(loadCaller()),
-  Effect.tap(assertLiveCaller),
-  Effect.tap((caller) => refuseRestrictedCaller(caller)),
-);
+const writingCallerFor = <R = never>(botTasks?: Effect.Effect<boolean, never, R>) =>
+  refuseReadOnlyClient.pipe(
+    Effect.andThen(loadCaller()),
+    Effect.tap(assertLiveCaller),
+    Effect.tap((caller) => refuseRestrictedCaller(caller, botTasks)),
+  );
 
-const orchestratingCaller = refuseReadOnlyClient.pipe(
-  Effect.andThen(readCaller()),
-  Effect.tap(assertLiveCaller),
-  Effect.tap((caller) => refuseRestrictedCaller(caller)),
-);
+const orchestratingCallerFor = <R = never>(botTasks?: Effect.Effect<boolean, never, R>) =>
+  refuseReadOnlyClient.pipe(
+    Effect.andThen(readCaller()),
+    Effect.tap(assertLiveCaller),
+    Effect.tap((caller) => refuseRestrictedCaller(caller, botTasks)),
+  );
+
+const writingCaller = writingCallerFor();
+
+const orchestratingCaller = orchestratingCallerFor();
 
 const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
@@ -259,16 +278,17 @@ export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
  * scheduled task. Work a linked environment started may not: none of it
  * carries the link's origin, so none of it is that link's.
  */
-export const writes = <P, A, E, R>(
+export const writes = <P, A, E, R, RB = never>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   options?: {
     /** Whether a linked caller may make it, as for uploads its own sends need. */
     readonly linkedCallers?: "allowed";
+    readonly botTasks?: BotTasksRule<P, RB>;
   },
 ) =>
   declare(
     (params: P) =>
-      orchestratingCaller.pipe(
+      orchestratingCallerFor(botTasksCheck(options?.botTasks, params)).pipe(
         Effect.tap((caller) =>
           options?.linkedCallers === "allowed"
             ? Effect.void
@@ -276,6 +296,7 @@ export const writes = <P, A, E, R>(
         ),
         Effect.flatMap(() => handle(params)),
       ),
+    // A linked environment cannot tell whose Home this is, so the read Home stays local.
     () => orchestratingCaller,
   );
 
@@ -365,13 +386,14 @@ export interface StartedModes {
  * than the caller's. `linked` says what a linked caller gets: threads stamped
  * with its `linkOrigin`, or a refusal where the tool cannot carry one.
  */
-export const startsThreads = <P, A, E, R>(
+export const startsThreads = <P, A, E, R, RB = never>(
   modes: (params: P) => {
     readonly runtimeMode?: RuntimeMode | undefined;
     readonly interactionMode?: ProviderInteractionMode | undefined;
   },
   handle: (params: P, modes: StartedModes) => Effect.Effect<A, E, R>,
   linked: "stamped" | { readonly refused: string },
+  botTasks?: BotTasksRule<P, RB>,
 ) => {
   const started = Effect.fn("McpToolAccess.started")(function* (caller: Caller, params: P) {
     const requested = modes(params);
@@ -388,7 +410,7 @@ export const startsThreads = <P, A, E, R>(
   return declare(
     (params: P) =>
       Effect.gen(function* () {
-        const caller = yield* writingCaller;
+        const caller = yield* writingCallerFor(botTasksCheck(botTasks, params));
         if (linked !== "stamped") {
           yield* assertNotLinked(caller, linked.refused);
           yield* assertNoBotOrigin(caller, linked.refused);
@@ -454,7 +476,7 @@ const fullAccessRequired =
 const changesEnvironment = "change projects or environment settings";
 
 /** Recheck after waits before writing; caller modes may have changed. */
-export const writesEnvironment = <P, A, E, R>(
+export const writesEnvironment = <P, A, E, R, RB = never>(
   handle: (
     params: P,
     check: Effect.Effect<Caller, OrchestratorMcpFailure, CheckServices>,
@@ -465,20 +487,31 @@ export const writesEnvironment = <P, A, E, R>(
      * everything already here as it was.
      */
     readonly linkedCallers?: "allowed";
+    readonly botTasks?: BotTasksRule<P, RB>;
   },
 ) => {
-  const check = orchestratingCaller.pipe(
-    Effect.tap((caller) =>
-      options?.linkedCallers === "allowed"
-        ? Effect.void
-        : assertNotLinked(caller, changesEnvironment),
-    ),
-    Effect.tap((caller) =>
-      assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
-    ),
-  );
+  const checkFor = (botTasks: Effect.Effect<boolean>) =>
+    orchestratingCallerFor(botTasks).pipe(
+      Effect.tap((caller) =>
+        options?.linkedCallers === "allowed"
+          ? Effect.void
+          : assertNotLinked(caller, changesEnvironment),
+      ),
+      Effect.tap((caller) =>
+        assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
+      ),
+    );
   return declare(
-    (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
+    (params: P) =>
+      Effect.gen(function* () {
+        // The check reruns after the handler's waits, so it carries the rule's services along.
+        const services = yield* Effect.context<RB>();
+        const check = checkFor(
+          botTasksCheck(options?.botTasks, params).pipe(Effect.provideContext(services)),
+        );
+        yield* check;
+        return yield* handle(params, check);
+      }),
     // Linked work never reaches a link at all; that is checked as the call goes.
     () =>
       orchestratingCaller.pipe(
@@ -520,7 +553,7 @@ export const writesBotTasks = <P, A, E, R>(handle: (params: P) => Effect.Effect<
   const check = refuseReadOnlyClient.pipe(
     Effect.andThen(readCaller()),
     Effect.tap(assertLiveCaller),
-    Effect.tap((caller) => refuseRestrictedCaller(caller, "allowed")),
+    Effect.tap((caller) => refuseRestrictedCaller(caller, Effect.succeed(true))),
     Effect.tap((caller) => assertNotLinked(caller, "change projects or environment settings")),
     Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
   );

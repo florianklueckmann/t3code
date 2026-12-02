@@ -170,6 +170,10 @@ const probe = {
     McpCallerChanges.McpCallerChanges,
   ],
 };
+const routineProbe = {
+  ...probe,
+  parameters: Schema.Struct({ botRoutine: Schema.optional(Schema.Boolean) }),
+};
 const ProbeToolkit = Toolkit.make(
   Tool.make("reads", probe),
   Tool.make("reads_thread", { ...probe, parameters: Schema.Struct({ threadId: ThreadId }) }),
@@ -198,8 +202,14 @@ const ProbeToolkit = Toolkit.make(
   Tool.make("writes_environment", probe),
   Tool.make("writes_owner_work", probe),
   Tool.make("writes_bot_tasks", probe),
+  Tool.make("writes_routine", routineProbe),
+  Tool.make("starts_routine", routineProbe),
+  Tool.make("writes_environment_routine", routineProbe),
 );
 const ran = Effect.succeed({ ran: "ran" });
+/** The rule a scheduled task tool gives the Bot-level Home with read access: its Bot's routines. */
+const botRoutine = (input: { readonly botRoutine?: boolean | undefined }) =>
+  Effect.succeed(input.botRoutine === true);
 const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   reads: McpToolAccess.reads(() => ran),
   reads_thread: McpToolAccess.readsThread(() => ran),
@@ -231,6 +241,16 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   writes_environment: McpToolAccess.writesEnvironment(() => ran),
   writes_owner_work: McpToolAccess.writesOwnerWork("drive owner work", () => ran),
   writes_bot_tasks: McpToolAccess.writesBotTasks(() => ran),
+  writes_routine: McpToolAccess.writes(() => ran, { botTasks: botRoutine }),
+  starts_routine: McpToolAccess.startsThreads(
+    () => ({}),
+    () => ran,
+    { refused: "schedule tasks in this environment" },
+    botRoutine,
+  ),
+  writes_environment_routine: McpToolAccess.writesEnvironment(() => ran, {
+    botTasks: botRoutine,
+  }),
 };
 const layerProbeHandlers = McpToolAccess.toLayer(ProbeToolkit, probeHandlers);
 
@@ -273,6 +293,9 @@ export const refusedAtCompileTime = () => {
       writes_environment: unchecked,
       writes_owner_work: unchecked,
       writes_bot_tasks: unchecked,
+      writes_routine: unchecked,
+      starts_routine: unchecked,
+      writes_environment_routine: unchecked,
     }),
   );
 };
@@ -506,6 +529,17 @@ it.effect.each([
   ["writes_bot_tasks", noChanges, {}, "capability_denied"],
   ["writes_bot_tasks", sealedLoad, {}, "capability_denied"],
   ["writes_bot_tasks", readOnlyClient, {}, "capability_denied"],
+  // Its Bot's routines are tasks too; every other scheduled task stays refused.
+  ["writes_routine", readHome, { botRoutine: true }, "ran"],
+  ["writes_routine", readHome, {}, "capability_denied"],
+  ["starts_routine", readHome, { botRoutine: true }, "ran"],
+  ["starts_routine", readHome, {}, "capability_denied"],
+  ["writes_environment_routine", readHome, { botRoutine: true }, "ran"],
+  ["writes_environment_routine", readHome, {}, "capability_denied"],
+  ["writes_routine", readHomeSubagent, { botRoutine: true }, "ran"],
+  ["writes_routine", noChanges, { botRoutine: true }, "capability_denied"],
+  ["starts_routine", sealedLoad, { botRoutine: true }, "capability_denied"],
+  ["writes_environment_routine", supervised, { botRoutine: true }, "capability_denied"],
   // Others are unchanged.
   ["writes", plainSubagent, {}, "ran"],
   ["writes_environment", fullAccess, {}, "ran"],

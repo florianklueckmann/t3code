@@ -936,6 +936,17 @@ function BotEditorForm({
               bot={current}
               disabled={saving || archived}
               onChanged={refreshDetail}
+              routines={
+                environment.serverConfig?.environment.capabilities.botHomeRoutines === true &&
+                !archived ? (
+                  <BotRoutines
+                    environmentId={environmentId}
+                    bot={current}
+                    projectId={botHomeProjectId(current.id)}
+                    timeZone={environment.serverConfig?.environment.timeZone}
+                  />
+                ) : null
+              }
               learning={
                 <BotLearningList
                   environmentId={environmentId}

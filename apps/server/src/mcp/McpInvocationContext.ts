@@ -69,6 +69,18 @@ export const SEALED_LOAD_TOOLS: ReadonlyArray<string> = [
 ];
 
 /**
+ * T3 Code's tools a Bot's read Home calls without approval although they may write: its Bot's
+ * tasks and routines. T3 Code's server decides each call; a provider would refuse them unasked.
+ */
+export const READ_HOME_T3_TOOLS: ReadonlyArray<string> = [
+  "t3_bot",
+  "t3_thread_read",
+  "schedule_task",
+  "delete_scheduled_task",
+  "run_scheduled_task_now",
+];
+
+/**
  * `T3-Toolset: calendar` turns a thread's `/mcp` session into its granted Calendar (this Mac)
  * server: it lists only the calendar tool, which every other session hides. Listing only; the
  * calendar service checks the grant on each call.

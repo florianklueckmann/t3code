@@ -10,6 +10,7 @@ import {
 } from "./bots.ts";
 import {
   BotId,
+  botHomeProjectId,
   type BotLearningEntry,
   BotLearningEntryId,
   type BotLearningNotice,
@@ -435,6 +436,8 @@ describe("home Bot task cards", () => {
     expect(botTaskProjectTitle(environmentId, { projectId: kept.projectId }, projects)).toBe(
       "Removed project",
     );
+    const ownHomeRoutine = { projectId: botHomeProjectId(BotId.make("companion")) };
+    expect(botTaskProjectTitle(environmentId, ownHomeRoutine, projects)).toBe("Own Home");
   });
 
   it("keeps hidden cards apart per environment, Bot and project", () => {

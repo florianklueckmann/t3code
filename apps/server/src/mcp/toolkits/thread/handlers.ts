@@ -19,6 +19,7 @@ import {
   scheduledTaskAccess,
   scheduledTaskFailure,
   dispatchFailure,
+  isBotRoutine,
   localBotWritesOnly,
   newCommandId,
   readCaller,
@@ -118,41 +119,46 @@ const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A,
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
 
-const runScheduledTaskNow = (bots: BotService.BotService["Service"]) =>
-  McpToolAccess.writesEnvironment((input: { readonly taskId: ScheduledTaskId }) =>
-    Effect.gen(function* () {
-      const scheduler = yield* ScheduledTasks.ScheduledTaskService;
-      const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
-      const scheduled = tasks.find((task) => task.id === input.taskId);
-      if (scheduled === undefined)
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "The scheduled task was not found.",
-        });
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const { task, threadId } = yield* scheduler
-        .runNow(
-          { id: input.taskId },
-          {
-            requestedIn: scope.thread?.threadId ?? null,
-            authorize: scheduledTaskAccess({ bots, scheduledTasks: scheduler }, scope),
-          },
-        )
-        .pipe(Effect.mapError((error) => scheduledTaskFailure(error)));
-      return {
-        taskId: task.id,
-        threadId,
-        ...(threadId === null
-          ? {}
-          : {
-              link: McpInvocationContext.threadLinkFor(scope, threadId),
-            }),
-        lastRunStatus: task.lastRunStatus,
-        lastRunError: task.lastRunError,
-        runCount: task.runCount,
-        nextRunAt: task.nextRunAt,
-      };
-    }),
+const runScheduledTaskNow = (
+  bots: BotService.BotService["Service"],
+  scheduledTasks: ScheduledTasks.ScheduledTaskService["Service"],
+) =>
+  McpToolAccess.writesEnvironment(
+    (input: { readonly taskId: ScheduledTaskId }) =>
+      Effect.gen(function* () {
+        const scheduler = yield* ScheduledTasks.ScheduledTaskService;
+        const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
+        const scheduled = tasks.find((task) => task.id === input.taskId);
+        if (scheduled === undefined)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "The scheduled task was not found.",
+          });
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const { task, threadId } = yield* scheduler
+          .runNow(
+            { id: input.taskId },
+            {
+              requestedIn: scope.thread?.threadId ?? null,
+              authorize: scheduledTaskAccess({ bots, scheduledTasks: scheduler }, scope),
+            },
+          )
+          .pipe(Effect.mapError((error) => scheduledTaskFailure(error)));
+        return {
+          taskId: task.id,
+          threadId,
+          ...(threadId === null
+            ? {}
+            : {
+                link: McpInvocationContext.threadLinkFor(scope, threadId),
+              }),
+          lastRunStatus: task.lastRunStatus,
+          lastRunError: task.lastRunError,
+          runCount: task.runCount,
+          nextRunAt: task.nextRunAt,
+        };
+      }),
+    { botTasks: (input) => isBotRoutine(scheduledTasks, input.taskId) },
   );
 
 const handlers = {
@@ -478,10 +484,11 @@ export const layer = McpToolAccess.toLayer(
   ThreadToolkit,
   Effect.gen(function* () {
     const bots = yield* BotService.BotService;
+    const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
     return {
       ...handlers,
       run_scheduled_task_now: McpToolAccess.beforeForwarding(
-        runScheduledTaskNow(bots),
+        runScheduledTaskNow(bots, scheduledTasks),
         localBotWritesOnly(bots, SCHEDULED_TASKS_STAY_LOCAL),
       ),
     } satisfies McpToolAccess.Handlers<typeof ThreadToolkit.tools>;

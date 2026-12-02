@@ -986,9 +986,18 @@ const make = Effect.gen(function* () {
       }
       return yield* detachContext(
         existing,
-        botTasks.cancelForContext({
-          botId: input.botId,
-          homeThreadId: ThreadId.make(existing.home_thread_id),
+        Effect.gen(function* () {
+          // Its routines run in its own project; tasks it started elsewhere stop by their Home.
+          yield* scheduledTasks
+            .pauseBotRoutines({
+              botId: input.botId,
+              projectId: ProjectId.make(existing.project_id),
+            })
+            .pipe(Effect.mapError((cause) => botError(cause.message, input.botId)(cause)));
+          yield* botTasks.cancelForContext({
+            botId: input.botId,
+            homeThreadId: ThreadId.make(existing.home_thread_id),
+          });
         }),
       );
     },

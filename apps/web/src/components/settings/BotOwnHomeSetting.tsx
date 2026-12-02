@@ -40,13 +40,14 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { BotContinuationNotes } from "./BotContinuationNotes";
 
 /**
- * The Bot's own Home above its projects: open or remove it, choose its access, and its working
- * notes and learning. Renders nothing on servers without it.
+ * The Bot's own Home above its projects: open or remove it, choose its access, its routines,
+ * working notes and learning. Renders nothing on servers without it.
  */
 export function BotOwnHomeSetting({
   environmentId,
   bot,
   disabled,
+  routines,
   learning,
   onChanged,
   ref,
@@ -54,6 +55,8 @@ export function BotOwnHomeSetting({
   readonly environmentId: EnvironmentId;
   readonly bot: BotDetail;
   readonly disabled: boolean;
+  /** The Home's routines and recent runs, shown while it is open. */
+  readonly routines: ReactNode;
   /** The Home's learning list, shown while it is open. */
   readonly learning: ReactNode;
   readonly onChanged: () => void;
@@ -191,6 +194,7 @@ export function BotOwnHomeSetting({
               </p>
             )}
           </div>
+          {routines}
           {notesSupported ? (
             <BotContinuationNotes
               environmentId={environmentId}

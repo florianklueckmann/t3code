@@ -8,6 +8,7 @@ import {
   botRoutineUpsertInput,
   botRoutineWatchUnavailableLabel,
   emptyBotRoutineDraft,
+  isBotHomeActive,
   type BotRoutineDraft,
 } from "@t3tools/client-runtime/bots";
 import { CommandId } from "@t3tools/contracts";
@@ -80,10 +81,7 @@ export function SettingsBotRoutineRouteScreen({
   );
   const bot = bots.data?.bots.find((entry) => entry.id === botId);
   const capabilities = detail.data?.capabilities;
-  const attached =
-    bot !== undefined &&
-    bot.archivedAt === null &&
-    bot.projects.some((project) => project.projectId === projectId && project.detachedAt === null);
+  const attached = bot !== undefined && isBotHomeActive(bot, projectId);
   const task =
     taskId === undefined ? null : scheduled.data?.tasks.find((entry) => entry.id === taskId);
   const initialDraft =

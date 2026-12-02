@@ -4954,13 +4954,27 @@ describe("OrchestratorMcpService provider resolution", () => {
         const refused = yield* mcp.scheduleTask(client, routine).pipe(Effect.flip);
         assert.include(refused.message, "full access");
         const fullAccess = { ...client, client: { ...client.client!, access: "full-access" } };
-        const inHome = yield* mcp
-          .scheduleTask(fullAccess as McpInvocationScope, {
-            ...routine,
+        // A Bot's own Home runs that Bot's routines only.
+        const otherHome = botHomeProjectId(BotId.make("other-companion"));
+        for (const refusedInHome of [
+          { ...routine, projectId: otherHome },
+          {
             projectId: botHomeProjectId(routine.botId),
-          })
-          .pipe(Effect.flip);
-        assert.include(inHome.message, "Bot's own Home");
+            prompt: routine.prompt,
+            schedule: routine.schedule,
+          },
+        ]) {
+          const inHome = yield* mcp
+            .scheduleTask(fullAccess as McpInvocationScope, refusedInHome)
+            .pipe(Effect.flip);
+          assert.include(inHome.message, "runs only that Bot's routines");
+        }
+        yield* mcp.scheduleTask(fullAccess as McpInvocationScope, {
+          ...routine,
+          projectId: botHomeProjectId(routine.botId),
+        });
+        assert.equal((yield* Ref.get(saved))[0]?.projectId, botHomeProjectId(routine.botId));
+        yield* Ref.set(saved, []);
         yield* mcp.scheduleTask(fullAccess as McpInvocationScope, routine);
         const [input] = yield* Ref.get(saved);
         assert.deepEqual(input?.modelSelection, botModel);

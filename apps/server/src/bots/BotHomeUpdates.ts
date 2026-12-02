@@ -1,7 +1,8 @@
 /**
  * Tells a Bot's own Home about each task it started: one message when a task completes, fails,
  * is interrupted or waits on a question. The message comes from the task's work thread, so it
- * waits until the Home's running turn ends, and its id folds it into an automation row.
+ * waits until the Home's running turn ends, and its id folds it into an automation row. Its
+ * routines' results stay cards, as in a project Home, so a routine run never starts a Home turn.
  */
 import {
   BOT_TASK_UPDATE_MESSAGE_ID_PREFIX,
@@ -150,7 +151,7 @@ const make = Effect.gen(function* () {
       JOIN bot_project_contexts c ON c.home_thread_id = t.home_thread_id AND c.kind = 'bot'
       JOIN bots b ON b.bot_id = t.bot_id
       LEFT JOIN bot_home_updates u ON u.task_id = t.task_id
-      WHERE t.quiet = 0 AND t.work_thread_id IS NOT NULL
+      WHERE t.origin = 'direct' AND t.quiet = 0 AND t.work_thread_id IS NOT NULL
         AND t.status IN ('completed', 'failed', 'interrupted', 'waiting') AND ${where}
     `.pipe(Effect.mapError(storageError));
 

@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, type ScheduledTaskId } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -13,6 +13,11 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
+
+const isBotRoutine = (id: ScheduledTaskId) =>
+  Effect.flatMap(OrchestratorMcpService.OrchestratorMcpService, (service) =>
+    service.isBotRoutine(id),
+  );
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -108,6 +113,7 @@ const handlers = {
         }),
       // A scheduled run starts long after its caller, with nothing to carry the link.
       { refused: "schedule tasks in this environment" },
+      (input) => Effect.succeed(input.botId !== undefined),
     ),
     McpToolAccess.writes(
       ({
@@ -137,6 +143,10 @@ const handlers = {
             watch,
           });
         }),
+      {
+        botTasks: ({ scheduledTaskId }) =>
+          scheduledTaskId === undefined ? Effect.succeed(false) : isBotRoutine(scheduledTaskId),
+      },
     ),
   ),
   list_scheduled_tasks: McpToolAccess.reads((input) =>
@@ -146,12 +156,14 @@ const handlers = {
       return yield* service.listScheduledTasks(scope, input);
     }),
   ),
-  delete_scheduled_task: McpToolAccess.writes((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.deleteScheduledTask(scope, input);
-    }),
+  delete_scheduled_task: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.deleteScheduledTask(scope, input);
+      }),
+    { botTasks: (input) => isBotRoutine(input.scheduledTaskId) },
   ),
   request_secret: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {

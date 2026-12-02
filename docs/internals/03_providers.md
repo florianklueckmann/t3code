@@ -119,7 +119,8 @@ Traps that have broken multiple adapters:
   adapter delivers these instructions, loads no MCP server but T3 Code's own for a Bot thread, and
   refuses the sealed run modes and MCP grants it cannot enforce instead of ignoring them. The
   read-only modes keep T3 Code's MCP server, whose writes the server refuses itself; the Bot-level
-  Home's mode (`readOnlyT3Bot`) must also let `t3_bot` run without an approval prompt, because a
-  provider that refuses MCP writes in a read-only turn would stop the Home starting tasks.
+  Home's mode (`readOnlyT3Bot`) must also let the tools in `READ_HOME_T3_TOOLS` run without an
+  approval prompt, because a provider that refuses MCP writes in a read-only turn would stop the
+  Home starting tasks and managing its routines.
 - **Symlinked workspaces.** Test symlinked paths (such as macOS `/tmp`); providers that compare
   canonical paths break if cwd handling disagrees.
