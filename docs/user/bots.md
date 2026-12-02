@@ -280,6 +280,7 @@ the Bot and choose **Add routine** under the project, or under
 [Own Home](#the-bots-own-home). Describe what the Bot should do,
 then pick a timing:
 
+- Choose **Once** to run the routine on a specific date and time in your local time zone.
 - **Before an event**: give the event's date and time and how long before it
   to prepare. The routine runs once.
 - **Recurring**: a time of day on chosen weekdays, in the environment's time

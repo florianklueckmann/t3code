@@ -2,7 +2,7 @@ import type { BotRoutineDraft } from "@t3tools/client-runtime/bots";
 
 import { toDateTimeLocalValue } from "./scheduledTasksSettings.logic";
 
-/** The routine form; timing fields of both kinds stay filled while the user switches between them. */
+/** The routine form; timing fields stay filled while the user switches between them. */
 export interface BotRoutineForm {
   readonly title: string;
   readonly prompt: string;
@@ -10,7 +10,9 @@ export interface BotRoutineForm {
   readonly watch: boolean;
   readonly timing: BotRoutineDraft["timing"];
   /** A `datetime-local` value in the browser's time zone. */
-  readonly sessionAt: string;
+  readonly dateTime: string;
+  /** Keeps the original instant when editing a Bot-created run with sub-minute precision or a repeated local time. */
+  readonly savedRunAtMs: number | null;
   readonly leadHours: string;
   readonly timeOfDay: string;
   readonly weekdays: ReadonlyArray<number>;
@@ -22,20 +24,22 @@ export function botRoutineForm(draft: BotRoutineDraft): BotRoutineForm {
     prompt: draft.prompt,
     allowChanges: draft.allowChanges,
     watch: draft.watch,
-    sessionAt: "",
+    dateTime: "",
+    savedRunAtMs: draft.timing === "once" ? draft.runAtMs : null,
     leadHours: "24",
     timeOfDay: "09:00",
     weekdays: [],
   };
-  return draft.timing === "session"
-    ? {
-        ...base,
-        timing: "session",
-        sessionAt:
-          draft.sessionAtMs === null ? "" : toDateTimeLocalValue(new Date(draft.sessionAtMs)),
-        leadHours: String(draft.leadMinutes / 60),
-      }
-    : { ...base, timing: "recurring", timeOfDay: draft.timeOfDay, weekdays: draft.weekdays };
+  if (draft.timing === "recurring") {
+    return { ...base, timing: draft.timing, timeOfDay: draft.timeOfDay, weekdays: draft.weekdays };
+  }
+  const instant = draft.timing === "once" ? draft.runAtMs : draft.sessionAtMs;
+  return {
+    ...base,
+    timing: draft.timing,
+    dateTime: instant === null ? "" : toDateTimeLocalValue(new Date(instant)),
+    leadHours: draft.timing === "session" ? String(draft.leadMinutes / 60) : base.leadHours,
+  };
 }
 
 /** Unparseable session or lead fields become values the shared validation rejects. */
@@ -49,12 +53,22 @@ export function botRoutineDraftFromForm(form: BotRoutineForm): BotRoutineDraft {
   if (form.timing === "recurring") {
     return { ...base, timing: "recurring", timeOfDay: form.timeOfDay, weekdays: form.weekdays };
   }
-  const sessionAtMs = form.sessionAt === "" ? Number.NaN : new Date(form.sessionAt).getTime();
+  const date = new Date(form.dateTime);
+  const instant =
+    Number.isFinite(date.getTime()) && toDateTimeLocalValue(date) === form.dateTime
+      ? date.getTime()
+      : null;
+  if (form.timing === "once") {
+    const saved = form.savedRunAtMs;
+    const runAtMs =
+      saved !== null && toDateTimeLocalValue(new Date(saved)) === form.dateTime ? saved : instant;
+    return { ...base, timing: "once", runAtMs };
+  }
   const leadHours = form.leadHours.trim() === "" ? Number.NaN : Number(form.leadHours);
   return {
     ...base,
     timing: "session",
-    sessionAtMs: Number.isNaN(sessionAtMs) ? null : sessionAtMs,
+    sessionAtMs: instant,
     leadMinutes: Math.round(leadHours * 60),
   };
 }

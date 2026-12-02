@@ -1023,10 +1023,6 @@ export function botLearningNoticeEntryState(notice: BotLearningNotice): string |
   return notice.currentRevision === null ? "Not in use now" : "No longer current";
 }
 
-/**
- * How a routine is set up in the Bot settings: before a dated session (a one-time run a lead
- * time ahead of it), or at a fixed time on chosen weekdays.
- */
 export type BotRoutineDraft = {
   readonly title: string;
   readonly prompt: string;
@@ -1034,6 +1030,7 @@ export type BotRoutineDraft = {
   /** Saved only while the draft can be a watch; see `botRoutineWatchUnavailableLabel`. */
   readonly watch: boolean;
 } & (
+  | { readonly timing: "once"; readonly runAtMs: number | null }
   | {
       readonly timing: "session";
       /** Epoch milliseconds, or null while unset. */
@@ -1072,9 +1069,11 @@ export function botRoutineDraft(task: ScheduledTask): BotRoutineDraft | null {
     allowChanges: task.bot?.allowChanges ?? false,
     watch: isBotRoutineWatch(task),
   };
-  if (task.schedule.type === "once" && task.bot?.sessionAt != null) {
+  if (task.schedule.type === "once") {
+    const runAtMs = Date.parse(task.schedule.runAt);
+    if (task.bot?.sessionAt == null) return { ...base, timing: "once", runAtMs };
     const sessionAtMs = Date.parse(task.bot.sessionAt);
-    const leadMinutes = Math.round((sessionAtMs - Date.parse(task.schedule.runAt)) / 60_000);
+    const leadMinutes = Math.round((sessionAtMs - runAtMs) / 60_000);
     return { ...base, timing: "session", sessionAtMs, leadMinutes };
   }
   if (task.schedule.type === "fixed_time") {
@@ -1174,15 +1173,26 @@ export function botRoutineUpsertInput(
       },
     };
   }
-  if (draft.sessionAtMs === null || !Number.isFinite(draft.sessionAtMs)) {
-    return { error: "Pick when the event starts." };
+  const instant = draft.timing === "once" ? draft.runAtMs : draft.sessionAtMs;
+  if (instant === null || !Number.isFinite(instant)) {
+    return {
+      error: draft.timing === "once" ? "Pick a run date and time." : "Pick when the event starts.",
+    };
   }
-  if (!Number.isInteger(draft.leadMinutes) || draft.leadMinutes < 0) {
+  if (
+    draft.timing === "session" &&
+    (!Number.isInteger(draft.leadMinutes) || draft.leadMinutes < 0)
+  ) {
     return { error: "The lead time must be zero or more minutes." };
   }
-  const runAtMs = draft.sessionAtMs - draft.leadMinutes * 60_000;
+  const runAtMs = draft.timing === "once" ? instant : instant - draft.leadMinutes * 60_000;
   if (runAtMs <= nowMs) {
-    return { error: "That run time has passed. Pick a later event or a shorter lead." };
+    return {
+      error:
+        draft.timing === "once"
+          ? "That run time has passed. Pick a later time."
+          : "That run time has passed. Pick a later event or a shorter lead.",
+    };
   }
   return {
     input: {
@@ -1190,7 +1200,7 @@ export function botRoutineUpsertInput(
       schedule: { type: "once", runAt: isoAt(runAtMs) },
       bot: {
         botId: target.botId,
-        sessionAt: isoAt(draft.sessionAtMs),
+        sessionAt: draft.timing === "session" ? isoAt(instant) : null,
         allowChanges: draft.allowChanges,
         watch: false,
       },

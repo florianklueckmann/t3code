@@ -48,8 +48,8 @@ export function leadTimeOptions(current: number): ReadonlyArray<number> {
     : [...LEAD_TIME_PRESETS, current].sort((left, right) => left - right);
 }
 
-/** Tomorrow at the next full hour, the first value the session pickers show. */
-export function defaultBotSessionAtMs(nowMs: number): number {
+/** Tomorrow at the next full hour, the first value the date pickers show. */
+export function defaultBotRoutineDateMs(nowMs: number): number {
   return Math.ceil(nowMs / 3_600_000) * 3_600_000 + DAY_MINUTES * 60_000;
 }
 
@@ -65,6 +65,7 @@ export function withBotRoutineTiming(
     allowChanges: draft.allowChanges,
     watch: draft.watch,
   };
+  if (timing === "once") return { ...base, timing, runAtMs: null };
   return timing === "session"
     ? { ...base, timing, sessionAtMs: null, leadMinutes: DAY_MINUTES }
     : { ...base, timing, timeOfDay: "09:00", weekdays: [] };

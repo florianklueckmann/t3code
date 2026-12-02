@@ -17,8 +17,25 @@ describe("bot routine form", () => {
 
     const form = botRoutineForm(draft);
 
-    expect(form).toMatchObject({ sessionAt: "2026-11-05T19:30", leadHours: "1.5" });
+    expect(form).toMatchObject({ dateTime: "2026-11-05T19:30", leadHours: "1.5" });
     expect(botRoutineDraftFromForm(form)).toEqual(draft);
+  });
+
+  it("keeps the original instant of a plain one-time routine until its local time is edited", () => {
+    const draft = {
+      title: "Reminder",
+      prompt: "Remind me.",
+      allowChanges: false,
+      watch: false,
+      timing: "once",
+      runAtMs: new Date(2026, 10, 5, 19, 30, 45).getTime(),
+    } as const;
+    const form = botRoutineForm(draft);
+    expect(botRoutineDraftFromForm(form)).toEqual(draft);
+    expect(botRoutineDraftFromForm({ ...form, dateTime: "2026-11-06T09:15" })).toEqual({
+      ...draft,
+      runAtMs: new Date(2026, 10, 6, 9, 15).getTime(),
+    });
   });
 
   it("does not read a blank session or lead as midnight or zero hours", () => {
