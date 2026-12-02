@@ -408,8 +408,15 @@ describe("isRelayTracingEnabled", () => {
         T3CODE_TELEMETRY_ENABLED: "1",
       }),
     );
-    assert.isTrue(OtelEnvironment.isRelayTracingEnabled({ DO_NOT_TRACK: "0", T3CODE_TELEMETRY_ENABLED: "true" }));
-    assert.isTrue(OtelEnvironment.isRelayTracingEnabled({ DO_NOT_TRACK: "", T3CODE_TELEMETRY_ENABLED: "true" }));
+    assert.isTrue(
+      OtelEnvironment.isRelayTracingEnabled({
+        DO_NOT_TRACK: "0",
+        T3CODE_TELEMETRY_ENABLED: "true",
+      }),
+    );
+    assert.isTrue(
+      OtelEnvironment.isRelayTracingEnabled({ DO_NOT_TRACK: "", T3CODE_TELEMETRY_ENABLED: "true" }),
+    );
   });
 
   it("defaults off in this fork and turns on only with T3CODE_TELEMETRY_ENABLED", () => {

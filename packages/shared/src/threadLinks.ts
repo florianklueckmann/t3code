@@ -301,7 +301,8 @@ function threadLinkHref({ environmentId, threadId, message }: ThreadLink): strin
       : `${MESSAGE_ANCHOR}${hostedSegment(message.messageId)}${FIND_PARAM}${hostedSegment(message.find)}`;
   // A v2 link splits at its first slash, so an environment id holding one cannot be written there.
   const href =
-    environmentId.includes("/") || UNSAFE_HREF.test(environmentId + threadId) ||
+    environmentId.includes("/") ||
+    UNSAFE_HREF.test(environmentId + threadId) ||
     (environmentId + threadId).includes(MESSAGE_ANCHOR)
       ? hostedThreadLink({ environmentId, threadId })
       : `${V2_PREFIX}${environmentId}/${threadId}`;
