@@ -28,6 +28,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   type BotLearningNoticeGroup,
   botLearningNoticeGroupSummary,
+  botHomeTaskCardsFirst,
   hideBotHomeCard,
   homeBotLearningNoticeGroups,
   botLearningRevisionInput,
@@ -549,6 +550,22 @@ describe("home Bot learning notices", () => {
     expect(
       entriesOf(homeBotLearningNoticeGroups(other, notices.slice(3, 5), hidden).visible),
     ).toEqual(["d", "c"]);
+  });
+
+  it("puts the stack with the newer card nearer the composer", () => {
+    const groups = homeBotLearningNoticeGroups(scope, notices.slice(3, 5), []).visible;
+    const at = (createdAt: string, completedAt: string | null = null) => ({
+      createdAt,
+      completedAt,
+    });
+    // A routine that finished after the memory change sits below it.
+    expect(botHomeTaskCardsFirst([at("2026-11-17T09:30:00.000Z")], groups)).toBe(false);
+    expect(
+      botHomeTaskCardsFirst([at("2026-11-17T07:30:00.000Z", "2026-11-17T09:30:00.000Z")], groups),
+    ).toBe(false);
+    expect(botHomeTaskCardsFirst([at("2026-11-17T08:30:00.000Z")], groups)).toBe(true);
+    expect(botHomeTaskCardsFirst([], groups)).toBe(true);
+    expect(botHomeTaskCardsFirst([at("2026-11-17T08:30:00.000Z")], [])).toBe(false);
   });
 });
 

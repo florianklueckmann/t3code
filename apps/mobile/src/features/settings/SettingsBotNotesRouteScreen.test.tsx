@@ -69,16 +69,17 @@ vi.mock("../../state/server", () => ({
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => state.save }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "save-id" }));
 vi.mock("../bots/reportBotFailure", () => ({ reportBotFailure: vi.fn() }));
-vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
-  useSelectWorkspaceDetail: () => () => {},
-}));
+vi.mock("../layout/usePushThread", () => ({ usePushThread: () => () => {} }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({
   ScreenScrollView: Children,
   ScreenScrollViewBottomInset: Children,
   ScreenScrollViewSurface: Children,
 }));
-vi.mock("../layout/workspace/WorkspaceTabsContext", () => ({ useWorkspaceTabs: () => null }));
+vi.mock("../layout/workspace/WorkspaceTabsContext", () => ({
+  useWorkspaceTabs: () => null,
+  useWorkspaceTabControls: () => null,
+}));
 vi.mock("../../native/native-layout-metrics", () => ({ useDeviceType: () => "phone" }));
 vi.mock("../layout/workspace/useSystemWorkspaceTabBar", () => ({
   useCompactWorkspaceTabs: () => false,

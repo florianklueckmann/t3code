@@ -31,7 +31,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { ThreadSettingsPickerScreen } from "../threads/ThreadSettingsSheet";
 import { reportBotFailure } from "../bots/reportBotFailure";
 import { BotOwnHomeSection } from "./BotOwnHomeSection";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { usePushThread } from "../layout/usePushThread";
 import { useBotEditor, startBotEditor, startNewBotEditor } from "./bot-editor";
 import { BotContinuationSection } from "./BotContinuationSection";
 import { BotFailureDiagnosisSection } from "./BotFailureDiagnosisSection";
@@ -177,7 +177,7 @@ function EnvironmentBots({
 }) {
   const environmentId = environment.environmentId;
   const navigation = useNavigation<NativeStackNavigationProp<BotRoutes>>();
-  const selectDetail = useSelectWorkspaceDetail();
+  const openThread = usePushThread();
   const bots = useEnvironmentQuery(serverEnvironment.botsLive({ environmentId, input: {} }));
   const canCreate = useAtomValue(serverEnvironment.createBot.permissionAtom(environmentId));
   const projects = useProjects();
@@ -263,12 +263,9 @@ function EnvironmentBots({
                         accessibilityLabel={`Open ${bot.name} conversation in ${title}`}
                         hitSlop={8}
                         onPress={() =>
-                          selectDetail({
-                            name: "Thread",
-                            params: {
-                              environmentId: String(environmentId),
-                              threadId: String(project.homeThreadId),
-                            },
+                          openThread({
+                            environmentId: String(environmentId),
+                            threadId: String(project.homeThreadId),
                           })
                         }
                         className="active:opacity-70"
@@ -306,7 +303,7 @@ function EnvironmentBots({
 }
 
 function OwnHomeRow(props: { readonly environmentId: EnvironmentId; readonly bot: BotSummary }) {
-  const selectDetail = useSelectWorkspaceDetail();
+  const openThread = usePushThread();
   const home = botOwnHome(props.bot);
   if (home === null) return null;
   return (
@@ -319,12 +316,9 @@ function OwnHomeRow(props: { readonly environmentId: EnvironmentId; readonly bot
         accessibilityLabel={`Open ${props.bot.name}'s own Home`}
         hitSlop={8}
         onPress={() =>
-          selectDetail({
-            name: "Thread",
-            params: {
-              environmentId: String(props.environmentId),
-              threadId: String(home.homeThreadId),
-            },
+          openThread({
+            environmentId: String(props.environmentId),
+            threadId: String(home.homeThreadId),
           })
         }
         className="active:opacity-70"

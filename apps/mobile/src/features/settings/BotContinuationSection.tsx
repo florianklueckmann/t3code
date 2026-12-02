@@ -26,7 +26,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { usePushThread } from "../layout/usePushThread";
 import {
   BOT_NOTE_SECTION_LABELS,
   botNoteMessagesSince,
@@ -125,7 +125,7 @@ export function BotContinuationSection(props: {
 }) {
   const { environmentId, botId, projectId } = props;
   const navigation = useNavigation<NativeStackNavigationProp<BotNotesRoutes>>();
-  const selectDetail = useSelectWorkspaceDetail();
+  const pushThread = usePushThread();
   const query = useEnvironmentQuery(
     serverEnvironment.botContinuation({ environmentId, input: { botId, projectId } }),
   );
@@ -144,7 +144,7 @@ export function BotContinuationSection(props: {
   const activeView = afterTaskId === undefined ? view : taskPage.data;
   const canWrite = view !== null && view.writable && canSave && !props.disabled;
   const openThread = (threadId: string) =>
-    selectDetail({ name: "Thread", params: { environmentId: String(environmentId), threadId } });
+    pushThread({ environmentId: String(environmentId), threadId });
 
   return (
     <SettingsSection title={props.title}>

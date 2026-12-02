@@ -233,8 +233,7 @@ import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
 import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
-import { BotHomeLearningNotices } from "./BotHomeLearningNotices";
-import { BotHomeTaskCards } from "./BotHomeTaskCards";
+import { BotHomeCards } from "./BotHomeCards";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
@@ -1812,19 +1811,16 @@ function ThreadDetailBody(
                     )}
                     {props.draftMode ||
                     !mayBeBotHomeThreadId(props.selectedThread.id) ||
-                    props.serverConfig?.environment.capabilities.botRoutines !== true ? null : (
-                      <BotHomeTaskCards
+                    (props.serverConfig?.environment.capabilities.botRoutines !== true &&
+                      props.serverConfig?.environment.capabilities.botLearningNotices !==
+                        true) ? null : (
+                      <BotHomeCards
                         environmentId={props.environmentId}
                         threadId={props.selectedThread.id}
-                      />
-                    )}
-                    {props.draftMode ||
-                    !mayBeBotHomeThreadId(props.selectedThread.id) ||
-                    props.serverConfig?.environment.capabilities.botLearningNotices !==
-                      true ? null : (
-                      <BotHomeLearningNotices
-                        environmentId={props.environmentId}
-                        threadId={props.selectedThread.id}
+                        tasks={props.serverConfig?.environment.capabilities.botRoutines === true}
+                        learningNotices={
+                          props.serverConfig?.environment.capabilities.botLearningNotices === true
+                        }
                       />
                     )}
                     {props.feedbackSubmissions.map((submission) => (

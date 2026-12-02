@@ -1,12 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  botConversationForThread,
-  botHomeTaskListInput,
   botTaskCardKey,
   botTaskProjectTitle,
   hideBotTaskCard,
   homeBotTaskCards,
-  isBotOwnHome,
   showBotTaskCards,
 } from "@t3tools/client-runtime/bots";
 import type { BotTaskListInput, BotTaskSummary, EnvironmentId, ThreadId } from "@t3tools/contracts";
@@ -23,27 +20,8 @@ import { BotTaskAction } from "../bots/BotTaskPresentation";
 import { BotTaskRow } from "../bots/BotTaskRow";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
-/** The newest tasks a Bot ran from this home conversation; nothing for other threads. */
-export function BotHomeTaskCards(props: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-}) {
-  const bots = useEnvironmentQuery(
-    serverEnvironment.botsLive({ environmentId: props.environmentId, input: {} }),
-  );
-  const conversation = botConversationForThread(bots.data?.bots ?? [], props.threadId);
-  if (conversation === null) return null;
-  return (
-    <HomeTaskCards
-      environmentId={props.environmentId}
-      threadId={props.threadId}
-      input={botHomeTaskListInput(conversation)}
-      ownHome={isBotOwnHome(conversation.context)}
-    />
-  );
-}
-
-function HomeTaskCards(props: {
+/** The newest tasks a Bot ran from this home conversation. */
+export function HomeTaskCards(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly input: BotTaskListInput;

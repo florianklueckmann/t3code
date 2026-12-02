@@ -381,8 +381,7 @@ import {
   shouldShowThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
-import { BotLearningNotices } from "./chat/BotLearningNotices";
-import { BotTaskCards } from "./chat/BotTaskCards";
+import { BotHomeCards } from "./chat/BotHomeCards";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
@@ -4027,19 +4026,15 @@ export default function ChatView(props: ChatViewProps) {
                     {isServerThread &&
                     activeThread &&
                     mayBeBotHomeThreadId(activeThread.id) &&
-                    serverConfig?.environment.capabilities.botRoutines === true ? (
-                      <BotTaskCards
+                    (serverConfig?.environment.capabilities.botRoutines === true ||
+                      serverConfig?.environment.capabilities.botLearningNotices === true) ? (
+                      <BotHomeCards
                         environmentId={activeThread.environmentId}
                         threadId={activeThread.id}
-                      />
-                    ) : null}
-                    {isServerThread &&
-                    activeThread &&
-                    mayBeBotHomeThreadId(activeThread.id) &&
-                    serverConfig?.environment.capabilities.botLearningNotices === true ? (
-                      <BotLearningNotices
-                        environmentId={activeThread.environmentId}
-                        threadId={activeThread.id}
+                        tasks={serverConfig.environment.capabilities.botRoutines === true}
+                        learningNotices={
+                          serverConfig.environment.capabilities.botLearningNotices === true
+                        }
                       />
                     ) : null}
                     <ChildThreadApprovals threadRef={activeThreadRef} />

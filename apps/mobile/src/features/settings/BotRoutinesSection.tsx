@@ -26,7 +26,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { BotTaskRow } from "../bots/BotTaskRow";
 import { reportBotFailure } from "../bots/reportBotFailure";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { usePushThread } from "../layout/usePushThread";
 import { formatBotInstant } from "./botRoutineDraft";
 import { SettingsSection } from "./components/SettingsSection";
 
@@ -66,7 +66,7 @@ export function BotRoutinesSection(props: {
 }) {
   const { environmentId, botId, projectId } = props;
   const navigation = useNavigation<NativeStackNavigationProp<BotRoutineRoutes>>();
-  const selectDetail = useSelectWorkspaceDetail();
+  const openThread = usePushThread();
   const scheduled = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
@@ -238,10 +238,7 @@ export function BotRoutinesSection(props: {
               showDetail
               borderTop={index > 0}
               onOpen={(threadId) =>
-                selectDetail({
-                  name: "Thread",
-                  params: { environmentId: String(environmentId), threadId: String(threadId) },
-                })
+                openThread({ environmentId: String(environmentId), threadId: String(threadId) })
               }
             />
           ))}

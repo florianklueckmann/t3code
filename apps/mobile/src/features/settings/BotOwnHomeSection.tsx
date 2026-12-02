@@ -18,7 +18,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { reportBotFailure } from "../bots/reportBotFailure";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { usePushThread } from "../layout/usePushThread";
 import { BotContinuationSection } from "./BotContinuationSection";
 import { BotLearningSection } from "./BotLearningSection";
 import { BotRoutinesSection } from "./BotRoutinesSection";
@@ -35,7 +35,7 @@ export function BotOwnHomeSection(props: {
   readonly disabled: boolean;
 }) {
   const { environmentId, botId } = props;
-  const selectDetail = useSelectWorkspaceDetail();
+  const openThread = usePushThread();
   const config = useEnvironmentServerConfig(environmentId);
   const bots = useEnvironmentQuery(serverEnvironment.botsLive({ environmentId, input: {} }));
   const detail = useEnvironmentQuery(
@@ -106,12 +106,9 @@ export function BotOwnHomeSection(props: {
             <Pressable
               accessibilityRole="button"
               onPress={() =>
-                selectDetail({
-                  name: "Thread",
-                  params: {
-                    environmentId: String(environmentId),
-                    threadId: String(home.homeThreadId),
-                  },
+                openThread({
+                  environmentId: String(environmentId),
+                  threadId: String(home.homeThreadId),
                 })
               }
               className="min-h-14 justify-center border-t border-border-subtle px-4 py-3 active:opacity-70"
