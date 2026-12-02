@@ -39,7 +39,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { reportBotFailure } from "../bots/reportBotFailure";
 import {
   botRoutineLoadError,
-  defaultBotSessionAtMs,
+  defaultBotRoutineDateMs,
   formatLeadTime,
   leadTimeOptions,
   toggleBotRoutineWeekday,
@@ -174,6 +174,7 @@ function BotRoutineForm(props: {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [picker, setPicker] = useState<"date" | "time" | "timeOfDay" | null>(null);
+  const [initialPickerDate] = useState(() => new Date(defaultBotRoutineDateMs(Date.now())));
   // A retried create returns the same routine instead of adding a second one.
   const [commandId] = useState(() => CommandId.make(uuidv4()));
   const submissionPending = useRef(false);
@@ -303,15 +304,18 @@ function BotRoutineForm(props: {
           footer={
             draft.timing === "session"
               ? "Runs once. If the event has already started when the run is due, it is skipped."
-              : props.timeZone
-                ? `Runs at this time in ${props.timeZone}, the environment's time zone.`
-                : "Runs at this time in the environment's time zone, which may differ from your phone's."
+              : draft.timing === "once"
+                ? undefined
+                : props.timeZone
+                  ? `Runs at this time in ${props.timeZone}, the environment's time zone.`
+                  : "Runs at this time in the environment's time zone, which may differ from your phone's."
           }
         >
           <View className="px-4 py-3">
             <SegmentedControl
               variant="card"
               options={[
+                { value: "once", label: "Once" },
                 { value: "session", label: "Before an event" },
                 { value: "recurring", label: "Recurring" },
               ]}
@@ -322,74 +326,78 @@ function BotRoutineForm(props: {
               }}
             />
           </View>
-          {draft.timing === "session" ? (
+          {draft.timing !== "recurring" ? (
             <>
               {(["date", "time"] as const).map((field) => {
-                const sessionAt = draft.sessionAtMs === null ? null : new Date(draft.sessionAtMs);
+                const instant = draft.timing === "once" ? draft.runAtMs : draft.sessionAtMs;
+                const date = instant === null ? null : new Date(instant);
+                const setInstant = (ms: number) =>
+                  setDraft(
+                    draft.timing === "once"
+                      ? { ...draft, runAtMs: ms }
+                      : { ...draft, sessionAtMs: ms },
+                  );
                 const label =
-                  sessionAt === null
+                  date === null
                     ? "Choose"
                     : field === "date"
-                      ? sessionAt.toLocaleDateString([], {
+                      ? date.toLocaleDateString([], {
                           weekday: "short",
                           month: "short",
                           day: "numeric",
                           year: "numeric",
                         })
-                      : sessionAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+                      : date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
                 return (
                   <View key={field}>
                     <PickerRow
-                      label={field === "date" ? "Event date" : "Event time"}
+                      label={`${draft.timing === "once" ? "Run" : "Event"} ${field}`}
                       value={label}
                       borderTop
                       disabled={saving}
-                      onPress={() => {
-                        if (draft.sessionAtMs === null) {
-                          setDraft({ ...draft, sessionAtMs: defaultBotSessionAtMs(Date.now()) });
-                        }
-                        setPicker((open) => (open === field ? null : field));
-                      }}
+                      onPress={() => setPicker((open) => (open === field ? null : field))}
                     />
-                    {picker === field && sessionAt !== null ? (
+                    {picker === field ? (
                       <DateTimePicker
-                        value={sessionAt}
+                        value={date ?? initialPickerDate}
                         mode={field}
                         display={Platform.OS === "ios" ? "spinner" : "default"}
                         onDismiss={() => setPicker(null)}
                         onValueChange={(_, selected) => {
                           // Android shows a dialog that closes on pick; iOS stays inline.
                           if (Platform.OS === "android") setPicker(null);
-                          setDraft({ ...draft, sessionAtMs: selected.getTime() });
+                          setInstant(selected.getTime());
                         }}
                       />
                     ) : null}
                   </View>
                 );
               })}
-              <SelectRow
-                label="Run"
-                value={
-                  draft.leadMinutes === 0
-                    ? "When it starts"
-                    : `${formatLeadTime(draft.leadMinutes)} before`
-                }
-                borderTop
-                actions={
-                  saving
-                    ? []
-                    : leadTimeOptions(draft.leadMinutes).map((minutes) => ({
-                        id: String(minutes),
-                        title:
-                          minutes === 0 ? "When it starts" : `${formatLeadTime(minutes)} before`,
-                        state: minutes === draft.leadMinutes ? ("on" as const) : undefined,
-                      }))
-                }
-                onSelect={(id) => {
-                  const leadMinutes = Number(id);
-                  if (Number.isInteger(leadMinutes)) setDraft({ ...draft, leadMinutes });
-                }}
-              />
+              {draft.timing === "session" ? (
+                <SelectRow
+                  label="Run"
+                  value={
+                    draft.leadMinutes === 0
+                      ? "When it starts"
+                      : `${formatLeadTime(draft.leadMinutes)} before`
+                  }
+                  borderTop
+                  actions={
+                    saving
+                      ? []
+                      : leadTimeOptions(draft.leadMinutes).map((minutes) => ({
+                          id: String(minutes),
+                          title:
+                            minutes === 0 ? "When it starts" : `${formatLeadTime(minutes)} before`,
+                          state: minutes === draft.leadMinutes ? ("on" as const) : undefined,
+                        }))
+                  }
+                  onSelect={(id) => {
+                    const leadMinutes = Number(id);
+                    if (Number.isInteger(leadMinutes)) setDraft({ ...draft, leadMinutes });
+                  }}
+                />
+              ) : null}
             </>
           ) : (
             <>

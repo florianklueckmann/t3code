@@ -2077,6 +2077,7 @@ function BotRoutineEditor({
   const idPrefix = `bot-routine-${task?.id ?? `new-${projectId}`}`;
   const update = (patch: Partial<BotRoutineForm>) => setForm((prev) => ({ ...prev, ...patch }));
 
+  const dateField = form.timing === "once" ? "runAt" : "sessionAt";
   const save = async () => {
     const built = botRoutineUpsertInput(
       botRoutineDraftFromForm(form),
@@ -2155,35 +2156,43 @@ function BotRoutineEditor({
             value={[form.timing]}
             onValueChange={(values) => {
               const timing = values[0];
-              if (timing === "session" || timing === "recurring") update({ timing });
+              if (timing === "once" || timing === "session" || timing === "recurring")
+                update({ timing });
             }}
           >
+            <Toggle value="once">Once</Toggle>
             <Toggle value="session">Before an event</Toggle>
             <Toggle value="recurring">Recurring</Toggle>
           </ToggleGroup>
         </div>
-        {form.timing === "session" ? (
+        {form.timing !== "recurring" ? (
           <div className="flex flex-wrap items-center gap-2">
-            <Label htmlFor={`${idPrefix}-session`}>Event starts</Label>
+            <Label htmlFor={`${idPrefix}-date`}>
+              {form.timing === "once" ? "Run at" : "Event starts"}
+            </Label>
             <Input
               type="datetime-local"
-              id={`${idPrefix}-session`}
+              id={`${idPrefix}-date`}
               nativeInput
               className="w-56"
-              value={form.sessionAt}
-              onChange={(event) => update({ sessionAt: event.target.value })}
+              value={form[dateField]}
+              onChange={(event) => update({ [dateField]: event.target.value })}
             />
-            <Input
-              type="number"
-              aria-label="Hours before the event"
-              nativeInput
-              min={0}
-              step="any"
-              className="w-20"
-              value={form.leadHours}
-              onChange={(event) => update({ leadHours: event.target.value })}
-            />
-            <span className="text-xs text-muted-foreground">hours before</span>
+            {form.timing === "session" ? (
+              <>
+                <Input
+                  type="number"
+                  aria-label="Hours before the event"
+                  nativeInput
+                  min={0}
+                  step="any"
+                  className="w-20"
+                  value={form.leadHours}
+                  onChange={(event) => update({ leadHours: event.target.value })}
+                />
+                <span className="text-xs text-muted-foreground">hours before</span>
+              </>
+            ) : null}
           </div>
         ) : (
           <div className="space-y-2">

@@ -650,6 +650,27 @@ describe("botRoutineUpsertInput", () => {
   const sessionAtMs = Date.parse("2026-11-06T19:00:00.000Z");
   const now = Date.parse("2026-11-02T12:00:00.000Z");
 
+  it("edits a plain one-time Bot routine at its scheduled instant", () => {
+    const runAt = "2026-11-06T17:30:45.000Z";
+    const task = {
+      title: "Reminder",
+      prompt: "Prepare.",
+      bot: { botId: target.botId, allowChanges: true },
+      schedule: { type: "once", runAt },
+    } as ScheduledTask;
+    const draft = botRoutineDraft(task);
+    expect(draft).toMatchObject({ timing: "once", runAtMs: Date.parse(runAt), allowChanges: true });
+    if (draft?.timing !== "once") throw new Error("Expected a one-time routine");
+    expect(botRoutineUpsertInput({ ...draft, watch: true }, target, now)).toMatchObject({
+      input: {
+        schedule: task.schedule,
+        bot: { botId: target.botId, allowChanges: true, sessionAt: null, watch: false },
+      },
+    });
+    expect(botRoutineUpsertInput(draft, target, Date.parse(runAt))).toHaveProperty("error");
+    expect(botRoutineUpsertInput({ ...draft, runAtMs: null }, target, now)).toHaveProperty("error");
+  });
+
   it("runs a session routine once, the lead time before the session", () => {
     const result = botRoutineUpsertInput(
       {
