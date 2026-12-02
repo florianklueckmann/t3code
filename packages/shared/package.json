@@ -15,6 +15,10 @@
       "types": "./src/markdownFileIcon.ts",
       "import": "./src/markdownFileIcon.ts"
     },
+    "./f3Brand": {
+      "types": "./src/f3Brand.ts",
+      "import": "./src/f3Brand.ts"
+    },
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"
