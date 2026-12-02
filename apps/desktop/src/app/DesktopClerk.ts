@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
 import { codexAuthDeliveryUrl, readCodexAuthHandoff } from "@t3tools/shared/codexAuthHandoff";
+import { F3_CODE } from "@t3tools/shared/f3Brand";
 import { receiveCodexAuthCallback, CodexAuthCallbackError } from "./CodexAuthCallback.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import { providerAuthReturnUrl } from "@t3tools/shared/providerAuthReturnUrl";
@@ -169,6 +170,10 @@ export const make = Effect.gen(function* () {
       const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
       const context = yield* Effect.context<ElectronWindow.ElectronWindow>();
       const runPromise = Effect.runPromiseWith(context);
+      const internalAppLink = (value: string) =>
+        environment.isF3CodeBuild && value.toLowerCase().startsWith(`${F3_CODE.scheme}:`)
+          ? `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}:${value.slice(F3_CODE.scheme.length + 1)}`
+          : value;
 
       const startProviderAuthHandoff = (value: string | undefined) => {
         if (!value) return false;
@@ -222,17 +227,23 @@ export const make = Effect.gen(function* () {
         return true;
       };
       const args = yield* HostProcess.Arguments;
-      args.some((value) => startProviderAuthHandoff(value) || openAppLink(value));
+      args
+        .map(internalAppLink)
+        .some((value) => startProviderAuthHandoff(value) || openAppLink(value));
       const openWebLink = (url: string) => {
         if (!DesktopWebLinks.isWebLink(url)) return false;
         void runPromise(webLinks.receive(url));
         return true;
       };
-      handleOpenUrl = (url) =>
-        startProviderAuthHandoff(url) ||
-        resumeProviderAuth(url) ||
-        openWebLink(url) ||
-        openAppLink(url);
+      handleOpenUrl = (url) => {
+        const destination = internalAppLink(url);
+        return (
+          startProviderAuthHandoff(destination) ||
+          resumeProviderAuth(destination) ||
+          openWebLink(destination) ||
+          openAppLink(destination)
+        );
+      };
       for (const url of pendingOpenUrls.splice(0)) handleOpenUrl(url);
       yield* electronApp.on("open-file", (event: { preventDefault: () => void }, path: string) => {
         if (!DesktopWebLinks.isWebPageFile(path)) return;
@@ -241,10 +252,12 @@ export const make = Effect.gen(function* () {
       });
       handleSecondInstance = (argv) => {
         if (
-          argv?.some(
-            (value) =>
-              startProviderAuthHandoff(value) || resumeProviderAuth(value) || openAppLink(value),
-          )
+          argv
+            ?.map(internalAppLink)
+            .some(
+              (value) =>
+                startProviderAuthHandoff(value) || resumeProviderAuth(value) || openAppLink(value),
+            )
         )
           return;
         void runPromise(
