@@ -70,6 +70,16 @@ openssl rand -hex 32
 
 Restart `vp run dev --share` and open its printed pairing URL once per browser profile. Never commit or publish the token or startup URLs. Desktop and non-dev servers ignore it; see [environment auth](../internals/04_environment-auth.md#reusable-dev-credential).
 
+## Local F3 Code signing on macOS
+
+To keep macOS privacy grants across local F3 Code builds, set
+`F3CODE_MAC_SIGNING_IDENTITY` in the root `.env` to the SHA-1 fingerprint of an
+Apple Development identity from `security find-identity -v -p codesigning`.
+Run the usual `vp run dist:desktop:dmg` from the account that has the private key
+in its keychain. Use the same identity across builds. macOS may ask you to grant
+access again when you first replace an ad hoc build with a signed build.
+Release builds with `--signed` use the release signing configuration.
+
 ## macOS Calendar Helper
 
 From the repository root on macOS 14 or later, run the following command in the logged-in user's

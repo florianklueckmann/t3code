@@ -21,12 +21,20 @@ async function loadConfig(variant: string | undefined) {
 
 it.each(["prod", ""])("rejects APP_VARIANT=%j before selecting production IDs", async (value) => {
   await expect(loadConfig(value)).rejects.toThrow(
-    "APP_VARIANT must be development, preview, or production.",
+    "APP_VARIANT must be development, preview, production, or f3.",
   );
 });
 
+it.each([undefined, "f3"])(
+  "builds F3 Code with its own identifiers for APP_VARIANT=%j",
+  async (value) => {
+    const config = await loadConfig(value);
+    expect(config.ios?.bundleIdentifier).toBe("com.florianklueckmann.f3code");
+    expect(config.android?.package).toBe("com.florianklueckmann.f3code");
+  },
+);
+
 it.each([
-  [undefined, "com.t3tools.t3code"],
   ["development", "com.t3tools.t3code.dev"],
   ["preview", "com.t3tools.t3code.preview"],
   ["production", "com.t3tools.t3code"],

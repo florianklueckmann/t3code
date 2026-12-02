@@ -1,10 +1,12 @@
 import { NATIVE_WORKSPACE_COLUMNS_SUPPORTED } from "../native/NativeWorkspaceColumns";
 import Constants from "expo-constants";
+import { F3_CODE } from "@t3tools/shared/f3Brand";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Platform, View } from "react-native";
 
 import { AppText as Text } from "./ui/AppText";
+import { F3Wordmark } from "./F3Wordmark";
 import { T3Wordmark } from "./T3Wordmark";
 import { IPAD_HOME_TITLE_OFFSET } from "../lib/layoutMetrics";
 import { resolveMobileStageLabel } from "../lib/mobileBranding";
@@ -12,6 +14,7 @@ import { useAndroidControlSizing } from "./ui/useAndroidControlSizing";
 
 const BRAND_MAX_FONT_SCALE = 1.4;
 const WORDMARK_SUFFIX = "Code";
+const isF3Code = Constants.expoConfig?.extra?.appVariant === "f3";
 
 export function brandTitleOffset(): number {
   if (Platform.OS !== "ios") return 0;
@@ -27,6 +30,7 @@ export function CompactBrandTitle(
   } = {},
 ) {
   const gt = useGT();
+  const accessibilityLabel = props.accessibilityLabel ?? gt`T3 Code, Threads`;
   const stageLabel = resolveMobileStageLabel(Constants.expoConfig?.extra?.appVariant);
   const titleOffset = brandTitleOffset();
   const { scale } = useAndroidControlSizing();
@@ -34,7 +38,8 @@ export function CompactBrandTitle(
   // Measured only while the badge shows, so hiding it does not make it look like it fits.
   const [fullWidth, setFullWidth] = useState<number | null>(null);
   const showStage =
-    !props.fit || availableWidth === null || fullWidth === null || fullWidth <= availableWidth;
+    !isF3Code &&
+    (!props.fit || availableWidth === null || fullWidth === null || fullWidth <= availableWidth);
 
   const title = (
     <View
@@ -42,7 +47,9 @@ export function CompactBrandTitle(
         props.fit && showStage ? (event) => setFullWidth(event.nativeEvent.layout.width) : undefined
       }
       aria-level={1}
-      accessibilityLabel={props.accessibilityLabel ?? gt`T3 Code, Threads`}
+      accessibilityLabel={
+        isF3Code ? accessibilityLabel.replace("T3 Code", F3_CODE.name) : accessibilityLabel
+      }
       accessible
       role="heading"
       className="flex-row items-center gap-1.5"
@@ -52,7 +59,11 @@ export function CompactBrandTitle(
         props.fit && { flexShrink: 0 },
       ]}
     >
-      <T3Wordmark colorClassName="accent-icon" height={Math.round(15 * scale)} />
+      {isF3Code ? (
+        <F3Wordmark colorClassName="accent-icon" height={Math.round(15 * scale)} />
+      ) : (
+        <T3Wordmark colorClassName="accent-icon" height={Math.round(15 * scale)} />
+      )}
       {/* A logo beside a fixed-size wordmark: it may grow with Dynamic Type, not crowd the bar. */}
       <Text
         allowFontScaling={props.allowFontScaling}

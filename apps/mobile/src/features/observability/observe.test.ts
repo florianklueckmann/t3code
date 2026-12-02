@@ -1,13 +1,16 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-const { configure, dispatchEvents, loadPreferences } = vi.hoisted(() => ({
+const { configure, dispatchEvents, loadPreferences, expo } = vi.hoisted(() => ({
   configure: vi.fn(),
   dispatchEvents: vi.fn(async () => undefined),
   loadPreferences: vi.fn(),
+  expo: { projectId: "test-project" as string | undefined },
 }));
 
 vi.mock("expo-constants", () => ({
-  default: { expoConfig: { extra: { relay: { url: "https://relay.example.test" } } } },
+  default: {
+    expoConfig: { extra: { eas: expo, relay: { url: "https://relay.example.test" } } },
+  },
 }));
 vi.mock("expo-observe", () => ({
   Observe: { configure, dispatchEvents, reportError: () => undefined },
@@ -15,6 +18,7 @@ vi.mock("expo-observe", () => ({
 vi.mock("../../persistence/imperative", () => ({ loadPreferences }));
 
 afterEach(() => {
+  expo.projectId = "test-project";
   vi.unstubAllGlobals();
 });
 
@@ -31,12 +35,26 @@ it.each([
 
   await import("./observe");
 
+  await vi.waitFor(() => expect(configure).toHaveBeenCalledTimes(2));
   // Off before the setting loads, so a fresh install or an upgrade sends nothing in between.
   expect(configure.mock.calls[0]?.[0]).toMatchObject({ dispatchingEnabled: false });
-  await vi.waitFor(() => expect(configure).toHaveBeenCalledTimes(2));
   expect(configure).toHaveBeenLastCalledWith(
     expect.objectContaining({ dispatchingEnabled: sends }),
   );
   // A dispatch pass while sending is off would drop the last session's crash.
+  expect(dispatchEvents).not.toHaveBeenCalled();
+});
+
+it("keeps crash reporting off without an Expo project", async () => {
+  vi.resetModules();
+  configure.mockClear();
+  dispatchEvents.mockClear();
+  expo.projectId = undefined;
+
+  const { crashReportingAvailable, setCrashReportsEnabled } = await import("./observe");
+  await setCrashReportsEnabled(true);
+
+  expect(crashReportingAvailable).toBe(false);
+  expect(configure).not.toHaveBeenCalled();
   expect(dispatchEvents).not.toHaveBeenCalled();
 });
