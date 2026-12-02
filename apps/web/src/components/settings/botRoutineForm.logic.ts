@@ -10,7 +10,8 @@ export interface BotRoutineForm {
   readonly watch: boolean;
   readonly timing: BotRoutineDraft["timing"];
   /** A `datetime-local` value in the browser's time zone. */
-  readonly dateTime: string;
+  readonly sessionAt: string;
+  readonly runAt: string;
   /** Keeps the original instant when editing a Bot-created run with sub-minute precision or a repeated local time. */
   readonly savedRunAtMs: number | null;
   readonly leadHours: string;
@@ -24,7 +25,8 @@ export function botRoutineForm(draft: BotRoutineDraft): BotRoutineForm {
     prompt: draft.prompt,
     allowChanges: draft.allowChanges,
     watch: draft.watch,
-    dateTime: "",
+    sessionAt: "",
+    runAt: "",
     savedRunAtMs: draft.timing === "once" ? draft.runAtMs : null,
     leadHours: "24",
     timeOfDay: "09:00",
@@ -33,12 +35,18 @@ export function botRoutineForm(draft: BotRoutineDraft): BotRoutineForm {
   if (draft.timing === "recurring") {
     return { ...base, timing: draft.timing, timeOfDay: draft.timeOfDay, weekdays: draft.weekdays };
   }
-  const instant = draft.timing === "once" ? draft.runAtMs : draft.sessionAtMs;
+  if (draft.timing === "once") {
+    return {
+      ...base,
+      timing: draft.timing,
+      runAt: draft.runAtMs === null ? "" : toDateTimeLocalValue(new Date(draft.runAtMs)),
+    };
+  }
   return {
     ...base,
     timing: draft.timing,
-    dateTime: instant === null ? "" : toDateTimeLocalValue(new Date(instant)),
-    leadHours: draft.timing === "session" ? String(draft.leadMinutes / 60) : base.leadHours,
+    sessionAt: draft.sessionAtMs === null ? "" : toDateTimeLocalValue(new Date(draft.sessionAtMs)),
+    leadHours: String(draft.leadMinutes / 60),
   };
 }
 
@@ -53,15 +61,16 @@ export function botRoutineDraftFromForm(form: BotRoutineForm): BotRoutineDraft {
   if (form.timing === "recurring") {
     return { ...base, timing: "recurring", timeOfDay: form.timeOfDay, weekdays: form.weekdays };
   }
-  const date = new Date(form.dateTime);
+  const dateTime = form.timing === "once" ? form.runAt : form.sessionAt;
+  const date = new Date(dateTime);
   const instant =
-    Number.isFinite(date.getTime()) && toDateTimeLocalValue(date) === form.dateTime
+    Number.isFinite(date.getTime()) && toDateTimeLocalValue(date) === dateTime
       ? date.getTime()
       : null;
   if (form.timing === "once") {
     const saved = form.savedRunAtMs;
     const runAtMs =
-      saved !== null && toDateTimeLocalValue(new Date(saved)) === form.dateTime ? saved : instant;
+      saved !== null && toDateTimeLocalValue(new Date(saved)) === dateTime ? saved : instant;
     return { ...base, timing: "once", runAtMs };
   }
   const leadHours = form.leadHours.trim() === "" ? Number.NaN : Number(form.leadHours);

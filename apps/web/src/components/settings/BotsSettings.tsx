@@ -2077,6 +2077,7 @@ function BotRoutineEditor({
   const idPrefix = `bot-routine-${task?.id ?? `new-${projectId}`}`;
   const update = (patch: Partial<BotRoutineForm>) => setForm((prev) => ({ ...prev, ...patch }));
 
+  const dateField = form.timing === "once" ? "runAt" : "sessionAt";
   const save = async () => {
     const built = botRoutineUpsertInput(
       botRoutineDraftFromForm(form),
@@ -2174,8 +2175,8 @@ function BotRoutineEditor({
               id={`${idPrefix}-date`}
               nativeInput
               className="w-56"
-              value={form.dateTime}
-              onChange={(event) => update({ dateTime: event.target.value })}
+              value={form[dateField]}
+              onChange={(event) => update({ [dateField]: event.target.value })}
             />
             {form.timing === "session" ? (
               <>

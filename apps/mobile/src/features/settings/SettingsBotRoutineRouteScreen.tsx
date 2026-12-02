@@ -174,6 +174,7 @@ function BotRoutineForm(props: {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [picker, setPicker] = useState<"date" | "time" | "timeOfDay" | null>(null);
+  const [initialPickerDate] = useState(() => new Date(defaultBotRoutineDateMs(Date.now())));
   // A retried create returns the same routine instead of adding a second one.
   const [commandId] = useState(() => CommandId.make(uuidv4()));
   const submissionPending = useRef(false);
@@ -354,16 +355,11 @@ function BotRoutineForm(props: {
                       value={label}
                       borderTop
                       disabled={saving}
-                      onPress={() => {
-                        if (instant === null) {
-                          setInstant(defaultBotRoutineDateMs(Date.now()));
-                        }
-                        setPicker((open) => (open === field ? null : field));
-                      }}
+                      onPress={() => setPicker((open) => (open === field ? null : field))}
                     />
-                    {picker === field && date !== null ? (
+                    {picker === field ? (
                       <DateTimePicker
-                        value={date}
+                        value={date ?? initialPickerDate}
                         mode={field}
                         display={Platform.OS === "ios" ? "spinner" : "default"}
                         onDismiss={() => setPicker(null)}
