@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./f3Brand": {
+      "types": "./src/f3Brand.ts",
+      "import": "./src/f3Brand.ts"
+    },
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"
