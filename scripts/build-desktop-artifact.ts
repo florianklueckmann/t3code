@@ -7,6 +7,7 @@ import * as NodeModule from "node:module";
 // plist is CommonJS; Node cannot load its named exports from an ES module.
 import Plist from "plist";
 
+import { F3_CODE } from "@t3tools/shared/f3Brand";
 import {
   createPackageWithOptions,
   extractAll,
@@ -65,6 +66,13 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
 const DESKTOP_APP_ID = "com.t3tools.t3code";
 const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
+const decodeF3SigningIdentity = Schema.decodeEffect(
+  Schema.String.check(
+    Schema.isPattern(/^[A-F0-9]{40}$/u, {
+      message: "F3CODE_MAC_SIGNING_IDENTITY must be a SHA-1 certificate fingerprint.",
+    }),
+  ),
+);
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
 const BuildArch = Schema.Literals(["arm64", "x64", "universal"]);
@@ -964,6 +972,7 @@ interface ResolvedBuildOptions {
 
 interface StagePackageJson {
   readonly name: string;
+  readonly productName?: string;
   readonly version: string;
   readonly buildVersion: string;
   readonly t3codeCommitHash: string;
@@ -2817,19 +2826,25 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  f3Code = false,
+  f3SigningIdentity?: string,
 ) {
+  const productName = f3Code ? F3_CODE.name : resolveDesktopProductName(version);
+  const signsMacApp = signed || f3SigningIdentity !== undefined;
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
-    appId: DESKTOP_APP_ID,
-    productName: resolveDesktopProductName(version),
-    artifactName: "T3-Code-${version}-${arch}.${ext}",
+    appId: f3Code ? F3_CODE.appId : DESKTOP_APP_ID,
+    productName,
+    artifactName: f3Code
+      ? "F3-Code-${version}-${arch}.${ext}"
+      : "T3-Code-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
     // binary as Node, and that mode still accepts inspector flags.
     electronFuses: {
       enableNodeCliInspectArguments: false,
       // Nothing signs an unsigned macOS build after the flip, which voids its ad hoc signature.
-      resetAdHocDarwinSignature: platform === "mac" && !signed,
+      resetAdHocDarwinSignature: platform === "mac" && !signsMacApp,
     },
     files: [
       ...DESKTOP_FILE_EXCLUSIONS,
@@ -2866,7 +2881,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   const updateChannel = resolveDesktopUpdateChannel(version);
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
-  if (!isDesktopPreviewVersion(version)) {
+  if (!f3Code && !isDesktopPreviewVersion(version)) {
     const publishConfig = yield* resolveGitHubPublishConfig(updateChannel);
     if (publishConfig) {
       buildConfig.publish = [publishConfig];
@@ -2919,18 +2934,29 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
           },
         ],
       },
-      protocols: [
-        {
-          name: "T3 Code",
-          schemes: ["t3code", "t3code-dev"],
-        },
-        {
-          name: "Web site URL",
-          schemes: ["http", "https"],
-          role: "Viewer",
-        },
-      ],
-      ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
+      protocols: f3Code
+        ? [{ name: F3_CODE.name, schemes: [F3_CODE.scheme] }]
+        : [
+            {
+              name: "T3 Code",
+              schemes: ["t3code", "t3code-dev"],
+            },
+            {
+              name: "Web site URL",
+              schemes: ["http", "https"],
+              role: "Viewer",
+            },
+          ],
+      ...(signsMacApp ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
+      ...(f3SigningIdentity
+        ? {
+            identity: f3SigningIdentity,
+            type: "development",
+            notarize: false,
+            preAutoEntitlements: false,
+            timestamp: "none",
+          }
+        : {}),
       ...(macPasskeySigning
         ? {
             entitlements: macPasskeySigning.entitlementsPath,
@@ -2943,7 +2969,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac" && target === "dmg") {
     buildConfig.dmg = {
       // Finder caches DMG backgrounds by volume name; give each installer its own.
-      title: `${resolveDesktopProductName(version)} ${version} Installer`,
+      title: `${productName} ${version} Installer`,
       background: `dmg/dmg-background-${updateChannel}.png`,
       window: {
         width: 640,
@@ -3747,7 +3773,16 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   const appVersion =
     options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
-  const iconAssets = resolveDesktopBuildIconAssets(appVersion);
+  const f3Code = options.platform === "mac";
+  const configuredF3SigningIdentity =
+    f3Code && hostPlatform === "darwin" && !options.signed
+      ? loadRepoEnv({ repoRoot }).F3CODE_MAC_SIGNING_IDENTITY?.trim().toUpperCase()
+      : undefined;
+  const f3SigningIdentity = configuredF3SigningIdentity
+    ? yield* decodeF3SigningIdentity(configuredF3SigningIdentity)
+    : undefined;
+  const upstreamIcons = resolveDesktopBuildIconAssets(appVersion);
+  const iconAssets = f3Code ? { ...upstreamIcons, macIconPng: F3_CODE.icon } : upstreamIcons;
   const commitHash = yield* resolveGitCommitHash(repoRoot);
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
   const stageRoot = yield* mkdir({
@@ -3915,7 +3950,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
 
   const configuredMacPasskeySigning =
-    options.platform === "mac" && options.signed
+    options.platform === "mac" && options.signed && !f3Code
       ? yield* Effect.try({
           try: () => resolveMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
@@ -3972,7 +4007,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
   const stagePackageJson: StagePackageJson = {
-    name: "t3code",
+    name: f3Code ? F3_CODE.scheme : "t3code",
+    ...(f3Code ? { productName: F3_CODE.name } : {}),
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
@@ -3980,8 +4016,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
     private: true,
     packageManager: rootPackageJson.packageManager,
-    description:
-      "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+    description: f3Code
+      ? "F3 Code is an unofficial fork of T3 Code for coding agents and Bots."
+      : "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
     license: "MIT",
     homepage: "https://t3.codes",
     author: "T3 Tools",
@@ -4001,6 +4038,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
+      f3Code,
+      f3SigningIdentity,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4101,6 +4140,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     delete buildEnv.APPLE_API_KEY;
     delete buildEnv.APPLE_API_KEY_ID;
     delete buildEnv.APPLE_API_ISSUER;
+  }
+  delete buildEnv.F3CODE_MAC_SIGNING_IDENTITY;
+  if (f3SigningIdentity) {
+    buildEnv.F3CODE_MAC_SIGNING_IDENTITY = f3SigningIdentity;
+    delete buildEnv.CSC_KEYCHAIN;
   }
 
   if (hostPlatform === "win32") {
