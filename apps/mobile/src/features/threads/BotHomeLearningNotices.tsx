@@ -1,7 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import {
-  botConversationForThread,
   botLearningNoticeEntryState,
   botLearningNoticeGroupSummary,
   botLearningNoticeScopeLabel,
@@ -11,13 +10,7 @@ import {
   homeBotLearningNoticeGroups,
   showBotTaskCards,
 } from "@t3tools/client-runtime/bots";
-import type {
-  BotId,
-  BotLearningNotice,
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { BotId, BotLearningNotice, EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";
 import { Pressable, ScrollView, useWindowDimensions, View } from "react-native";
@@ -42,27 +35,8 @@ interface HomeScope {
   readonly projectId: ProjectId;
 }
 
-/** What a Bot kept for later from this Home; nothing for other threads. */
-export function BotHomeLearningNotices(props: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-}) {
-  const bots = useEnvironmentQuery(
-    serverEnvironment.botsLive({ environmentId: props.environmentId, input: {} }),
-  );
-  const conversation = botConversationForThread(bots.data?.bots ?? [], props.threadId);
-  if (conversation === null) return null;
-  return (
-    <HomeLearningNotices
-      key={`${conversation.bot.id}:${conversation.context.projectId}`}
-      environmentId={props.environmentId}
-      botId={conversation.bot.id}
-      projectId={conversation.context.projectId}
-    />
-  );
-}
-
-function HomeLearningNotices(scope: HomeScope) {
+/** What a Bot kept for later from this Home. */
+export function HomeLearningNotices(scope: HomeScope) {
   const navigation = useNavigation();
   const { height: windowHeight } = useWindowDimensions();
   const preferences = useAtomValue(mobilePreferencesAtom);

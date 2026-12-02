@@ -962,6 +962,21 @@ export function homeBotLearningNoticeGroups(
   return { visible, hiddenKeys, folded, showGroupSummaries: folded === null || visible.length > 1 };
 }
 
+/**
+ * Whether a Home's task cards go above its memory cards. Both stacks sit under the conversation,
+ * so the one holding the newer card goes nearer the composer, as a new message would.
+ */
+export function botHomeTaskCardsFirst(
+  tasks: ReadonlyArray<Pick<BotTaskSummary, "createdAt" | "completedAt">>,
+  noticeGroups: ReadonlyArray<BotLearningNoticeGroup>,
+): boolean {
+  const newest = (instants: ReadonlyArray<string>) => Math.max(...instants.map(Date.parse));
+  return (
+    newest(tasks.map((task) => task.completedAt ?? task.createdAt)) <=
+    newest(noticeGroups.flatMap((group) => group.notices.map((notice) => notice.at)))
+  );
+}
+
 export function hideBotHomeCard(hidden: HiddenBotTaskCards, key: string): HiddenBotTaskCards {
   return [...hidden.filter((candidate) => candidate !== key), key].slice(
     -HIDDEN_BOT_TASK_CARDS_MAX,

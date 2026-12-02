@@ -28,7 +28,7 @@ import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { reportBotFailure } from "../bots/reportBotFailure";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { usePushThread } from "../layout/usePushThread";
 import { BotNoteSections } from "./BotContinuationSection";
 import {
   BOT_NOTE_SECTION_LABELS,
@@ -121,7 +121,7 @@ function BotNotesEditor(props: {
 }) {
   const { environmentId, view } = props;
   const navigation = useNavigation();
-  const selectDetail = useSelectWorkspaceDetail();
+  const openThread = usePushThread();
   const scope = { botId: view.botId, projectId: view.projectId };
   const [base, setBase] = useState(view);
   const [draft, setDraft] = useState<BotContinuationDraft>(() => botContinuationDraft(view.note));
@@ -339,12 +339,9 @@ function BotNotesEditor(props: {
           <Pressable
             accessibilityRole="button"
             onPress={() =>
-              selectDetail({
-                name: "Thread",
-                params: {
-                  environmentId: String(environmentId),
-                  threadId: String(view.homeThreadId),
-                },
+              openThread({
+                environmentId: String(environmentId),
+                threadId: String(view.homeThreadId),
               })
             }
             className="min-h-14 flex-row items-center border-t border-border-subtle px-4 py-3 active:opacity-70"
