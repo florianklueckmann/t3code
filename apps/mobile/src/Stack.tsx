@@ -167,7 +167,7 @@ import { SettingsNotificationsRouteScreen } from "./features/settings/SettingsNo
 import { SettingsRouteScreen } from "./features/settings/SettingsRouteScreen";
 import { SettingsLabsRouteScreen } from "./features/settings/ThreadSettingsSections";
 import { SettingsEnvironmentFilterProvider } from "./features/settings/settings-environment-filter";
-import { openSettings, settingsOpenIn } from "./features/settings/settings-navigation";
+import { openSettings } from "./features/settings/settings-navigation";
 import { DEFAULT_SETTINGS_PAGE } from "./features/layout/workspace/workspace-tab-navigation";
 import {
   isWorkspaceOverlayRoute,
@@ -543,11 +543,11 @@ function RootStackLayout(props: {
 }) {
   const pathname = rootPathnameFromState(props.state);
   const workspaceLocation = workspaceLocationFromState(props.state);
-  const settingsOpen = settingsOpenIn(
-    props.state.routes
-      .slice(0, props.state.index + 1)
-      .filter((route) => !isWorkspaceOverlayRoute(route.name)),
-  );
+  // A thread opened from a Settings page covers Settings without closing it, so Back finds the
+  // Settings filter as it was.
+  const settingsInStack = props.state.routes
+    .slice(0, props.state.index + 1)
+    .some((route) => route.name === "Settings");
   // The flow follows the draft route even while a pushed Thread covers it, so
   // its state lives exactly as long as the route.
   const draftRoute = props.state.routes.findLast(isDraftThreadRoute);
@@ -569,7 +569,7 @@ function RootStackLayout(props: {
     >
       <HardwareKeyboardCommandProvider pathname={pathname}>
         <ShowcaseReadyMarker />
-        <SettingsEnvironmentFilterProvider open={settingsOpen}>
+        <SettingsEnvironmentFilterProvider open={settingsInStack}>
           <WorkspaceConnectionStatusProvider>
             <AndroidWorkspaceTabsProvider state={props.state}>
               <AdaptiveWorkspaceLayout
