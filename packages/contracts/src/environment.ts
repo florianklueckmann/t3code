@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
   ForwardCompatibleOptional,
+  GitRefName,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -172,6 +173,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   projectOrganization: Schema.optionalKey(Schema.Boolean),
   /** Server keeps `area` from project.create and project.update. Older servers drop it. */
   projectAreas: Schema.optionalKey(Schema.Boolean),
+  threadWorkspaceMoves: Schema.optionalKey(Schema.Boolean),
   /** Server answers projects.listIgnoredFiles. */
   ignoredFileListing: Schema.optionalKey(Schema.Boolean),
   /** projects.listIgnoredFiles honors `query`. Older servers ignore it. */
@@ -207,6 +209,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Work a linked environment's Bot starts here keeps that Bot's limits
       (`T3-Bot-Origin`). Without it, a Bot's work there takes only reads. */
   botOrigin: Schema.optionalKey(Schema.Boolean),
+  /** Accepts `t3_thread_import`, for threads handed off here from a linked environment. */
+  threadImport: Schema.optionalKey(Schema.Boolean),
   /** Mints pairing codes that approve one agent sign-in at a set level (`AUTO-…`). */
   mcpApprovalCodes: Schema.optionalKey(Schema.Boolean),
   peerLinkPairingCodes: Schema.optionalKey(Schema.Boolean),
@@ -229,6 +233,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
    */
   shellThreadFamilies: Schema.optionalKey(Schema.Boolean),
   shellOlderSettled: Schema.optionalKey(Schema.Boolean),
+  htmlPreviewTheme: Schema.optionalKey(Schema.Boolean),
   /** Publishes a pull request refresh when linked-thread answers change; older servers need polling. */
   linkedThreadRefreshes: Schema.optionalKey(Schema.Boolean),
   /** Honors the `agentFeedback` setting; older servers drop it, so hide its switch where absent. */
@@ -285,7 +290,7 @@ export type ExecutionEnvironmentDescriptor = typeof ExecutionEnvironmentDescript
 
 export const RepositoryIdentityLocator = Schema.Struct({
   source: Schema.Literal("git-remote"),
-  remoteName: TrimmedNonEmptyString,
+  remoteName: GitRefName,
   remoteUrl: TrimmedNonEmptyString,
 });
 export type RepositoryIdentityLocator = typeof RepositoryIdentityLocator.Type;

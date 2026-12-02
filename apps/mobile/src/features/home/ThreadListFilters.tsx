@@ -38,13 +38,13 @@ export function ThreadListFilters(props: {
       contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 10, gap: 8 }}
     >
       <ListFilterMenu
-        label={selectedEnvironment?.label ?? gt("All environments")}
-        accessibilityLabel={gt("Filter threads by environment")}
+        label={selectedEnvironment?.label ?? gt`All environments`}
+        accessibilityLabel={gt`Filter threads by environment`}
         active={selectedEnvironment !== undefined}
         actions={[
           {
             id: "all",
-            title: gt("All environments"),
+            title: gt`All environments`,
             state: props.selectedEnvironmentId === null ? "on" : "off",
           },
           ...props.environments.map((environment) => ({
@@ -67,11 +67,11 @@ export function ThreadListFilters(props: {
         }}
       />
       <ListFilterMenu
-        label={props.projectFilterLabel ?? gt("All projects")}
+        label={props.projectFilterLabel ?? gt`All projects`}
         accessibilityLabel={
           props.projectFilterDotClassName === null
-            ? gt("Filter threads by project")
-            : gt("Filter threads by project, something outside needs you")
+            ? gt`Filter threads by project`
+            : gt`Filter threads by project, something outside needs you`
         }
         active={projectFiltered}
         dotClassName={props.projectFilterDotClassName}
@@ -91,7 +91,7 @@ export function ThreadListFilters(props: {
       {props.selectedEnvironmentId !== null || projectFiltered ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt("Reset thread filters")}
+          accessibilityLabel={gt`Reset thread filters`}
           className="h-8 w-8 items-center justify-center"
           onPress={() => {
             props.onEnvironmentChange(null);

@@ -91,7 +91,7 @@ export function SelectRow(props: {
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={gt("{label}, {value}", { label: props.label, value: props.value })}
+        accessibilityLabel={gt`${{ label: props.label }}, ${{ value: props.value }}`}
         className={
           props.borderTop
             ? "min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3 active:opacity-70"
@@ -124,7 +124,7 @@ export function PickerRow(props: {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt("{label}, {value}", { label: props.label, value: props.value })}
+      accessibilityLabel={gt`${{ label: props.label }}, ${{ value: props.value }}`}
       accessibilityState={{ disabled: props.disabled }}
       disabled={props.disabled}
       onPress={props.onPress}

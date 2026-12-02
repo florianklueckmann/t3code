@@ -20,7 +20,7 @@ export function relativeTime(
   resolve: MessageResolver = m,
 ): string {
   const underAMinute = () =>
-    resolve(msg("<1m", { $context: "compact elapsed time, under one minute" }));
+    resolve(msg({ context: "compact elapsed time, under one minute" })`<1m`);
   const timestamp = Date.parse(input);
   if (Number.isNaN(timestamp)) {
     return underAMinute();
@@ -32,19 +32,17 @@ export function relativeTime(
   const deltaMinutes = Math.floor(deltaSeconds / 60);
   if (deltaMinutes < 60) {
     return resolve(
-      msg("{count}m", { count: String(deltaMinutes), $context: "compact elapsed minutes" }),
+      msg({ context: "compact elapsed minutes" })`${{ count: String(deltaMinutes) }}m`,
     );
   }
 
   const deltaHours = Math.floor(deltaMinutes / 60);
   if (deltaHours < 24) {
-    return resolve(
-      msg("{count}h", { count: String(deltaHours), $context: "compact elapsed hours" }),
-    );
+    return resolve(msg({ context: "compact elapsed hours" })`${{ count: String(deltaHours) }}h`);
   }
 
   const deltaDays = Math.floor(deltaHours / 24);
-  return resolve(msg("{count}d", { count: String(deltaDays), $context: "compact elapsed days" }));
+  return resolve(msg({ context: "compact elapsed days" })`${{ count: String(deltaDays) }}d`);
 }
 
 export function relativeTimeAgo(
@@ -57,10 +55,10 @@ export function relativeTimeAgo(
     ? 0
     : Math.floor(Math.max(0, nowMs - timestamp) / 60_000);
   if (elapsedMinutes < 1) return resolve(msg("just now"));
-  if (elapsedMinutes < 60) return resolve(msg("{count}m ago", { count: elapsedMinutes }));
+  if (elapsedMinutes < 60) return resolve(msg`${{ count: elapsedMinutes }}m ago`);
   const elapsedHours = Math.floor(elapsedMinutes / 60);
-  if (elapsedHours < 24) return resolve(msg("{count}h ago", { count: elapsedHours }));
-  return resolve(msg("{count}d ago", { count: Math.floor(elapsedHours / 24) }));
+  if (elapsedHours < 24) return resolve(msg`${{ count: elapsedHours }}h ago`);
+  return resolve(msg`${{ count: Math.floor(elapsedHours / 24) }}d ago`);
 }
 
 /** Milliseconds until the relative-time label next changes. */

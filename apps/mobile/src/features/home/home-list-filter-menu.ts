@@ -70,7 +70,7 @@ export function homeProjectFilterRows(
     ...menu.areas.map((area, index) => ({
       id: `area:${index}`,
       title: area,
-      subtitle: resolve(msg("Area", { $context: "a named group of projects" })),
+      subtitle: resolve(msg({ context: "a named group of projects" })`Area`),
       selected: selected.kind === "area" && selected.area === area,
       choice: { kind: "area", area } as const,
     })),
@@ -107,10 +107,10 @@ export function buildHomeListFilterMenuItems(
   const items: AppBarMenuItem[] = [
     {
       id: "environment",
-      title: resolve(msg("Environment", { $context: "filter menu heading" })),
+      title: resolve(msg({ context: "filter menu heading" })`Environment`),
       items: [
         {
-          id: "environment:all",
+          id: "all-environments",
           title: resolve(msg("All environments")),
           subtitle: resolve(msg("Show threads from every environment")),
           selected: props.selectedEnvironmentId === null,
@@ -129,7 +129,7 @@ export function buildHomeListFilterMenuItems(
   if (props.projectFilter.projects.length > 0) {
     items.push({
       id: "project",
-      title: resolve(msg("Project", { $context: "filter menu heading" })),
+      title: resolve(msg({ context: "filter menu heading" })`Project`),
       items: homeProjectFilterRows(props.projectFilter, resolve).map(({ choice, ...row }) => ({
         ...row,
         onPress: () => props.onProjectFilterChange(choice),
