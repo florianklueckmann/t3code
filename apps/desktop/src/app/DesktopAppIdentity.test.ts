@@ -148,6 +148,22 @@ const withIdentity = <A, E, R>(
 };
 
 describe("DesktopAppIdentity", () => {
+  it.effect("uses separate F3 server and Electron state even with a T3 home configured", () =>
+    withIdentity(
+      Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const identity = yield* DesktopAppIdentity.DesktopAppIdentity;
+        assert.equal(environment.stateDir, "/Users/alice/.f3/userdata");
+        assert.equal(
+          yield* identity.resolveUserDataPath,
+          "/Users/alice/Library/Application Support/f3code-v2",
+        );
+        assert.equal(environment.displayName, "F3 Code");
+      }),
+      { environment: { appName: "F3 Code", env: { T3CODE_HOME: "/Users/alice/.t3" } } },
+    ),
+  );
+
   it.effect("isolates the V2 profile even when the legacy V1 profile exists", () =>
     withIdentity(
       Effect.gen(function* () {

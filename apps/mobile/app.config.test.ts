@@ -21,25 +21,34 @@ async function loadConfig(variant: string | undefined) {
 
 it.each(["prod"])("rejects APP_VARIANT=%j before selecting production IDs", async (value) => {
   await expect(loadConfig(value)).rejects.toThrow(
-    "APP_VARIANT must be development, preview, or production.",
+    "APP_VARIANT must be development, preview, production, or f3.",
   );
 });
 
-it.each([
-  [undefined, "com.t3tools.t3code"],
-  ["production", "com.t3tools.t3code"],
-])("keeps the iOS and Android identifiers for APP_VARIANT=%j", async (value, identifier) => {
-  const config = await loadConfig(value);
-  expect(config.ios?.bundleIdentifier).toBe(identifier);
-  expect(config.android?.package).toBe(identifier);
-  // Copied thread links open this app only while app.t3.codes lists it.
-  const host = new URL(DEFAULT_HOSTED_APP_URL).host;
-  expect(config.ios?.associatedDomains).toContain(`applinks:${host}`);
-  expect(appleAppSiteAssociation.applinks.details[0]?.appIDs).toContain(
-    `${config.ios?.appleTeamId}.${identifier}`,
-  );
-  expect(config.android?.intentFilters?.[0]?.data).toEqual([
-    { scheme: "https", host, pathPrefix: "/threads/" },
-  ]);
-  expect(assetLinks.map((link) => link.target.package_name)).toContain(identifier);
-});
+it.each([undefined, "f3"])(
+  "builds F3 Code with its own identifiers for APP_VARIANT=%j",
+  async (value) => {
+    const config = await loadConfig(value);
+    expect(config.ios?.bundleIdentifier).toBe("com.florianklueckmann.f3code");
+    expect(config.android?.package).toBe("com.florianklueckmann.f3code");
+  },
+);
+
+it.each([["production", "com.t3tools.t3code"]])(
+  "keeps the iOS and Android identifiers for APP_VARIANT=%j",
+  async (value, identifier) => {
+    const config = await loadConfig(value);
+    expect(config.ios?.bundleIdentifier).toBe(identifier);
+    expect(config.android?.package).toBe(identifier);
+    // Copied thread links open this app only while app.t3.codes lists it.
+    const host = new URL(DEFAULT_HOSTED_APP_URL).host;
+    expect(config.ios?.associatedDomains).toContain(`applinks:${host}`);
+    expect(appleAppSiteAssociation.applinks.details[0]?.appIDs).toContain(
+      `${config.ios?.appleTeamId}.${identifier}`,
+    );
+    expect(config.android?.intentFilters?.[0]?.data).toEqual([
+      { scheme: "https", host, pathPrefix: "/threads/" },
+    ]);
+    expect(assetLinks.map((link) => link.target.package_name)).toContain(identifier);
+  },
+);
