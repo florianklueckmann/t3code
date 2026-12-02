@@ -185,7 +185,7 @@ export const BOT_OWN_HOME_ACCESS_OPTIONS = [
     value: "read",
     label: "Read",
     description:
-      "It can read the attached projects and changes things only by starting tasks. On Codex it can read the whole disk.",
+      "It can read the attached projects and changes things only through tasks and its routines. On Codex it can read the whole disk.",
   },
   {
     value: "full",
