@@ -1,4 +1,5 @@
 import {
+  botHomeProjectId,
   CommandId,
   isBotHomeProjectId,
   MessageId,
@@ -285,7 +286,11 @@ interface WebhookDeliveryRow {
 }
 
 export const BOT_HOME_SCHEDULE_ERROR =
-  "This project holds a Bot's own Home, which runs no scheduled tasks. Pass projectId of one of the Bot's attached projects.";
+  "This project holds a Bot's own Home, which runs only that Bot's routines. Pass that Bot's botId, or the projectId of another project.";
+
+/** A Bot's own Home runs that Bot's routines and nothing else. */
+export const isRefusedBotHomeSchedule = (projectId: ProjectId, botId: BotId | undefined) =>
+  isBotHomeProjectId(projectId) && (botId === undefined || botHomeProjectId(botId) !== projectId);
 
 export type ScheduledTaskAccess = (task: {
   readonly id: ScheduledTaskId;
@@ -1800,12 +1805,6 @@ export const layer = Layer.effect(
     const upsert: ScheduledTaskService["Service"]["upsert"] = Effect.fn(
       "ScheduledTaskService.upsert",
     )(function* (input, provenance, authorize) {
-      if (isBotHomeProjectId(input.projectId)) {
-        return yield* taskError(
-          BOT_HOME_SCHEDULE_ERROR,
-          input.id === undefined ? {} : { taskId: input.id },
-        );
-      }
       // A webhook task the policy blocks can still be edited while it is off.
       if (input.enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
         return yield* taskError(
@@ -1835,6 +1834,9 @@ export const layer = Layer.effect(
       const existingTask = yield* findTask(id);
       // An older editor can omit the Bot and send a generic destination its routine never uses.
       const requestedBot = input.bot ?? existingTask?.bot;
+      if (isRefusedBotHomeSchedule(input.projectId, requestedBot?.botId)) {
+        return yield* taskError(BOT_HOME_SCHEDULE_ERROR, { taskId: id });
+      }
       const threadMode =
         requestedBot === undefined ? resolveThreadMode(input, existingTask) : "new_thread";
       const keptThreadId =

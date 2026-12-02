@@ -58,6 +58,7 @@ import {
   ProviderRequestKind,
   type RuntimeMode,
   type ScheduledTask,
+  type ScheduledTaskId,
   type ScheduledTaskUpsertInput,
   scheduledTaskThreadMode,
   type ServerProvider,
@@ -65,7 +66,6 @@ import {
   ThreadId,
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
-  isBotHomeProjectId,
   resolveProjectProviderInstanceEnabled,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
@@ -155,6 +155,7 @@ import {
 } from "./delegatedTaskModes.ts";
 import {
   assertManagesScheduledTask,
+  isBotRoutine,
   scheduledTaskAccess,
   scheduledTaskFailure,
   assertTargetWithinLimits,
@@ -250,6 +251,7 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpDeleteScheduledTaskInput,
   ) => Effect.Effect<OrchestratorMcpDeleteScheduledTaskResult, OrchestratorMcpFailure>;
+  readonly isBotRoutine: (id: ScheduledTaskId) => Effect.Effect<boolean>;
   /** Only status reaches the agent, never this value. */
   readonly requestSecret: (
     scope: McpInvocationScope,
@@ -2576,7 +2578,7 @@ const make = Effect.gen(function* () {
         botId: input.botId,
       });
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
-      if (isBotHomeProjectId(projectId)) {
+      if (ScheduledTaskService.isRefusedBotHomeSchedule(projectId, input.botId)) {
         return yield* failure("invalid_request", ScheduledTaskService.BOT_HOME_SCHEDULE_ERROR);
       }
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
@@ -2866,6 +2868,9 @@ const make = Effect.gen(function* () {
           );
         return { scheduledTaskId: existing.id, deleted: true };
       },
+    ),
+    isBotRoutine: Effect.fn("OrchestratorMcpService.isBotRoutine")((id) =>
+      isBotRoutine(scheduledTasks, id),
     ),
     requestSecret: Effect.fn("OrchestratorMcpService.requestSecret")(function* (scope, input) {
       const { scope: threadScope, parent } = yield* loadThreadCaller(scope, "request_secret");

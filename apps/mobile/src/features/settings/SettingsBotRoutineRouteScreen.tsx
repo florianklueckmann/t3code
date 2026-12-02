@@ -8,6 +8,7 @@ import {
   botRoutineUpsertInput,
   botRoutineWatchUnavailableLabel,
   emptyBotRoutineDraft,
+  isBotHomeActive,
   type BotRoutineDraft,
 } from "@t3tools/client-runtime/bots";
 import { CommandId } from "@t3tools/contracts";
@@ -80,10 +81,7 @@ export function SettingsBotRoutineRouteScreen({
   );
   const bot = bots.data?.bots.find((entry) => entry.id === botId);
   const capabilities = detail.data?.capabilities;
-  const attached =
-    bot !== undefined &&
-    bot.archivedAt === null &&
-    bot.projects.some((project) => project.projectId === projectId && project.detachedAt === null);
+  const attached = bot !== undefined && isBotHomeActive(bot, projectId);
   const task =
     taskId === undefined ? null : scheduled.data?.tasks.find((entry) => entry.id === taskId);
   const initialDraft =
@@ -468,9 +466,8 @@ function BotRoutineForm(props: {
           />
         </SettingsSection>
         <Text className="px-2 text-sm text-foreground-muted">
-          Each run starts a task in a new work thread in this project, without approval prompts.
-          Changes allowed runs in Full access; No changes can read and report but not change
-          anything.
+          Each run starts a task in a new work thread, without approval prompts. Changes allowed
+          runs in Full access; No changes can read and report but not change anything.
         </Text>
         {error !== null ? (
           <Text className="px-2 text-sm text-danger-foreground">{error}</Text>

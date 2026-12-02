@@ -25,6 +25,7 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
   type OrchestrationV2StopReach,
+  isBotHomeProjectId,
   ProjectId,
   type RuntimeMode,
   ThreadId,
@@ -638,7 +639,10 @@ const make = Effect.gen(function* () {
       workThreadId: row.work_thread_id,
     }).pipe(Effect.asVoid);
 
-  /** The attached, unarchived context, or a reason the Bot cannot work there. */
+  /**
+   * The attached, unarchived context, or a reason the Bot cannot work there. The Bot's own Home
+   * counts while it is open: its routines run there, while `start` refuses direct tasks in it.
+   */
   const activeContext = Effect.fn("BotTaskService.activeContext")(function* (
     botId: BotId,
     projectId: ProjectId,
@@ -649,11 +653,8 @@ const make = Effect.gen(function* () {
       return { _tag: "inactive", reason: `${bot.name} is archived.` } as const;
     }
     const context = yield* store.getContext(botId, projectId);
-    if (context?.kind === "bot") {
-      return {
-        _tag: "inactive",
-        reason: `${bot.name}'s tasks and routines run in its attached projects, never in its own Home's project.`,
-      } as const;
+    if (context?.kind === "bot" && context.detached_at !== null) {
+      return { _tag: "inactive", reason: `${bot.name}'s own Home was removed.` } as const;
     }
     if (context === undefined || context.detached_at !== null) {
       return {
@@ -766,6 +767,7 @@ const make = Effect.gen(function* () {
   /**
    * Where the work thread runs: a task that may change files gets a pooled worktree on its own
    * branch, or the project folder one at a time when the project has no Git. Null while it waits.
+   * A Bot's own Home always works in its folder: a branch of that hidden repository reaches nobody.
    */
   const claimWorkspace = Effect.fn("BotTaskService.claimWorkspace")(function* (
     row: BotTaskRow,
@@ -773,12 +775,14 @@ const make = Effect.gen(function* () {
   ) {
     if (!writesFiles(row)) return { workspaceStrategy: { type: "root" } } as const;
     const branch = row.branch ?? taskBranchName(row);
-    const claim = yield* worktrees.take({
-      projectId: ProjectId.make(row.project_id),
-      workThreadId,
-      branch,
-      baseBranch: row.base_branch,
-    });
+    const claim = isBotHomeProjectId(ProjectId.make(row.project_id))
+      ? ({ _tag: "no-git" } as const)
+      : yield* worktrees.take({
+          projectId: ProjectId.make(row.project_id),
+          workThreadId,
+          branch,
+          baseBranch: row.base_branch,
+        });
     switch (claim._tag) {
       case "full":
         yield* waitFor(
@@ -1153,6 +1157,11 @@ const make = Effect.gen(function* () {
       if (existing !== undefined) return yield* toSummary(existing);
       const context = yield* activeContext(input.botId, input.projectId);
       if (context._tag === "inactive") return yield* botError(context.reason, input.botId)();
+      if (context.context.kind === "bot")
+        return yield* botError(
+          `${context.bot.name}'s tasks run in its attached projects; only its routines run in its own Home.`,
+          input.botId,
+        )();
       if (input.modelSelection !== undefined) {
         yield* requireTaskSelection(input, input.modelSelection);
       }

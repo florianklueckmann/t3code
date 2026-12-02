@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   BOT_OWN_HOME_ACCESS_OPTIONS,
   BOT_OWN_HOME_DESCRIPTION,
+  BOT_OWN_HOME_LABEL,
   BOT_OWN_HOME_REMOVE_DESCRIPTION,
   botOwnHomeReadUnavailableLabel,
 } from "@t3tools/client-runtime/bots";
@@ -20,6 +21,7 @@ import { reportBotFailure } from "../bots/reportBotFailure";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { BotContinuationSection } from "./BotContinuationSection";
 import { BotLearningSection } from "./BotLearningSection";
+import { BotRoutinesSection } from "./BotRoutinesSection";
 import { SettingsSection } from "./components/SettingsSection";
 import { SelectRow } from "./components/SettingsFormRows";
 
@@ -167,6 +169,18 @@ export function BotOwnHomeSection(props: {
           </Pressable>
         )}
       </SettingsSection>
+      {open &&
+      bot.archivedAt === null &&
+      config?.environment.capabilities.botHomeRoutines === true ? (
+        <BotRoutinesSection
+          environmentId={environmentId}
+          botId={botId}
+          projectId={home.projectId}
+          projectTitle={BOT_OWN_HOME_LABEL}
+          timeZone={config.environment.timeZone}
+          disabled={props.disabled}
+        />
+      ) : null}
       {open && config?.environment.capabilities.botContinuation === true ? (
         <BotContinuationSection
           environmentId={environmentId}

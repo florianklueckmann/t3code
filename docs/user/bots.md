@@ -94,8 +94,8 @@ unfinished tasks, tasks it started that ended in the past day, and results from 
 **Access** decides what the Home itself may do:
 
 - **Read**, the default, lets it read the attached projects and its tasks’ work threads, and change things
-  only by starting or cancelling tasks, saving its working notes and recording
-  what it learned. This is enforced like [No changes](#tasks-and-routines), so it
+  only by starting or cancelling tasks, managing its routines, saving its working
+  notes and recording what it learned. This is enforced like [No changes](#tasks-and-routines), so it
   works only with a Codex or Claude model on a macOS server. On Codex it can read
   the whole disk, not only the attached projects. Elsewhere, and on Pi, its
   turns are refused until you switch it to Full; settings say why.
@@ -104,11 +104,20 @@ unfinished tasks, tasks it started that ended in the past day, and results from 
 As with a project Home, a Home whose conversation runs in a supervised
 permission mode cannot start tasks; switch the conversation to Full access.
 
-Its working notes and learning sit under **Own Home** in settings. Maintenance,
-the Daily Home check, routines, guidance and preferred sources are not
-available for it. **Remove Home** archives its conversation and cancels the
-tasks it started; **Reopen Home** brings back the conversation with its
-history.
+Routines that belong to the Bot rather than to a project, such as a morning
+briefing or a watch for new ideas, can run in the own Home, even when the Bot has
+no attached project. Ask the Bot in its own Home, or choose **Add routine** under
+**Own Home** in settings. Each run uses the Bot's instructions, works in the
+Home's own folder and reports in the Home; **No changes** and
+**Changes allowed** work as for any routine, and a Home with **Read** access can
+still set up routines. A routine about one project's files belongs to that
+project instead.
+
+Its routines, recent runs, working notes and learning sit under **Own Home** in
+settings. Maintenance, the Daily Home check, guidance and preferred sources are
+not available for it. **Remove Home** archives its conversation, cancels the
+tasks it started and pauses its routines; **Reopen Home** brings back the
+conversation with its history, and you resume the routines yourself.
 
 ## Project guidance and preferred sources
 
@@ -267,7 +276,8 @@ when the default branch was never fetched from it: the task does not guess a
 local branch instead.
 
 A **routine** runs a task on a schedule. In **Settings → Bots**, edit
-the Bot and choose **Add routine** under the project. Describe what the Bot should do,
+the Bot and choose **Add routine** under the project, or under
+[Own Home](#the-bots-own-home). Describe what the Bot should do,
 then pick a timing:
 
 - **Before an event**: give the event's date and time and how long before it

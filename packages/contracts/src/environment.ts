@@ -250,6 +250,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   botAppearance: Schema.optionalKey(Schema.Boolean),
   /** Server runs Bot tasks and routines (`bots.*Task*`, scheduled tasks with a `bot` target). */
   botRoutines: Schema.optionalKey(Schema.Boolean),
+  /** Server runs a Bot's routines in its own Home; older servers refuse that destination. */
+  botHomeRoutines: Schema.optionalKey(Schema.Boolean),
   /** Server reads a Bot task's saved final result on demand. */
   botTaskResults: Schema.optionalKey(Schema.Boolean),
   botContinuation: Schema.optionalKey(Schema.Boolean),

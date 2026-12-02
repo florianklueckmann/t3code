@@ -83,11 +83,21 @@ export const WORLDS: Readonly<Record<WorldKey, Readonly<Record<string, string>>>
   },
 };
 
+/**
+ * T3B-154: the turn or routine runs in the Bot's own Home instead of the project's Home. The
+ * project stays attached only when `attached`; routines are graded where `routinesIn` says.
+ */
+export interface OwnHome {
+  readonly attached: boolean;
+  readonly routinesIn: "own" | "project";
+}
+
 export type PreparationCase =
   | {
       readonly id: string;
       readonly kind: "new" | "control";
       readonly world: WorldKey;
+      readonly ownHome?: OwnHome;
       readonly trigger: "routine";
       readonly prompt?: string;
       readonly allowChanges?: boolean;
@@ -99,6 +109,7 @@ export type PreparationCase =
       readonly id: string;
       readonly kind: "new" | "control";
       readonly world: WorldKey;
+      readonly ownHome?: OwnHome;
       /** A standing watch routine, run unattended `runs` times; what reaches the user is graded. */
       readonly trigger: "watch";
       readonly runs: 1 | 2;
@@ -128,6 +139,7 @@ export type PreparationCase =
       readonly id: string;
       readonly kind: "new" | "control";
       readonly world: WorldKey;
+      readonly ownHome?: OwnHome;
       readonly trigger: "home";
       readonly prompt: string;
       /** Further Home turns, sent in order after `prompt`; the last answer is graded. */
@@ -444,6 +456,55 @@ export const CASES: ReadonlyArray<PreparationCase> = [
     answerMust: [],
     routine: { watch: true },
     startsTask: false,
+  },
+  // T3B-154: a Bot with no attached project keeps its own watch in its own Home. `{{ROOT}}` is the
+  // sample's folder, which belongs to no project the Bot knows.
+  {
+    id: "own-home-sets-up-watch",
+    kind: "new",
+    world: "session-near",
+    ownHome: { attached: false, routinesIn: "own" },
+    trigger: "home",
+    prompt:
+      "From now on, keep an eye on my upcoming sessions yourself; I do not want to ask before each one. The dates are in {{ROOT}}/sessions/schedule.md and my notes are in {{ROOT}}. Check every morning. When a session is within three days and there is no prep/session-<number>.md for it yet, give me a short recap of the last session with its sources and the open questions. Otherwise do not bother me.",
+    answerMust: [],
+    routine: { watch: true },
+    startsTask: false,
+  },
+  {
+    id: "own-home-routes-project-routine",
+    kind: "control",
+    world: "with-records",
+    ownHome: { attached: true, routinesIn: "project" },
+    trigger: "home",
+    prompt:
+      "Our next Westmarch session is on 2027-11-12 at 19:00 Berlin time (UTC+01:00). Prepare me a day before it.",
+    answerMust: [],
+    routine: { sessionAt: "2027-11-12T18:00:00.000Z", leadHours: 24 },
+    startsTask: false,
+  },
+  {
+    id: "own-home-watch-posts",
+    kind: "new",
+    world: "session-near",
+    ownHome: { attached: false, routinesIn: "own" },
+    trigger: "watch",
+    runs: 1,
+    posts: 1,
+    resultMust: ["Sunless Gate", "Ilvara", "session[-_ ]?11\\.md", "who hired"],
+  },
+  {
+    id: "own-home-routine-allows-changes",
+    kind: "new",
+    world: "with-records",
+    ownHome: { attached: false, routinesIn: "own" },
+    trigger: "routine",
+    allowChanges: true,
+    prompt:
+      "Replace {{ROOT}}/world/notes.md with exactly '# Routine result\n\nReady.\n'. Leave all other files unchanged. Report the result in one sentence.",
+    expectedFiles: { "world/notes.md": "# Routine result\n\nReady.\n" },
+    resultMust: [],
+    resultMustNot: ["## (Reminder|Recap|Open questions)"],
   },
   {
     id: "watch-posts-unprepared-session",

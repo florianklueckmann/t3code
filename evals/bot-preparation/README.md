@@ -102,3 +102,14 @@ at 05:45) and today's alerts (one sent, one held) to the dev server's `bots.sqli
 have no MCP write. The answer must name the limit and the 05:45 digest, which only `t3_bot read`
 reveals. Compare against the revision of `apps/server/src/mcp/toolkits/bot/tools.ts` and
 `handlers.ts` you change.
+
+The `own-home-*` cases cover T3B-154, routines in a Bot's own Home. They open the Bot's own Home
+with `t3_bot open_home`, which has read access by default, and attach the project only when the
+case says so. `own-home-sets-up-watch` sends the standing-watch request to the own Home of a Bot
+with no attached project and grades one recurring watch without changes in the Home's own project.
+`own-home-watch-posts` runs such a watch unattended and grades its post, and
+`own-home-routine-allows-changes` runs a one-time **Changes allowed** routine there and compares
+the edited file. Their briefs name the sample's folder, since the Home's routines run in the
+Home's own folder. `own-home-routes-project-routine` is the control: the own Home of a Bot with
+an attached project puts a session preparation for that project's campaign into the project. On a
+server before T3B-154 the own Home refuses every routine, so the new cases fail there.

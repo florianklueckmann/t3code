@@ -373,6 +373,16 @@ export const assertManagesScheduledTask = Effect.fn("mcp.assertManagesScheduledT
   });
 });
 
+/** Whether the scheduled task is a Bot routine; an unreadable one counts as not. */
+export const isBotRoutine = (
+  scheduledTasks: ScheduledTaskService.ScheduledTaskService["Service"],
+  id: ScheduledTaskId,
+) =>
+  scheduledTasks.list().pipe(
+    Effect.map(({ tasks }) => tasks.some((task) => task.id === id && task.bot !== undefined)),
+    Effect.orElseSucceed(() => false),
+  );
+
 export const scheduledTaskAccess =
   (
     services: ScheduledTaskOwners,

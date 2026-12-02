@@ -40,6 +40,7 @@ import {
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
+  isBotHomeProjectId,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
@@ -955,7 +956,11 @@ function ScheduledTaskRow({
                   onClick={() =>
                     void navigate({
                       to: "/settings/bots",
-                      search: { machine: environmentId, bot: routineBotId, section: "projects" },
+                      search: {
+                        machine: environmentId,
+                        bot: routineBotId,
+                        section: isBotHomeProjectId(task.projectId) ? "home" : "projects",
+                      },
                     })
                   }
                 >

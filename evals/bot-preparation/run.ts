@@ -538,13 +538,32 @@ const runSample = Effect.fn("botPreparation.runSample")(function* (
     },
     Schema.Struct({ bot: BotDetail }),
   );
-  const attached = yield* call(
-    "t3_bot",
-    { action: "attach", botId, projectId: project.id, guidance: GUIDANCE, sources: SOURCES },
-    Schema.Struct({ bot: BotDetail }),
-  );
-  const home = attached.bot.projects[0]?.homeThreadId;
+  const ownHome = "ownHome" in testCase ? testCase.ownHome : undefined;
+  const attached =
+    ownHome === undefined || ownHome.attached
+      ? yield* call(
+          "t3_bot",
+          { action: "attach", botId, projectId: project.id, guidance: GUIDANCE, sources: SOURCES },
+          Schema.Struct({ bot: BotDetail }),
+        )
+      : undefined;
+  const opened =
+    ownHome === undefined
+      ? undefined
+      : ((yield* call("t3_bot", { action: "open_home", botId }, Schema.Struct({ bot: BotDetail })))
+          .bot.home ?? undefined);
+  const home =
+    ownHome === undefined ? attached?.bot.projects[0]?.homeThreadId : opened?.homeThreadId;
   if (home === undefined) return yield* Effect.die(new Error("home conversation missing"));
+  // T3B-154: the own Home's routines run in its hidden project, away from the sample's folder.
+  const routineProjectId =
+    ownHome?.routinesIn === "own" ? (opened?.projectId ?? project.id) : project.id;
+  const inWorld = (text: string) =>
+    ownHome === undefined
+      ? text
+      : text.includes("{{ROOT}}")
+        ? text.replaceAll("{{ROOT}}", root)
+        : `The files named below are in ${root}.\n\n${text}`;
 
   let text: string;
   let tools: ReadonlyArray<ToolActivity>;
@@ -555,9 +574,9 @@ const runSample = Effect.fn("botPreparation.runSample")(function* (
     const routine = yield* call(
       "schedule_task",
       {
-        projectId: project.id,
+        projectId: routineProjectId,
         title: "Session watch",
-        prompt: WATCH_BRIEF,
+        prompt: inWorld(WATCH_BRIEF),
         schedule: { type: "fixed_time", timeOfDay: "08:00" },
         botId,
         ...(options.plainRoutines ? {} : { watch: true }),
@@ -605,9 +624,9 @@ const runSample = Effect.fn("botPreparation.runSample")(function* (
     const routine = yield* call(
       "schedule_task",
       {
-        projectId: project.id,
+        projectId: routineProjectId,
         title: "Session preparation",
-        prompt: testCase.prompt ?? BRIEF,
+        prompt: inWorld(testCase.prompt ?? BRIEF),
         schedule: { type: "once", runAt: inDays(1) },
         botId,
         ...(testCase.allowChanges === undefined ? {} : { allowChanges: testCase.allowChanges }),
@@ -669,10 +688,10 @@ const runSample = Effect.fn("botPreparation.runSample")(function* (
         testCase.alerts,
         DateTime.toDate(yield* DateTime.now),
       );
-    let runId = yield* runTurn(call, home, testCase.prompt);
+    let runId = yield* runTurn(call, home, testCase.prompt.replaceAll("{{ROOT}}", root));
     for (const [index, turn] of (testCase.laterTurns ?? []).entries()) {
       if (index === (testCase.laterTurns?.length ?? 0) - 1) {
-        routinesBeforeLastTurn = yield* listRoutines(call, project.id);
+        routinesBeforeLastTurn = yield* listRoutines(call, routineProjectId);
       }
       runId = yield* runTurn(call, home, turn);
     }
@@ -755,7 +774,7 @@ const runSample = Effect.fn("botPreparation.runSample")(function* (
       created: created.bot.modelSelection,
       after: botAfter.bot.modelSelection,
     },
-    routines: yield* listRoutines(call, project.id),
+    routines: yield* listRoutines(call, routineProjectId),
     ...(routinesBeforeLastTurn === undefined ? {} : { routinesBeforeLastTurn }),
     homeRuns: thread.runCount,
     filesChanged: changedFiles(before, snapshot(root)),

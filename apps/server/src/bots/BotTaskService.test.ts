@@ -1568,15 +1568,10 @@ it.effect(
           const projectHome = yield* attachBot(services);
           yield* services.bots.attachProject({ botId, projectId: atlas });
           const home = (yield* services.bots.openHome({ botId })).home ?? assert.fail("no Home");
-          for (const refused of [
-            Effect.asVoid(
-              services.tasks.start({ botId, projectId: home.projectId, prompt: "Distribute." }),
-            ),
-            Effect.asVoid(services.tasks.requireRunnable({ botId, projectId: home.projectId })),
-          ]) {
-            const error = yield* Effect.flip(refused);
-            assert.include(error.message, "never in its own Home's project");
-          }
+          const refused = yield* services.tasks
+            .start({ botId, projectId: home.projectId, prompt: "Distribute." })
+            .pipe(Effect.flip);
+          assert.include(refused.message, "only its routines run in its own Home");
 
           // The project's Home decides how its tasks run, not the Home that asked.
           yield* world.update(projectHome, { runtimeMode: "approval-required" });
@@ -3381,6 +3376,92 @@ it.effect("detach and archive pause routines and stop their work until resumed",
       }),
     );
   }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect(
+  "the Bot's own Home runs its routines without an attached project; removing it pauses them",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(START);
+      const world = yield* makeThreadWorld;
+      yield* withServices(world, (services) =>
+        Effect.gen(function* () {
+          yield* services.bots.create({
+            botId,
+            name: "Campaign Companion",
+            instructions: "Help prepare the campaign.",
+            modelSelection: codex,
+            learningPolicy: "after_adoption",
+          });
+          const home = (yield* services.bots.openHome({ botId })).home ?? assert.fail("no Home");
+          const atHome = (
+            commandId: string,
+            schedule: ScheduledTaskUpsertInput["schedule"],
+            bot: Omit<NonNullable<ScheduledTaskUpsertInput["bot"]>, "botId">,
+          ) => ({
+            ...routineInput(schedule),
+            commandId: CommandId.make(commandId),
+            projectId: home.projectId,
+            bot: { botId, ...bot },
+          });
+          // Only this Bot's routines run in its Home's project.
+          for (const input of [
+            { ...atHome("plain", { type: "interval", everyMs: HOUR }, {}), bot: undefined },
+            {
+              ...atHome("other", { type: "interval", everyMs: HOUR }, {}),
+              bot: { botId: BotId.make("other-companion") },
+            },
+          ]) {
+            const error = yield* services.routines.upsert(input).pipe(Effect.flip);
+            assert.include(error.message, "runs only that Bot's routines");
+          }
+
+          const { task: watch } = yield* services.routines.upsert(
+            atHome("watch", { type: "fixed_time", timeOfDay: "08:00" }, { watch: true }),
+          );
+          const watchRun = yield* services.routines.runNow({ id: watch.id });
+          const watchThread = watchRun.threadId ?? assert.fail("no work thread");
+          assert.equal((yield* Ref.get(world.threads)).get(watchThread)?.projectId, home.projectId);
+          assert.equal(yield* workspaceOf(world, watchThread), "root");
+          assert.equal(yield* services.constraint.forThread(watchThread), "no-changes");
+          const [watchTask = assert.fail("no watch task")] = (yield* services.tasks.list({
+            botId,
+            workThreadId: watchThread,
+          })).tasks;
+          assert.equal(watchTask.homeThreadId, home.homeThreadId);
+          const context = yield* services.turnContext.forThread(watchThread);
+          assert.equal(context._tag, "active");
+          if (context._tag === "active") {
+            assert.include(context.instructions, "Help prepare the campaign.");
+            assert.include(context.instructions, "your own Home, which belongs to no project");
+          }
+          // Its result stays a card, as in a project Home: no message starts a Home turn.
+          yield* finishRun(world, watchThread, DONE_RESULT);
+          yield* services.tasks.reconcile;
+          yield* services.updates.deliverOwed;
+          assert.equal((yield* services.tasks.get(watchTask.id)).status, "completed");
+          assert.lengthOf(yield* world.commandsMatching("send bot-task-update:"), 0);
+
+          // A one-time routine may change files, in the Home's folder rather than a worktree.
+          const { task: once } = yield* services.routines.upsert(
+            atHome("once", { type: "once", runAt: iso(START + HOUR) }, { allowChanges: true }),
+          );
+          const onceRun = yield* services.routines.runNow({ id: once.id });
+          const onceThread = onceRun.threadId ?? assert.fail("no work thread");
+          assert.equal(yield* workspaceOf(world, onceThread), "root");
+          assert.equal(yield* services.constraint.forThread(onceThread), "standard");
+          yield* world.update(onceThread, { status: "running" });
+
+          yield* services.bots.removeHome({ botId });
+          assert.isTrue((yield* services.routines.list()).tasks.every((task) => !task.enabled));
+          assert.lengthOf(yield* world.commandsMatching(`thread.stop ${onceThread}`), 1);
+          const resumed = yield* services.routines
+            .setEnabled({ id: watch.id, enabled: true })
+            .pipe(Effect.flip);
+          assert.include(resumed.message, "own Home was removed");
+        }),
+      );
+    }).pipe(Effect.provide(layerDatabase)),
 );
 
 it.effect("keeps a routine's Bot when an editor saves it without one", () =>

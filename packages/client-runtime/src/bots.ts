@@ -101,7 +101,7 @@ export const BOT_EDITOR_SECTIONS = [
   {
     id: "home",
     title: "Own Home",
-    searchTerms: ["bot home", "distribute", "read access", "full access"],
+    searchTerms: ["bot home", "distribute", "read access", "full access", "routines"],
   },
   {
     id: "projects",
@@ -178,14 +178,14 @@ export function botOwnHomeReadUnavailableLabel(input: {
 }
 
 export const BOT_OWN_HOME_DESCRIPTION =
-  "A Home above the Bot's projects. Bring it work without choosing a project: it asks when something is unclear, then starts a task in each project the work belongs to and reports the results here one by one. It does not do the work itself.";
+  "A Home above the Bot's projects. Bring it work without choosing a project: it asks when something is unclear, then starts a task in each project the work belongs to and reports the results here one by one. It does not do the work itself. Routines that belong to no project, such as a briefing or a watch, run here too.";
 
 export const BOT_OWN_HOME_ACCESS_OPTIONS = [
   {
     value: "read",
     label: "Read",
     description:
-      "It can read the attached projects and changes things only by starting tasks. On Codex it can read the whole disk.",
+      "It can read the attached projects and changes things only through tasks and its routines. On Codex it can read the whole disk.",
   },
   {
     value: "full",
@@ -199,7 +199,7 @@ export const BOT_OWN_HOME_ACCESS_OPTIONS = [
 }>;
 
 export const BOT_OWN_HOME_REMOVE_DESCRIPTION =
-  "Removing it archives its conversation and cancels the tasks it started. Opening it again restores the conversation.";
+  "Removing it archives its conversation, cancels the tasks it started and pauses its routines. Opening it again restores the conversation; resume the routines yourself.";
 /**
  * Why a Bot's model can't use a feature, or null when it can. Servers without `capabilities` run
  * Bots on Codex, where everything is available; unknown reasons from newer servers stay readable.
@@ -840,7 +840,10 @@ export function withoutRemovedBotProjects<Project extends { readonly projectId: 
   return kept.length === botProjects.length ? botProjects : kept;
 }
 
-/** The project a task card names: its live title, else the one the server kept after removal. */
+/**
+ * The project a task card names: its live title, else the one the server kept after removal. A
+ * routine of the Bot's own Home runs in its hidden project, which no project list holds.
+ */
 export function botTaskProjectTitle(
   environmentId: string,
   task: Pick<BotTaskSummary, "projectId" | "projectTitle">,
@@ -850,6 +853,7 @@ export function botTaskProjectTitle(
     readonly title: string;
   }>,
 ): string {
+  if (isBotHomeProjectId(task.projectId)) return BOT_OWN_HOME_LABEL;
   return (
     projects.find(
       (project) => project.environmentId === environmentId && project.id === task.projectId,

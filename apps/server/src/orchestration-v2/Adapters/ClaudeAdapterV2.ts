@@ -3035,7 +3035,6 @@ function claudeSealedToolAllowed(
 }
 
 const CLAUDE_T3_MCP_TOOL_PREFIX = "mcp__t3-code__";
-const CLAUDE_T3_BOT_TOOL = `${CLAUDE_T3_MCP_TOOL_PREFIX}t3_bot`;
 
 /**
  * As on Codex, a No changes load calls another server's tool only when that server marks it
@@ -4534,7 +4533,12 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
     return {
       permissionMode: "dontAsk",
       tools: CLAUDE_SEALED_TOOLS,
-      allowedTools: [...CLAUDE_SEALED_TOOLS, CLAUDE_T3_BOT_TOOL, "mcp__t3-code__t3_thread_read"],
+      allowedTools: [
+        ...CLAUDE_SEALED_TOOLS,
+        ...McpInvocationContext.READ_HOME_T3_TOOLS.map(
+          (tool) => `${CLAUDE_T3_MCP_TOOL_PREFIX}${tool}`,
+        ),
+      ],
       installPermissionCallback: false,
     };
   // No built-in tool at all: no shell, files, web, subagents or skills.

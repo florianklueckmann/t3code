@@ -2145,6 +2145,9 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
             ...ClaudeAdapterV2.CLAUDE_SEALED_TOOLS,
             "mcp__t3-code__t3_bot",
             "mcp__t3-code__t3_thread_read",
+            "mcp__t3-code__schedule_task",
+            "mcp__t3-code__delete_scheduled_task",
+            "mcp__t3-code__run_scheduled_task_now",
             ...ClaudeAdapterV2.CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS,
           ]);
           // Not a Home seal: T3 Code's server offers its whole toolset and refuses the writes itself.
