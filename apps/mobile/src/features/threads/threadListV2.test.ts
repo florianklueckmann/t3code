@@ -20,6 +20,7 @@ import {
   resolveSnoozePresets,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
+  BotId,
   CommandId,
   EnvironmentId,
   MessageId,
@@ -633,6 +634,47 @@ describe("buildThreadListV2Items", () => {
     expect(layout.items.map((item) => item.snoozed)).toEqual([false, true, true, false]);
     expect(layout.snoozedShelfHeaderIndex).toBe(1);
     expect(layout.snoozedCount).toBe(2);
+  });
+
+  it("lists the focused Bot's open threads first and leaves its other threads in their shelves", () => {
+    const botId = BotId.make("bot-1");
+    const layout = buildThreadListV2Items({
+      threads: [
+        makeThread({ id: ThreadId.make("other"), title: "Other", activeOrderKey: "a0" }),
+        makeThread({
+          id: ThreadId.make("bot-open"),
+          title: "Bot open",
+          botId,
+          activeOrderKey: "a1",
+        }),
+        makeThread({
+          id: ThreadId.make("bot-settled"),
+          title: "Bot settled",
+          botId,
+          settledOverride: "settled",
+          settledAt: NOW,
+        }),
+        makeThread({
+          id: ThreadId.make("bot-snoozed"),
+          title: "Bot snoozed",
+          botId,
+          snoozedUntil: "2026-06-03T09:00:00.000Z",
+          snoozedAt: "2026-06-01T12:00:00.000Z",
+        }),
+      ],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      snoozedShelfExpanded: true,
+      botFocus: { environmentId, botId },
+    });
+
+    expect(layout.items.map((item) => item.thread.id)).toEqual([
+      "bot-open",
+      "other",
+      "bot-snoozed",
+      "bot-settled",
+    ]);
   });
 
   it("keeps the selected thread on a collapsed shelf", () => {

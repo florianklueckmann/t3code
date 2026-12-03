@@ -7,9 +7,12 @@ import {
   botMaintenanceRunLabel,
   botMaintenanceStatusLabel,
   canToggleBotMaintenance,
+  botFocusThreadsFirst,
+  isBotFocusHomeProject,
 } from "./bots.ts";
 import {
   BotId,
+  EnvironmentId,
   botHomeProjectId,
   type BotLearningEntry,
   BotLearningEntryId,
@@ -1155,4 +1158,53 @@ it("keeps notification results scoped to their task, project and work thread", (
   expect(botTaskResultMatchesThread(task, { ...thread, threadId: ThreadId.make("other") })).toBe(
     false,
   );
+});
+
+describe("Bot focus", () => {
+  const focus = { environmentId: EnvironmentId.make("env-a"), botId: BotId.make("bot-1") };
+  const thread = (id: string, environmentId: string, botId?: string) => ({
+    id,
+    environmentId,
+    ...(botId === undefined ? {} : { botId }),
+  });
+
+  it("moves the focused Bot's threads first and keeps both parts in order", () => {
+    const threads = [
+      thread("a", "env-a"),
+      thread("b", "env-a", "bot-1"),
+      thread("c", "env-a", "bot-2"),
+      thread("d", "env-b", "bot-1"),
+      thread("e", "env-a", "bot-1"),
+    ];
+
+    expect(botFocusThreadsFirst(threads, focus).map((entry) => entry.id)).toEqual([
+      "b",
+      "e",
+      "a",
+      "c",
+      "d",
+    ]);
+  });
+
+  it("keeps the list itself when no thread moves", () => {
+    const unfocused = [thread("a", "env-a"), thread("b", "env-a", "bot-1")];
+    const alreadyFirst = [thread("a", "env-a", "bot-1"), thread("b", "env-a")];
+
+    expect(botFocusThreadsFirst(unfocused, null)).toBe(unfocused);
+    expect(botFocusThreadsFirst(alreadyFirst, focus)).toEqual(alreadyFirst);
+    expect(botFocusThreadsFirst([thread("a", "env-a")], focus)).toEqual([thread("a", "env-a")]);
+  });
+
+  it("recognizes only the focused Bot's own Home in its environment", () => {
+    const projectId = botHomeProjectId(focus.botId);
+
+    expect(isBotFocusHomeProject(focus, { environmentId: "env-a", projectId })).toBe(true);
+    expect(isBotFocusHomeProject(focus, { environmentId: "env-b", projectId })).toBe(false);
+    expect(
+      isBotFocusHomeProject(focus, {
+        environmentId: "env-a",
+        projectId: botHomeProjectId(BotId.make("bot-2")),
+      }),
+    ).toBe(false);
+  });
 });

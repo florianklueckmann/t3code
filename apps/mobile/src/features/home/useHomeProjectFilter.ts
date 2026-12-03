@@ -1,3 +1,4 @@
+import { isBotFocusHomeProject } from "@t3tools/client-runtime/bots";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import type {
   EnvironmentProject,
@@ -8,6 +9,7 @@ import { useEffect, useMemo, useRef } from "react";
 
 import { useHomeAreaFilter } from "./use-new-project-area";
 import { useConnectedBots } from "../bots/bots-across-environments";
+import { useThreadListBotFocus } from "../bots/useThreadListBotFocus";
 import { useThreadListNow } from "../threads/use-thread-list-now";
 import { botHomeFolders } from "./bot-home-folders";
 import { opensOutsideHomeArea, resolveHomeAreaDot } from "./home-area-filter";
@@ -57,6 +59,7 @@ export function useHomeProjectFilter(input: {
     [projectScopes, selectedArea],
   );
   const bots = useConnectedBots();
+  const { focus: botFocus } = useThreadListBotFocus();
   // A Bot's conversations without a project live in its hidden own-Home project, which the
   // filter lists after the projects, named after the Bot.
   const folders = botHomeFolders({
@@ -75,10 +78,18 @@ export function useHomeProjectFilter(input: {
       ? null
       : [{ environmentId: folderEnvironmentId, projectId: folderProjectId }];
   const { areas, noArea } = homeAreaFilterOptions(projectScopes);
+  // The focused Bot's folder leads the projects, as it leads the web sidebar's folders.
+  const focusedFolder =
+    botFocus === null
+      ? undefined
+      : folders.find((candidate) => isBotFocusHomeProject(botFocus, candidate));
   const menu: HomeProjectFilterMenu = {
     areas,
     noArea,
     projects: [
+      ...(focusedFolder === undefined
+        ? []
+        : [{ key: focusedFolder.key, label: focusedFolder.title }]),
       ...pickableProjectGroups(
         sortHomeProjectScopes({
           scopes: projectScopes,
@@ -87,7 +98,9 @@ export function useHomeProjectFilter(input: {
           projectSortOrder: "updated_at",
         }),
       ).map((scope) => ({ key: scope.key, label: scope.title })),
-      ...folders.map((candidate) => ({ key: candidate.key, label: candidate.title })),
+      ...folders.flatMap((candidate) =>
+        candidate === focusedFolder ? [] : [{ key: candidate.key, label: candidate.title }],
+      ),
     ],
     selected:
       areaFilter !== null

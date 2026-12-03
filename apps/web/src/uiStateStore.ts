@@ -2,6 +2,7 @@ import { Debouncer } from "@tanstack/react-pacer";
 import { PullRequestMergeMethod } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
+import { BotFocus } from "@t3tools/client-runtime/bots";
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
 
 export const PERSISTED_STATE_KEY = "t3code:ui-state:v1";
@@ -29,6 +30,7 @@ export interface PersistedUiState {
   sidebarProjectScopeKey?: string | null;
   sidebarProjectScopeKeys?: string[];
   sidebarAreaScope?: { readonly area?: unknown } | null;
+  sidebarBotFocus?: unknown;
   pullRequestMergeMethod?: string;
 }
 
@@ -43,6 +45,8 @@ export interface UiProjectState {
   sidebarProjectScopeKeys: string[];
   // Exclusive with sidebarProjectScopeKeys: setting one clears the other.
   sidebarAreaScope: SidebarAreaScope | null;
+  /** Only a click in the Bot bar sets it, so navigating never reorders the list. */
+  sidebarBotFocus: BotFocus | null;
 }
 
 export interface UiThreadState {
@@ -65,6 +69,7 @@ const initialState: UiState = {
   projectOrder: [],
   sidebarProjectScopeKeys: [],
   sidebarAreaScope: null,
+  sidebarBotFocus: null,
   threadLastVisitedAtById: {},
   defaultAdvertisedEndpointKey: null,
   pullRequestMergeMethod: "merge",
@@ -111,6 +116,7 @@ function sanitizeOptionalKey(value: unknown): string | null {
 }
 
 const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
+const isBotFocus = Schema.is(BotFocus);
 
 function sanitizeTimestampRecord(value: unknown): Record<string, string> {
   if (!value || typeof value !== "object") {
@@ -160,6 +166,7 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
       parsed.sidebarProjectScopeKeys ?? [parsed.sidebarProjectScopeKey],
     ),
     sidebarAreaScope: sanitizeAreaScope(parsed.sidebarAreaScope),
+    sidebarBotFocus: isBotFocus(parsed.sidebarBotFocus) ? parsed.sidebarBotFocus : null,
     pullRequestMergeMethod: isPullRequestMergeMethod(parsed.pullRequestMergeMethod)
       ? parsed.pullRequestMergeMethod
       : initialState.pullRequestMergeMethod,
@@ -202,6 +209,7 @@ export function persistState(state: UiState): void {
         defaultAdvertisedEndpointKey: state.defaultAdvertisedEndpointKey,
         sidebarProjectScopeKeys: state.sidebarProjectScopeKeys,
         sidebarAreaScope: state.sidebarAreaScope,
+        sidebarBotFocus: state.sidebarBotFocus,
         // Older clients read only this field.
         sidebarProjectScopeKey:
           state.sidebarProjectScopeKeys.length === 1
@@ -392,6 +400,7 @@ interface UiStateStore extends UiState {
   setDefaultAdvertisedEndpointKey: (key: string | null) => void;
   setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
   setSidebarAreaScope: (scope: SidebarAreaScope) => void;
+  setSidebarBotFocus: (focus: BotFocus | null) => void;
   setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
   setProjectExpanded: (projectIds: string | readonly string[], expanded: boolean) => void;
   reorderProjects: (
@@ -412,6 +421,13 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
   setSidebarProjectScopeKeys: (projectKeys) =>
     set((state) => setSidebarProjectScopeKeys(state, projectKeys)),
   setSidebarAreaScope: (scope) => set((state) => setSidebarAreaScope(state, scope)),
+  setSidebarBotFocus: (focus) =>
+    set((state) =>
+      state.sidebarBotFocus?.environmentId === focus?.environmentId &&
+      state.sidebarBotFocus?.botId === focus?.botId
+        ? state
+        : { ...state, sidebarBotFocus: focus },
+    ),
   setPullRequestMergeMethod: (method) => set((state) => setPullRequestMergeMethod(state, method)),
   setProjectExpanded: (projectIds, expanded) =>
     set((state) => setProjectExpanded(state, projectIds, expanded)),
