@@ -558,7 +558,7 @@ still waiting. An early check that fails still counts. It only works while the
 Daily Home check is on and starts with work that finishes after you turn it on.
 
 The Bot gets its current learning at the start of each turn, not its whole
-history: at most 40 entries or 8,000 characters, your instructions first and
+history: at most 40 entries or 16,000 characters, your instructions first and
 then the newest. A lesson you bring up again counts as new from that day, so
 what you keep needing stays in context; Maintenance notices this in what you
 wrote to the Bot. Each project's **Learning** section previews the next turn

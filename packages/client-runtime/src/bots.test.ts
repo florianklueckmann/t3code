@@ -972,7 +972,7 @@ describe("bot learning", () => {
       projectA,
     );
     expect(view?.summary).toBe(
-      "Next turn here: 2 of 4 entries in context · 1,234 of 8,000 characters",
+      "Next turn here: 2 of 4 entries in context · 1,234 of 16,000 characters",
     );
     expect(entries.map((entry) => view?.markerOf(entry))).toEqual([
       "In context",

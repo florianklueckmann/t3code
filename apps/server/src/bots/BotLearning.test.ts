@@ -63,7 +63,8 @@ const many = (count: number, options: Parameters<typeof row>[2] = {}) =>
 // "- [e01 r1; preference] " precedes the text of a project's correction.
 const PREFIX = 23;
 const sized = (lineLength: number) => "x".repeat(lineLength - PREFIX);
-const perLine = BOT_TURN_LEARNING_LIMITS.chars / 8;
+const perLine = 1_000;
+const fullBudget = many(16, { text: sized(perLine) });
 
 it.each([
   {
@@ -74,20 +75,23 @@ it.each([
   },
   {
     name: "includes an entry that reaches the character budget exactly",
-    rows: many(8, { text: sized(perLine) }),
-    selected: ["e08", "e07", "e06", "e05", "e04", "e03", "e02", "e01"],
-    eligible: 8,
-    chars: BOT_TURN_LEARNING_LIMITS.chars,
+    rows: fullBudget,
+    selected: fullBudget.map((each) => each.entry_id).toReversed(),
+    eligible: 16,
+    chars: 16_000,
   },
   {
     name: "leaves out an entry one character over the budget, and everything older",
     rows: [
       row("e00", 0, { text: "Short." }),
-      ...many(7, { text: sized(perLine) }),
-      row("e08", 8, { text: sized(perLine + 1) }),
+      ...fullBudget.slice(0, -1),
+      row("e16", 16, { text: sized(perLine + 1) }),
     ],
-    selected: ["e08", "e07", "e06", "e05", "e04", "e03", "e02"],
-    eligible: 9,
+    selected: fullBudget
+      .slice(1)
+      .map((each) => each.entry_id)
+      .toReversed(),
+    eligible: 17,
     chars: BOT_TURN_LEARNING_LIMITS.chars - perLine + 1,
   },
   {
@@ -105,11 +109,17 @@ it.each([
   {
     name: "puts standing instructions first when the budget runs out",
     rows: [
-      ...many(8, { text: sized(perLine) }),
+      ...fullBudget,
       row("instruction", 0, { origin: "instruction", text: "Give dates in Dale Reckoning." }),
     ],
-    selected: ["instruction", "e08", "e07", "e06", "e05", "e04", "e03", "e02"],
-    eligible: 9,
+    selected: [
+      "instruction",
+      ...fullBudget
+        .slice(1)
+        .map((each) => each.entry_id)
+        .toReversed(),
+    ],
+    eligible: 17,
   },
   {
     name: "counts entries for all projects but never another project's",

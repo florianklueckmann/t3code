@@ -161,7 +161,7 @@ export const BotLearningRevisionRef = Schema.Struct({
 export type BotLearningRevisionRef = typeof BotLearningRevisionRef.Type;
 
 /** How much active learning one Bot turn includes. */
-export const BOT_TURN_LEARNING_LIMITS = { entries: 40, chars: 8_000 } as const;
+export const BOT_TURN_LEARNING_LIMITS = { entries: 40, chars: 16_000 } as const;
 
 /**
  * When the Bot suggests retiring a lesson it inferred: after this many days in which the lesson
