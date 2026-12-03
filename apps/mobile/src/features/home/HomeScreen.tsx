@@ -98,6 +98,7 @@ import {
 import { ThreadListFilters } from "./ThreadListFilters";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import { ATTENTION_DOT_CLASS, BotRail } from "../bots/BotRail";
+import { useThreadListBotFocus } from "../bots/useThreadListBotFocus";
 
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. */
@@ -374,6 +375,7 @@ export function HomeScreen(props: HomeScreenProps) {
     toggleSnoozedShelf,
     toggleWorkingShelf,
   } = useThreadListV2ShelfPreferences();
+  const { focus: botFocus } = useThreadListBotFocus();
   const now = useThreadListNow(props.threads);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
@@ -419,6 +421,7 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
+    botFocus,
   });
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.

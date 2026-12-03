@@ -17,6 +17,9 @@ import {
   type BotRecordLearningInput,
   type BotWorktreePool,
   BOT_HOME_THREAD_ID_PREFIX,
+  BotId,
+  botHomeProjectId,
+  EnvironmentId,
   isBotHomeProjectId,
   mayBeBotHomeThreadId,
   mayBeBotWorkThreadId,
@@ -24,7 +27,6 @@ import {
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import type {
-  BotId,
   BotLearningEntry,
   BotLearningKind,
   BotLearningNotice,
@@ -666,6 +668,48 @@ export function botRailConversations<T extends { readonly updatedAt: string }>(
     null,
   );
   return { ownHome, projects, target: ownHome ?? projects[0] ?? null, mostUrgent };
+}
+
+/** The Bot the user clicked in the Bot bar, whose open threads lead the thread list. */
+export const BotFocus = Schema.Struct({ environmentId: EnvironmentId, botId: BotId });
+export type BotFocus = typeof BotFocus.Type;
+
+/** Whether `thread` is a Home, conversation or task work thread of the focused Bot. */
+function isBotFocusThread(
+  focus: BotFocus,
+  thread: { readonly environmentId: string; readonly botId?: string | undefined },
+): boolean {
+  return thread.environmentId === focus.environmentId && thread.botId === focus.botId;
+}
+
+/** Whether `project` is the focused Bot's own Home, which holds its conversations without a project. */
+export function isBotFocusHomeProject(
+  focus: BotFocus,
+  project: { readonly environmentId: string; readonly projectId: string },
+): boolean {
+  return (
+    project.environmentId === focus.environmentId &&
+    project.projectId === botHomeProjectId(focus.botId)
+  );
+}
+
+/** The focused Bot's threads first, both parts in their given order. */
+export function botFocusThreadsFirst<
+  T extends { readonly environmentId: string; readonly botId?: string | undefined },
+>(threads: ReadonlyArray<T>, focus: BotFocus | null): ReadonlyArray<T> {
+  return focus === null
+    ? threads
+    : focusedFirst(threads, (thread) => isBotFocusThread(focus, thread));
+}
+
+/** The focused items first, both parts in their given order; the same array when none moves. */
+export function focusedFirst<T>(
+  items: ReadonlyArray<T>,
+  isFocused: (item: T) => boolean,
+): ReadonlyArray<T> {
+  const focused = items.filter(isFocused);
+  if (focused.length === 0 || focused.length === items.length) return items;
+  return [...focused, ...items.filter((item) => !isFocused(item))];
 }
 
 /**

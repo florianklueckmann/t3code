@@ -1,4 +1,4 @@
-import { ThreadId } from "@t3tools/contracts";
+import { BotId, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -22,6 +22,7 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     projectOrder: [],
     sidebarProjectScopeKeys: [],
     sidebarAreaScope: null,
+    sidebarBotFocus: null,
     threadLastVisitedAtById: {},
     defaultAdvertisedEndpointKey: null,
     pullRequestMergeMethod: "merge",
@@ -121,6 +122,7 @@ describe("parsePersistedState", () => {
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
       sidebarAreaScope: null,
+      sidebarBotFocus: null,
       pullRequestMergeMethod: "merge",
     });
   });
@@ -208,6 +210,7 @@ describe("uiStateStore persistence", () => {
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
       sidebarAreaScope: null,
+      sidebarBotFocus: null,
       sidebarProjectScopeKey: null,
       pullRequestMergeMethod: "merge",
     });
@@ -249,6 +252,20 @@ describe("uiStateStore persistence", () => {
       sidebarProjectScopeKeys: ["github.com/pingdotgg/t3code"],
       sidebarAreaScope: null,
     });
+  });
+
+  it("restores the Bot focus across reloads until it is cleared", () => {
+    const focus = { environmentId: EnvironmentId.make("env-1"), botId: BotId.make("bot-1") };
+    const reload = () =>
+      parsePersistedState(
+        JSON.parse(localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}") as PersistedUiState,
+      ).sidebarBotFocus;
+
+    persistState(makeUiState({ sidebarBotFocus: focus }));
+    expect(reload()).toEqual(focus);
+    persistState(makeUiState({ sidebarBotFocus: null }));
+    expect(reload()).toBeNull();
+    expect(parsePersistedState({ sidebarBotFocus: { botId: "bot-1" } }).sidebarBotFocus).toBeNull();
   });
 
   it("keeps a single-project scope readable by older clients", () => {
