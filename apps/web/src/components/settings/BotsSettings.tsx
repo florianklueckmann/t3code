@@ -338,7 +338,7 @@ function EnvironmentBots({
         ) : bots.length === 0 ? (
           <SettingsRow
             title="No Bots yet"
-            description="A Bot has its own instructions and model, and keeps one conversation in each project you attach it to."
+            description="A Bot has its own instructions and model, and keeps a Home conversation in each project you attach it to."
           />
         ) : (
           bots.map((bot) => (
@@ -769,7 +769,7 @@ function BotEditorForm({
       <DialogHeader>
         <DialogTitle>{saved ? "Edit Bot" : "New Bot"}</DialogTitle>
         <DialogDescription>
-          A Bot keeps one conversation in each project you attach it to, and follows the
+          A Bot keeps a Home conversation in each project you attach it to, and follows the
           instructions and model you set here.
         </DialogDescription>
       </DialogHeader>

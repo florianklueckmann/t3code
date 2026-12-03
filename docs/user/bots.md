@@ -23,7 +23,7 @@ it. Click a Bot to open its [own Home](#the-bots-own-home) once you opened one;
 otherwise the click opens the project conversation that needs you, or else the
 one you used last. Right-click it (on mobile, long-press) to pick another
 conversation or open its settings. A dot shows the most urgent state across its
-conversations: one needs you, is done, failed or is working. Bot conversations
+conversations: one needs you, is done, failed or is working. A Bot's Homes
 live only there, not in the thread list; threads a Bot works on for a task show
 its figure in the list. A Bot without a project or own Home opens its settings.
 You can also choose **Open conversation** in **Settings → Bots**, or search the
@@ -33,6 +33,26 @@ command palette for the Bot or project name and pick **Open \<Bot\> in
 Changes to a Bot's instructions, guidance or sources apply from its next turn,
 including in conversations that are already running. Changing its model
 switches all of its attached conversations to that model.
+
+### More conversations with a Bot
+
+When a topic would fill a Home, start another conversation with the Bot: choose
+**New conversation** from the Bot's menu in the Bot column (on mobile, long-press
+the Bot), from the button next to the Bot in a Home's header, or **New thread
+with \<Bot\>** in the command palette. Pick one of the Bot's projects, or **No
+project** to talk with the Bot across its projects as in its own Home. The Bot
+can also start one when you ask it to.
+
+A new conversation knows what the Home knows: the same instructions, guidance,
+sources, learning, MCP connections and working notes, and a standing instruction
+you give in one applies in all of them. It does not see the Home's messages.
+Tasks it starts report back in it with their card. It works in the project
+folder like the Home and keeps the model you picked when you started it.
+
+These conversations show in the thread list with the Bot's figure. Where the
+list groups or filters by project, a **No project** conversation sits under the
+Bot's name. Archive or delete them like any thread. When you detach the project or archive the Bot, they stop taking new
+turns together with the Home.
 
 ### Codex, Claude or Pi
 

@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useHomeAreaFilter } from "./use-new-project-area";
 import { useConnectedBots } from "../bots/bots-across-environments";
 import { useThreadListNow } from "../threads/use-thread-list-now";
+import { botHomeFolders } from "./bot-home-folders";
 import { opensOutsideHomeArea, resolveHomeAreaDot } from "./home-area-filter";
 import type { HomeProjectFilterChoice, HomeProjectFilterMenu } from "./home-list-filter-menu";
 import type { ResolvedHomeListOptions } from "./home-list-options";
@@ -55,26 +56,48 @@ export function useHomeProjectFilter(input: {
     () => (selectedArea === null ? null : resolveHomeAreaFilter(projectScopes, selectedArea)),
     [projectScopes, selectedArea],
   );
+  const bots = useConnectedBots();
+  // A Bot's conversations without a project live in its hidden own-Home project, which the
+  // filter lists after the projects, named after the Bot.
+  const folders = botHomeFolders({
+    threads,
+    bots,
+    environmentId: options.selectedEnvironmentId,
+  });
+  const folder =
+    selectedArea === null && projectScope === null
+      ? (folders.find((candidate) => candidate.key === options.selectedProjectKey) ?? null)
+      : null;
+  const folderEnvironmentId = folder?.environmentId ?? null;
+  const folderProjectId = folder?.projectId ?? null;
+  const folderProjectRefs =
+    folderEnvironmentId === null || folderProjectId === null
+      ? null
+      : [{ environmentId: folderEnvironmentId, projectId: folderProjectId }];
   const { areas, noArea } = homeAreaFilterOptions(projectScopes);
   const menu: HomeProjectFilterMenu = {
     areas,
     noArea,
-    projects: pickableProjectGroups(
-      sortHomeProjectScopes({
-        scopes: projectScopes,
-        threads,
-        pendingTasks: [],
-        projectSortOrder: "updated_at",
-      }),
-    ).map((scope) => ({ key: scope.key, label: scope.title })),
+    projects: [
+      ...pickableProjectGroups(
+        sortHomeProjectScopes({
+          scopes: projectScopes,
+          threads,
+          pendingTasks: [],
+          projectSortOrder: "updated_at",
+        }),
+      ).map((scope) => ({ key: scope.key, label: scope.title })),
+      ...folders.map((candidate) => ({ key: candidate.key, label: candidate.title })),
+    ],
     selected:
       areaFilter !== null
         ? { kind: "area", area: areaFilter.scope.area }
         : projectScope !== null
           ? { kind: "project", key: projectScope.key }
-          : { kind: "all" },
+          : folder !== null
+            ? { kind: "project", key: folder.key }
+            : { kind: "all" },
   };
-  const bots = useConnectedBots();
   const now = useThreadListNow(threads);
   const dot =
     areaFilter === null
@@ -96,9 +119,10 @@ export function useHomeProjectFilter(input: {
     projectScope,
     areaFilter,
     /** The projects the list shows; null shows every project. */
-    projectRefs: projectScope?.projectRefs ?? areaFilter?.projectRefs ?? null,
+    projectRefs: projectScope?.projectRefs ?? folderProjectRefs ?? areaFilter?.projectRefs ?? null,
     label:
       projectScope?.title ??
+      folder?.title ??
       (areaFilter ? (areaFilter.scope.area ?? messages(msg("No area"))) : null),
     menu,
     dot,

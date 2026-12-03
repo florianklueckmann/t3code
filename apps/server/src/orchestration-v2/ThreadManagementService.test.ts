@@ -75,6 +75,8 @@ it("stamps authoritative provenance on commands that create threads or messages"
       botId: BotId.make("forged-bot"),
       botName: "Somewhere else",
     },
+    // Only the server says which Bot a thread belongs to.
+    botId: BotId.make("forged-bot"),
     // A client's message goes through intake; only the server folds one into the creation.
     initialMessage: {
       messageId: MessageId.make("message:thread-management:forged"),
@@ -101,6 +103,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("linkOrigin");
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("botOrigin");
+  expect(stamped).not.toHaveProperty("botId");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
   expect(stamped).not.toHaveProperty("createdByThreadId");

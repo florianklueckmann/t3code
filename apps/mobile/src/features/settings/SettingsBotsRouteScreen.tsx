@@ -117,8 +117,8 @@ export function SettingsBotsRouteScreen() {
           contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
         >
           <Text className="px-2 text-sm text-foreground-muted">
-            A Bot keeps one conversation per project, with its own instructions and the context you
-            give it for that project.
+            A Bot keeps a Home conversation per project, with its own instructions and the context
+            you give it for that project.
           </Text>
           {visibleEnvironments.length > 0 ? (
             visibleEnvironments.map((environment) => (

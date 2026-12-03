@@ -122,6 +122,7 @@ import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
+import { useBotOwnHomeFolderGroups } from "./sidebar/BotOwnHomeFolders";
 import {
   groupIconFallbacks,
   pickableProjectGroups,
@@ -569,10 +570,17 @@ function useSidebarThreads(input: {
   const visibleWorkingThreads = workingShelfExpanded
     ? workingThreads
     : routeThreadOnly(workingThreads, routeRowThreadKey);
+  const botFolderGroups = useBotOwnHomeFolderGroups(
+    folderGroups === null ? EMPTY_THREADS : activeThreads,
+  );
   const projectFolders =
     folderGroups === null
       ? null
-      : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
+      : groupSidebarThreadsByProject(
+          [...folderGroups, ...botFolderGroups],
+          activeThreads,
+          keepEmpty,
+        ).map((folder) => {
           const collapsed = !resolveProjectExpanded(
             projectExpandedById,
             sidebarFolderExpansionKeys(folder.group),
@@ -1442,6 +1450,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const { canSetProjectGroupArea, chooseProjectGroupArea } = useProjectArea();
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
     if (isMobile) setOpenMobile(false);
+    if (group.bot) {
+      void handleNewThread(scopeProjectRef(group.environmentId, group.id), {
+        bot: group.bot,
+        envMode: "local",
+      });
+      return;
+    }
     const [entry] = buildSidebarProjectPickerEntries({
       groups: [group],
       preferredProjectRef: resolveThreadActionProjectRef({
@@ -1460,6 +1475,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ) => {
       const api = readLocalApi();
       if (!api) return;
+      // A Bot's hidden project has no folder, settings or area of the user's to act on.
+      if (group.bot) {
+        void settlePromise(() =>
+          api.contextMenu.show([{ id: "new-thread", label: gt`New thread` }], position, source),
+        ).then((clicked) => {
+          if (clicked._tag === "Success" && clicked.value === "new-thread") {
+            startThreadInProjectFolder(group);
+          }
+        });
+        return;
+      }
       const areaMenu = canSetProjectGroupArea(group)
         ? buildProjectAreaMenu({ areas: projectAreas, current: projectGroupAreas(group) })
         : null;

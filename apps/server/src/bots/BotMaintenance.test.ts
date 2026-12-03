@@ -431,6 +431,7 @@ it.effect(
     Effect.gen(function* () {
       yield* seed;
       const bots = yield* BotDatabase.BotDatabase;
+      yield* bots`DROP TABLE bot_conversations`;
       yield* bots`ALTER TABLE bot_tasks DROP COLUMN watch_decision`;
       yield* bots`ALTER TABLE bot_tasks DROP COLUMN watch_surfaced`;
       yield* bots`ALTER TABLE bot_tasks DROP COLUMN stop_unanswered_run_id`;
@@ -512,6 +513,7 @@ it.effect(
         { migration_id: 34, name: "BotTaskStopUnanswered" },
         { migration_id: 35, name: "BotWatchSurfaced" },
         { migration_id: 36, name: "BotWatchDecision" },
+        { migration_id: 37, name: "BotConversations" },
       ]);
       const maintenance = yield* BotMaintenance.BotMaintenance;
       const view = yield* maintenance.get(scope);

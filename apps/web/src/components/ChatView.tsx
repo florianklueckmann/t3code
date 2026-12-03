@@ -87,6 +87,7 @@ import {
   type ChatFileAttachment,
   isBotHomeProjectId,
   mayBeBotHomeThreadId,
+  mayBeBotWorkThreadId,
   type EnvironmentId,
   type MessageId,
   type ModelSelection,
@@ -330,6 +331,7 @@ import {
   type ComposerPromptHistory,
 } from "./chat/composerPromptHistory";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
+import { BotConversationDraftHeadline } from "./chat/BotConversationDraftHeadline";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import {
   BranchRestoreConfirmHost,
@@ -382,6 +384,7 @@ import {
 } from "./chat/ThreadErrorBanner";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { BotHomeCards } from "./chat/BotHomeCards";
+import { isBotConversationThread } from "./BotConversation.logic";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
@@ -1168,7 +1171,8 @@ export default function ChatView(props: ChatViewProps) {
     (isServerThread ? activeThread?.runtimeMode : undefined) ??
     defaultRuntimeMode;
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
-  const canCheckoutPullRequestIntoThread = canWriteSourceControl && isLocalDraftThread;
+  const canCheckoutPullRequestIntoThread =
+    canWriteSourceControl && isLocalDraftThread && draftThread?.botId === undefined;
   const activeThreadId = activeThread?.id ?? null;
   // Turn items can lag projection hydration; keep the environment locked through that gap.
   const activeMessageCount = isServerThread
@@ -1381,8 +1385,8 @@ export default function ChatView(props: ChatViewProps) {
   const handleNewThreadInActiveProjectStable = useStableCallback(handleNewThreadInActiveProject);
   const projectGroupingSettings = selectProjectGroupingSettings(settings);
   const activeDraftLogicalProjectKey =
-    !isServerThread && activeProject
-      ? deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings)
+    !isServerThread && workspaceProject
+      ? deriveLogicalProjectKeyFromSettings(workspaceProject, projectGroupingSettings)
       : undefined;
   const handleOpenDraftProjectSettings = () => {
     if (!activeDraftLogicalProjectKey) return;
@@ -2561,11 +2565,18 @@ export default function ChatView(props: ChatViewProps) {
         activeProjectSettings.settings.newWorktreesStartFromOrigin)
       : false;
   const worktreeRepositoryChoices = useWorktreeRepositoryChoices(activeProject);
-  const workspaceModesOffered = offersWorkspaceModes({
-    isScratchProject: activeProjectIsScratch,
-    isGitRepo,
-    tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
-  });
+  // The server runs a Bot conversation in the project root, like its Home.
+  const workspaceModesOffered =
+    draftThread?.botId === undefined &&
+    // A task's work thread keeps its own worktree.
+    (!isServerThread ||
+      activeThread?.botId === undefined ||
+      mayBeBotWorkThreadId(activeThread.id)) &&
+    offersWorkspaceModes({
+      isScratchProject: activeProjectIsScratch,
+      isGitRepo,
+      tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
+    });
   const rememberedWorktreeRepositories = useRememberedWorktreeRepositories(activeProject ?? null);
   const sendEnvMode = resolveSendEnvMode({
     requestedEnvMode: envMode,
@@ -3787,6 +3798,7 @@ export default function ChatView(props: ChatViewProps) {
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
               activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
+              activeThreadBotId={activeThreadShell?.botId}
               activeProject={activeProject ?? null}
               parentThreadLink={headerParentThreadLink}
               onOpenThread={onOpenRelatedThreadStable}
@@ -4006,11 +4018,20 @@ export default function ChatView(props: ChatViewProps) {
                             : undefined
                         }
                       >
-                        <DraftHeroHeadline
-                          draftId={draftId}
-                          activeProjectRef={activeProjectRef}
-                          activeProjectTitle={activeProject?.title ?? null}
-                        />
+                        {draftId !== null && draftThread?.botId !== undefined ? (
+                          <BotConversationDraftHeadline
+                            draftId={draftId}
+                            environmentId={draftThread.environmentId}
+                            botId={draftThread.botId}
+                            projectId={draftThread.projectId}
+                          />
+                        ) : (
+                          <DraftHeroHeadline
+                            draftId={draftId}
+                            activeProjectRef={activeProjectRef}
+                            activeProjectTitle={activeProject?.title ?? null}
+                          />
+                        )}
                       </div>
                     </div>
                   ) : null}
@@ -4025,12 +4046,14 @@ export default function ChatView(props: ChatViewProps) {
                   >
                     {isServerThread &&
                     activeThread &&
-                    mayBeBotHomeThreadId(activeThread.id) &&
+                    (mayBeBotHomeThreadId(activeThread.id) ||
+                      isBotConversationThread(activeThread)) &&
                     (serverConfig?.environment.capabilities.botRoutines === true ||
                       serverConfig?.environment.capabilities.botLearningNotices === true) ? (
                       <BotHomeCards
                         environmentId={activeThread.environmentId}
                         threadId={activeThread.id}
+                        thread={activeThread}
                         tasks={serverConfig.environment.capabilities.botRoutines === true}
                         learningNotices={
                           serverConfig.environment.capabilities.botLearningNotices === true
@@ -4076,7 +4099,8 @@ export default function ChatView(props: ChatViewProps) {
                                 multipleModelSelections={multipleModelSelections}
                                 supportsMultipleModels={
                                   serverConfig?.environment.capabilities
-                                    .requiredWorktreeBootstrap === true
+                                    .requiredWorktreeBootstrap === true &&
+                                  draftThread?.botId === undefined
                                 }
                                 onMultipleModelSelectionsChange={setMultipleModelSelectionsStable}
                                 composerRef={composerRef}

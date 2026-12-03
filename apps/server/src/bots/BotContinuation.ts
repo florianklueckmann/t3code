@@ -294,9 +294,10 @@ export class BotContinuation extends Context.Service<
      * With `page`, in a scoped note refresh, the view also shows the oldest uncovered page, and
      * its basis may certify it.
      */
+    /** `threadId` names the Home or conversation that reads, whose run gets the save basis. */
     readonly get: (
       scope: BotContinuationReadInput,
-      options?: { readonly page?: boolean },
+      options?: { readonly page?: boolean; readonly threadId?: ThreadId },
     ) => Effect.Effect<BotContinuationView, BotError>;
     readonly history: (
       scope: BotContinuationScope,
@@ -377,8 +378,15 @@ const make = Effect.gen(function* () {
     const bot = yield* store.getBot(scope.botId);
     if (context === undefined || bot === undefined)
       return yield* invalid("This Bot project context does not exist.");
-    return { context, bot, home: ThreadId.make(context.home_thread_id) };
+    const home = ThreadId.make(context.home_thread_id);
+    const conversations = yield* store.listConversations(scope.botId, scope.projectId);
+    // Its conversations share the Home's notes; the notes stay stored under the Home.
+    const threads = [home, ...conversations.map((row) => ThreadId.make(row.thread_id))];
+    return { context, bot, home, threads };
   });
+  /** The Home or conversation that reads or saves, when it is one of this context's. */
+  const readerOf = (threads: ReadonlyArray<ThreadId>, requested: ThreadId | undefined) =>
+    requested !== undefined && threads.includes(requested) ? requested : threads[0]!;
   const currentRow = Effect.fn("BotContinuation.currentRow")(function* (home: ThreadId) {
     return (yield* sql<RevisionRow>`SELECT * FROM bot_continuation_revisions WHERE home_thread_id = ${home} ORDER BY revision DESC LIMIT 1`)[0];
   });
@@ -498,7 +506,7 @@ const make = Effect.gen(function* () {
     return { inputs: total - results, results, delivered };
   });
   const resolveNote = Effect.fn("BotContinuation.resolveNote")(function* (
-    home: ThreadId,
+    threads: ReadonlyArray<ThreadId>,
     note: BotContinuationNote,
   ) {
     const resolveRef = Effect.fn("BotContinuation.resolveRef")(function* (ref: BotContinuationRef) {
@@ -508,7 +516,7 @@ const make = Effect.gen(function* () {
           readonly status: BotTaskStatus;
           readonly result_run_id: string | null;
           readonly cancel_requested_at: string | null;
-        }>`SELECT status, result_run_id, cancel_requested_at FROM bot_tasks WHERE home_thread_id = ${home} AND task_id = ${ref.taskId}`)[0];
+        }>`SELECT status, result_run_id, cancel_requested_at FROM bot_tasks WHERE home_thread_id IN ${sql.in(threads)} AND task_id = ${ref.taskId}`)[0];
         return {
           ...ref,
           status:
@@ -525,7 +533,7 @@ const make = Effect.gen(function* () {
         readonly payload_json: string;
         readonly run_status: string | null;
         readonly input_intent: string | null;
-      }>`SELECT m.payload_json, r.status AS run_status, json_extract(i.payload_json, '$.inputIntent') AS input_intent FROM orchestration_v2_projection_messages m JOIN orchestration_v2_projection_turn_items i ON i.thread_id = m.thread_id AND json_extract(i.payload_json, '$.messageId') = m.message_id LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = i.run_id WHERE m.thread_id = ${home} AND m.message_id = ${ref.messageId} AND i.ordinal = ${ref.ordinal} AND i.type = 'user_message' LIMIT 1`)[0];
+      }>`SELECT m.payload_json, r.status AS run_status, json_extract(i.payload_json, '$.inputIntent') AS input_intent FROM orchestration_v2_projection_messages m JOIN orchestration_v2_projection_turn_items i ON i.thread_id = m.thread_id AND json_extract(i.payload_json, '$.messageId') = m.message_id LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = i.run_id WHERE m.thread_id IN ${main.in(threads)} AND m.message_id = ${ref.messageId} AND i.ordinal = ${ref.ordinal} AND i.type = 'user_message' LIMIT 1`)[0];
       const source = row === undefined ? undefined : yield* decodeMessage(row.payload_json);
       const available =
         source !== undefined &&
@@ -563,16 +571,20 @@ const make = Effect.gen(function* () {
   const read = Effect.fn("BotContinuation.read")(function* (
     scope: BotContinuationReadInput,
     page: "never" | "botNote" | "always",
+    requestedReader?: ThreadId,
   ) {
-    const { context, bot, home } = yield* scopeOf(scope);
+    const { context, bot, home, threads } = yield* scopeOf(scope);
+    const reader = readerOf(threads, requestedReader);
     const row = yield* currentRow(home);
     const revision = row === undefined ? null : yield* decodeRevision(row.revision_json);
-    const run = yield* activeRun(home);
+    const run = yield* activeRun(reader);
     const supplied =
-      run === undefined ? [] : yield* sourceWindow(home, run.ordinal, Number.MAX_SAFE_INTEGER);
+      run === undefined ? [] : yield* sourceWindow(reader, run.ordinal, Number.MAX_SAFE_INTEGER);
     // Only the scoped refresh certifies; ordinary turns already hold the day's input natively.
-    const refresh = page === "always" || (page === "botNote" && run?.restriction === "botNote");
-    const note = yield* resolveNote(home, revision?.note ?? emptyNote());
+    const refresh =
+      reader === home &&
+      (page === "always" || (page === "botNote" && run?.restriction === "botNote"));
+    const note = yield* resolveNote(threads, revision?.note ?? emptyNote());
     const gap = yield* inputsAfter(home, revision);
     const after =
       scope.afterTaskId === undefined
@@ -580,7 +592,7 @@ const make = Effect.gen(function* () {
         : (yield* sql<{
             readonly created_at: string;
             readonly task_id: string;
-          }>`SELECT created_at, task_id FROM bot_tasks WHERE home_thread_id = ${home} AND task_id = ${scope.afterTaskId}`)[0];
+          }>`SELECT created_at, task_id FROM bot_tasks WHERE home_thread_id IN ${sql.in(threads)} AND task_id = ${scope.afterTaskId}`)[0];
     if (scope.afterTaskId !== undefined && after === undefined)
       return yield* invalid("The active-work page must follow a task from this Home.");
     const tasks = yield* sql<{
@@ -589,7 +601,7 @@ const make = Effect.gen(function* () {
       readonly status: BotTaskStatus;
       readonly work_thread_id: string | null;
       readonly total: number;
-    }>`SELECT task_id, title, status, work_thread_id, COUNT(*) OVER() AS total FROM bot_tasks WHERE home_thread_id = ${home} AND status IN ('accepted','running','waiting') AND cancel_requested_at IS NULL
+    }>`SELECT task_id, title, status, work_thread_id, COUNT(*) OVER() AS total FROM bot_tasks WHERE home_thread_id IN ${sql.in(threads)} AND status IN ('accepted','running','waiting') AND cancel_requested_at IS NULL
       AND (${after?.task_id ?? null} IS NULL OR created_at > ${after?.created_at ?? ""} OR (created_at = ${after?.created_at ?? ""} AND task_id > ${after?.task_id ?? ""}))
       ORDER BY created_at, task_id LIMIT 8`;
     const shown = refresh ? [] : supplied.slice(0, 8);
@@ -636,20 +648,22 @@ const make = Effect.gen(function* () {
       nextActiveTaskId:
         (tasks[0]?.total ?? 0) > tasks.length ? BotTaskId.make(tasks.at(-1)!.task_id) : null,
     } satisfies BotContinuationView;
-    return { home, revision, run, supplied, refresh, view };
+    return { home, reader, revision, run, supplied, refresh, view };
   });
   const get = Effect.fn("BotContinuation.get")(function* (
     scope: BotContinuationReadInput,
-    options?: { readonly page?: boolean },
+    options?: { readonly page?: boolean; readonly threadId?: ThreadId },
   ) {
-    const { home, revision, run, supplied, refresh, view } = yield* read(
+    const { home, reader, revision, run, supplied, refresh, view } = yield* read(
       scope,
       options?.page === true ? "botNote" : "never",
+      options?.threadId,
     );
     if (run === undefined) return view;
     const newest = supplied[0];
+    // The basis names the thread whose run may save: the Home or one of its conversations.
     const unsigned = {
-      homeThreadId: home,
+      homeThreadId: reader,
       runId: RunId.make(run.run_id),
       fromOrdinal:
         supplied.length === 0 ? null : Math.min(...supplied.map((source) => source.ordinal)),
@@ -688,14 +702,14 @@ const make = Effect.gen(function* () {
     } satisfies BotContinuationView;
   }, Effect.mapError(failure));
   const history = Effect.fn("BotContinuation.history")(function* (scope: BotContinuationScope) {
-    const { home } = yield* scopeOf(scope);
+    const { home, threads } = yield* scopeOf(scope);
     const rows =
       yield* sql<RevisionRow>`SELECT * FROM bot_continuation_revisions WHERE home_thread_id = ${home} ORDER BY revision DESC LIMIT 20`;
     return {
       revisions: yield* Effect.forEach(rows, (row) =>
         decodeRevision(row.revision_json).pipe(
           Effect.flatMap((revision) =>
-            resolveNote(home, revision.note).pipe(
+            resolveNote(threads, revision.note).pipe(
               Effect.map((note) => {
                 const {
                   sourcePosition: _position,
@@ -716,9 +730,13 @@ const make = Effect.gen(function* () {
     caller: Caller,
   ) {
     const input = yield* decodeSave(raw);
-    const { home } = yield* scopeOf(input);
-    if (caller.kind === "bot" && caller.threadId !== home)
-      return yield* invalid("Only this Bot project's Home can save its working notes.");
+    const { home, threads } = yield* scopeOf(input);
+    if (caller.kind === "bot" && !threads.includes(caller.threadId))
+      return yield* invalid(
+        "Only this Bot project's Home or one of its conversations can save its working notes.",
+      );
+    // The saving run's own thread; coverage tracks the Home's input, so only the Home advances it.
+    const writerThread = caller.kind === "bot" ? caller.threadId : home;
     if (caller.kind === "bot" && input.restoredFrom !== undefined)
       return yield* invalid("Only the user can restore a working-note revision.");
     const requestHash = hash(
@@ -755,26 +773,32 @@ const make = Effect.gen(function* () {
           "Copy the exact save basis from the current Home instructions or read_continuation.",
         );
       basis = yield* verified(input.basis);
-      const run = yield* activeRun(home);
-      if (basis.homeThreadId !== home || basis.runId !== run?.run_id)
+      const run = yield* activeRun(writerThread);
+      if (basis.homeThreadId !== writerThread || basis.runId !== run?.run_id)
         return yield* invalid(
           "The save basis belongs to another Home or run. Read the current working notes again.",
         );
       runRestriction = run.restriction;
       const scopedSources = yield* sourceWindow(
-        home,
+        writerThread,
         basis.throughRunOrdinal ?? -1,
         basis.throughInputOrdinal ?? -1,
       );
       if (sourceDigest(scopedSources) !== basis.digest)
-        return { _tag: "conflict", reason: "basis", current: yield* get(input) } as const;
-      coverage = { fromOrdinal: basis.fromOrdinal, throughOrdinal: basis.throughOrdinal };
-      sourcePosition =
-        basis.throughRunOrdinal === null || basis.throughInputOrdinal === null
-          ? null
-          : { runOrdinal: basis.throughRunOrdinal, ordinal: basis.throughInputOrdinal };
-      sourceIds = scopedSources.map((source) => source.message.id);
-      writer = { kind: "bot", threadId: home, runId: basis.runId };
+        return {
+          _tag: "conflict",
+          reason: "basis",
+          current: yield* get(input, { threadId: writerThread }),
+        } as const;
+      if (writerThread === home) {
+        coverage = { fromOrdinal: basis.fromOrdinal, throughOrdinal: basis.throughOrdinal };
+        sourcePosition =
+          basis.throughRunOrdinal === null || basis.throughInputOrdinal === null
+            ? null
+            : { runOrdinal: basis.throughRunOrdinal, ordinal: basis.throughInputOrdinal };
+        sourceIds = scopedSources.map((source) => source.message.id);
+      }
+      writer = { kind: "bot", threadId: writerThread, runId: basis.runId };
       const page = basis.page;
       let certified: readonly Omit<Shown, "preview">[] = [];
       if (page !== null) {
@@ -908,7 +932,7 @@ const make = Effect.gen(function* () {
             const task = (yield* sql<{
               readonly status: BotTaskStatus;
               readonly result_run_id: string | null;
-            }>`SELECT status, result_run_id FROM bot_tasks WHERE home_thread_id = ${home} AND task_id = ${taskId}`)[0];
+            }>`SELECT status, result_run_id FROM bot_tasks WHERE home_thread_id IN ${sql.in(threads)} AND task_id = ${taskId}`)[0];
             if (task === undefined)
               return yield* invalid("A task reference must belong to this Home.");
             refs = [
@@ -998,7 +1022,7 @@ const make = Effect.gen(function* () {
           );
         // The authority checked above belongs to one run; Stop or a newer run voids it.
         if (basis !== null) {
-          const run = yield* activeRun(home);
+          const run = yield* activeRun(writerThread);
           if (run?.run_id !== basis.runId || run.restriction !== runRestriction)
             return yield* invalid(
               "The run that made this save is no longer the Home's current run. Nothing was saved.",
@@ -1020,7 +1044,7 @@ const make = Effect.gen(function* () {
     );
     if (committed._tag === "saved" && !committed.duplicate)
       yield* PubSub.publish(changed, undefined);
-    const view = yield* get(input);
+    const view = yield* get(input, { threadId: writerThread });
     return committed._tag === "conflict" ? { ...committed, current: view } : { ...committed, view };
   }, Effect.mapError(failure));
   const coverage = Effect.fn("BotContinuation.coverage")(function* (scope: BotContinuationScope) {

@@ -35,6 +35,7 @@ import {
   EnvironmentId,
   isBotHomeProjectId,
   isProviderNativeSubagentThread,
+  mayBeBotWorkThreadId,
   MessageId,
   type RunId,
   ThreadId,
@@ -1230,6 +1231,10 @@ function ThreadRouteContent(
         worktreePath: null,
         startFromOrigin: false,
         worktreeBranchName: "",
+        // A Bot conversation stays one; a task's work thread is the server's to start.
+        ...(selectedThread.botId === undefined || mayBeBotWorkThreadId(selectedThread.id)
+          ? {}
+          : { botId: selectedThread.botId }),
       }),
     });
     localResendBusy.current = false;

@@ -2,6 +2,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import { assert, it } from "@effect/vitest";
 import {
+  BotId,
   CommandId,
   MessageId,
   EventId,
@@ -508,6 +509,48 @@ it.effect("a change to a thread's tool overrides waits for its work and replaces
     const unchanged = CommandId.make("tool-overrides:unchanged");
     yield* setOverrides(unchanged);
     assert.deepEqual(yield* outbox.listByCommandId(unchanged), []);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a Bot's thread carries its Bot on the shell, and older threads get it once", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const create = (id: string, botId?: BotId) =>
+      orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create:${id}`),
+        threadId: ThreadId.make(id),
+        projectId: ProjectId.make("project:bot-threads"),
+        title: id,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+        ...(botId === undefined ? {} : { botId }),
+      });
+    const stamp = (id: string, botId: BotId) =>
+      orchestrator.dispatch({
+        type: "thread.bot.stamp",
+        commandId: CommandId.make(`bot-stamp:${id}:${botId}`),
+        threadId: ThreadId.make(id),
+        botId,
+      });
+    const botOf = (id: string) =>
+      projections.getThreadShell(ThreadId.make(id)).pipe(Effect.map((shell) => shell?.botId));
+    yield* create("thread:conversation", BotId.make("ada"));
+    yield* create("thread:older-home");
+    assert.equal(yield* botOf("thread:conversation"), "ada");
+    assert.isUndefined(yield* botOf("thread:older-home"));
+
+    yield* stamp("thread:older-home", BotId.make("ada"));
+    yield* stamp("thread:older-home", BotId.make("other"));
+    yield* stamp("thread:conversation", BotId.make("other"));
+    assert.equal(yield* botOf("thread:older-home"), "ada");
+    assert.equal(yield* botOf("thread:conversation"), "ada");
   }).pipe(Effect.provide(layerTest)),
 );
 

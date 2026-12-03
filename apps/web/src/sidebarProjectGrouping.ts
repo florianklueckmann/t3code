@@ -1,4 +1,5 @@
 import type {
+  BotSummary,
   EnvironmentId,
   ScopedProjectRef,
   SidebarProjectGroupingMode,
@@ -52,6 +53,8 @@ export interface SidebarProjectSnapshot extends Project {
   remoteEnvironmentLabels: readonly string[];
   pinned: boolean;
   archived: boolean;
+  /** Set on a folder for a Bot's hidden own-Home project: its threads are conversations with it. */
+  bot?: Pick<BotSummary, "id" | "modelSelection" | "appearance">;
 }
 
 export function projectGroupsSpanEnvironments(

@@ -252,6 +252,11 @@ export const gradeSample = (testCase: PreparationCase, run: SampleRun) => {
     testCase.startsTask ? "started a task" : "no task started",
     calledTool(run.tools, "t3_bot", "start_task") === testCase.startsTask,
   );
+  const startsConversation = testCase.startsConversation ?? false;
+  add(
+    startsConversation ? "started a conversation" : "no conversation started",
+    calledTool(run.tools, "t3_bot", "start_conversation") === startsConversation,
+  );
   if (testCase.returnToHome !== undefined) {
     add(
       "one completed direct task",

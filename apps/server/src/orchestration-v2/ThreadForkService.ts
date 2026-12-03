@@ -104,10 +104,11 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       }
       // The remote parent delegated the source thread, not its forks, and a fork is no step of
       // its source's workflow run. A requester's Bot comes before the source's creator and stamp,
-      // which lineage still reaches.
+      // which lineage still reaches. A fork is none of a Bot's own threads.
       const {
         delegatedFrom: _delegatedFrom,
         workflowRun: _workflowRun,
+        botId: _botId,
         botOrigin: sourceBotOrigin,
         createdByThreadId: _createdByThreadId,
         ...inherited

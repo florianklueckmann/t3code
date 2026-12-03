@@ -148,7 +148,9 @@ const make = Effect.gen(function* () {
         c.project_id AS home_project_id, c.detached_at AS home_detached_at,
         b.archived_at AS bot_archived_at, u.update_key
       FROM bot_tasks t
-      JOIN bot_project_contexts c ON c.home_thread_id = t.home_thread_id AND c.kind = 'bot'
+      LEFT JOIN bot_conversations v ON v.thread_id = t.home_thread_id
+      JOIN bot_project_contexts c ON c.kind = 'bot' AND (c.home_thread_id = t.home_thread_id
+        OR (c.bot_id = v.bot_id AND c.project_id = v.project_id))
       JOIN bots b ON b.bot_id = t.bot_id
       LEFT JOIN bot_home_updates u ON u.task_id = t.task_id
       WHERE t.origin = 'direct' AND t.quiet = 0 AND t.work_thread_id IS NOT NULL
@@ -256,13 +258,18 @@ const make = Effect.gen(function* () {
       })
       .pipe(
         Effect.as(true),
-        Effect.catchTags({ ThreadManagementThreadArchivedError: () => Effect.succeed(false) }),
+        // A conversation can be deleted while its tasks still run; nobody is left to tell.
+        Effect.catchTags({
+          ThreadManagementThreadArchivedError: () => Effect.succeed(false),
+          ThreadManagementThreadNotFoundError: () => Effect.succeed(false),
+        }),
         Effect.mapError(
           (cause) =>
             new BotError({ message: "Failed to tell the Bot's Home about a task.", cause }),
         ),
       );
-    if (!sent) yield* Effect.logInfo("Bot Home update skipped: the Home is archived", { id });
+    if (!sent)
+      yield* Effect.logInfo("Bot Home update skipped: the Home is archived or gone", { id });
     yield* record(row.task_id, key);
   });
 

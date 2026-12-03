@@ -31,6 +31,8 @@ import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   isBotHomeProjectId,
+  mayBeBotHomeThreadId,
+  mayBeBotWorkThreadId,
   MAC_CALENDAR_CONNECTION_ID,
   MAC_CALENDAR_LABEL,
   type McpConnectionId,
@@ -71,6 +73,7 @@ import * as BotProviderSupport from "./BotProviderSupport.ts";
 import * as BotStore from "./BotStore.ts";
 import * as BotTaskService from "./BotTaskService.ts";
 import * as BotTurnContext from "./BotTurnContext.ts";
+import { forkParked } from "../serverActivation.ts";
 
 /** The only driver whose adapter delivers Bot instructions on every turn so far. */
 
@@ -107,6 +110,23 @@ export class BotService extends Context.Service<
     readonly openHome: (input: BotOpenHomeInput) => Effect.Effect<BotDetail, BotError>;
     /** Archives the Bot-level Home and stops the tasks it started, until `openHome` restores it. */
     readonly removeHome: (input: BotRemoveHomeInput) => Effect.Effect<BotDetail, BotError>;
+    /**
+     * Links a thread about to launch to the Bot's context in `projectId`: an attached project, or
+     * its own Home's project. Its turns then run as another conversation of that Home.
+     */
+    readonly prepareConversation: (input: {
+      readonly botId: BotId;
+      readonly projectId: ProjectId;
+      readonly threadId: ThreadId;
+    }) => Effect.Effect<void, BotError>;
+    /** Starts a conversation for an agent; no `projectId` means the Bot's own Home. */
+    readonly startConversation: (input: {
+      readonly botId: BotId;
+      readonly projectId?: ProjectId | undefined;
+      readonly title?: string | undefined;
+      readonly message?: string | undefined;
+      readonly createdByThreadId?: ThreadId | undefined;
+    }) => Effect.Effect<{ readonly threadId: ThreadId; readonly projectId: ProjectId }, BotError>;
     /**
      * The Bot, project and task whose conversation or work thread a thread is; "inactive"
      * while that Bot is archived or the project detached.
@@ -813,6 +833,90 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const prepareConversation: BotService["Service"]["prepareConversation"] = Effect.fn(
+    "BotService.prepareConversation",
+  )(function* (input) {
+    const refuse = (message: string) => botError(message, input.botId)();
+    const bot = yield* requireActiveBot(input.botId);
+    if (mayBeBotHomeThreadId(input.threadId) || mayBeBotWorkThreadId(input.threadId))
+      return yield* refuse("A Bot's Home or work thread cannot become a conversation.");
+    const context = yield* store
+      .getContext(input.botId, input.projectId)
+      .pipe(Effect.mapError(storeError(input.botId)));
+    if (context === undefined || context.detached_at !== null)
+      return yield* refuse(
+        isBotHomeProjectId(input.projectId)
+          ? `${bot.name}'s own Home is not open, so a conversation without a project cannot start.`
+          : `${bot.name} is not attached to this project.`,
+      );
+    const existing = yield* store
+      .getContextByThread(input.threadId)
+      .pipe(Effect.mapError(storeError(input.botId)));
+    // A retried launch finds its own row; any other thread keeps what it is.
+    if (existing === undefined) {
+      const shell = yield* threads
+        .getThreadShell(input.threadId)
+        .pipe(Effect.mapError(botError("Failed to read the thread.", input.botId)));
+      if (shell !== null) return yield* refuse("This thread already exists.");
+    }
+    const stored = yield* store
+      .insertConversation({
+        thread_id: input.threadId,
+        bot_id: input.botId,
+        project_id: input.projectId,
+        created_at: yield* nowIso,
+      })
+      .pipe(Effect.mapError(storeError(input.botId)));
+    if (stored.bot_id !== input.botId || stored.project_id !== input.projectId)
+      return yield* refuse("This thread already belongs to another Bot conversation.");
+  });
+
+  const startConversation: BotService["Service"]["startConversation"] = Effect.fn(
+    "BotService.startConversation",
+  )(function* (input) {
+    const projectId = input.projectId ?? botHomeProjectId(input.botId);
+    const suffix = yield* random
+      .uuidV4()
+      .pipe(Effect.mapError(botError("Failed to allocate a thread id.", input.botId)));
+    const threadId = ThreadId.make(`bot-conversation:${suffix}`);
+    yield* prepareConversation({ botId: input.botId, projectId, threadId });
+    const detail = yield* readDetail(input.botId);
+    // Like its Home: the Bot's model, and the access the user gave that Home.
+    const home = yield* threads
+      .getThreadShell(botHomeThreadId(input.botId, projectId))
+      .pipe(Effect.mapError(botError("Failed to read the Bot conversation.", input.botId)));
+    if (home === null) return yield* botError("This Bot's Home thread is missing.", input.botId)();
+    yield* threadLaunch
+      .launch({
+        commandId: CommandId.make(`bot-conversation-launch:${suffix}`),
+        threadId,
+        projectId,
+        title: input.title ?? detail.name,
+        modelSelection: detail.modelSelection,
+        runtimeMode: home.runtimeMode,
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        workspaceStrategy: { type: "root" },
+        ...(input.message === undefined
+          ? {}
+          : { initialMessage: { text: input.message, attachments: [] } }),
+        createdBy: "agent",
+        creationSource: "mcp",
+        botId: input.botId,
+        ...(input.createdByThreadId === undefined
+          ? {}
+          : { createdByThreadId: input.createdByThreadId }),
+      })
+      .pipe(
+        Effect.mapError((cause) =>
+          botError(
+            `Failed to start the Bot conversation: ${errorMessage(cause)}`,
+            input.botId,
+          )(cause),
+        ),
+      );
+    return { threadId, projectId };
+  });
+
   /** Attaches a project Home or the Bot-level Home, or reattaches a detached one. */
   const attachContext = Effect.fn("BotService.attachContext")(function* (
     input: BotAttachProjectInput & {
@@ -857,6 +961,7 @@ const make = Effect.gen(function* () {
               workspaceStrategy: { type: "root" },
               createdBy: "user",
               creationSource: "server",
+              botId: input.botId,
             })
             .pipe(
               Effect.mapError((cause) =>
@@ -994,10 +1099,17 @@ const make = Effect.gen(function* () {
               projectId: ProjectId.make(existing.project_id),
             })
             .pipe(Effect.mapError((cause) => botError(cause.message, input.botId)(cause)));
-          yield* botTasks.cancelForContext({
-            botId: input.botId,
-            homeThreadId: ThreadId.make(existing.home_thread_id),
-          });
+          const conversations = yield* store
+            .listConversations(input.botId, existing.project_id)
+            .pipe(Effect.mapError(storeError(input.botId)));
+          for (const homeThreadId of [
+            existing.home_thread_id,
+            ...conversations.map((row) => row.thread_id),
+          ])
+            yield* botTasks.cancelForContext({
+              botId: input.botId,
+              homeThreadId: ThreadId.make(homeThreadId),
+            });
         }),
       );
     },
@@ -1251,6 +1363,35 @@ const make = Effect.gen(function* () {
     },
   ).pipe(Effect.withSpan("BotService.reconcileTaskLearning"));
 
+  /** Homes and work threads made before threads carried their Bot get it once, at startup. */
+  const stampBotThreads = Effect.gen(function* () {
+    const owned = yield* sql<{ readonly thread_id: string; readonly bot_id: string }>`
+      SELECT home_thread_id AS thread_id, bot_id FROM bot_project_contexts
+      UNION ALL SELECT work_thread_id, bot_id FROM bot_tasks WHERE work_thread_id IS NOT NULL
+      UNION ALL SELECT thread_id, bot_id FROM bot_conversations
+    `;
+    const botOf = new Map(owned.map((row) => [row.thread_id, row.bot_id]));
+    const ids = [...botOf.keys()];
+    for (let start = 0; start < ids.length; start += 400) {
+      const missing = yield* main<{ readonly thread_id: string }>`
+        SELECT thread_id FROM orchestration_v2_projection_threads
+        WHERE thread_id IN ${main.in(ids.slice(start, start + 400))} AND deleted_at IS NULL
+          AND json_extract(payload_json, '$.botId') IS NULL
+      `;
+      yield* Effect.forEach(
+        missing,
+        ({ thread_id }) =>
+          threads.dispatch({
+            type: "thread.bot.stamp",
+            commandId: CommandId.make(`bot-stamp:${thread_id}`),
+            threadId: ThreadId.make(thread_id),
+            botId: BotId.make(botOf.get(thread_id)!),
+          }),
+        { discard: true },
+      );
+    }
+  }).pipe(Effect.withSpan("BotService.stampBotThreads"));
+
   // Task changes settle lessons at once; the scheduler covers changes missed while down.
   const taskChanges = yield* botTasks.changes;
   yield* taskChanges.pipe(
@@ -1258,6 +1399,7 @@ const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
   yield* scheduler.register("bot-task-learning", reconcileTaskLearning);
+  yield* forkParked(stampBotThreads.pipe(Effect.ignore({ log: true })));
   // The alert counts and note revisions ride on the list, so open views follow them.
   yield* Stream.merge(yield* attention.changes, yield* continuation.changes).pipe(
     Stream.runForEach(() => notifyChanged),
@@ -1283,6 +1425,8 @@ const make = Effect.gen(function* () {
     detachProject,
     openHome,
     removeHome,
+    prepareConversation,
+    startConversation,
     resolveProject,
     scopeOfThread,
     writeOwnerOfThread: Effect.fn("BotService.writeOwnerOfThread")(function* (threadId) {

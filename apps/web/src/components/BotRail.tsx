@@ -17,6 +17,11 @@ import { PlusIcon } from "lucide-react";
 import { Fragment, type MouseEvent, type WheelEvent } from "react";
 
 import { isElectron } from "../env";
+import {
+  useBotConversationsSupported,
+  useStartBotConversation,
+} from "../hooks/useBotConversations";
+import { botConversationDefaultProjectId } from "./BotConversation.logic";
 import { useClientSettings } from "../hooks/useSettings";
 import { useAreaScopedProjectKeys } from "../hooks/useAreaScopedProjectKeys";
 import { useWindowActive } from "../hooks/useWindowActive";
@@ -275,6 +280,8 @@ function BotRailItem({
   const routeRef = resolveThreadRouteRef(useParams({ strict: false }));
   const projects = useProjects();
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const startConversation = useStartBotConversation();
+  const conversationsSupported = useBotConversationsSupported(environmentId);
   const ownHome = botOwnHome(bot);
   const contexts = [
     ...bot.projects.filter((context) => context.detachedAt === null),
@@ -323,6 +330,8 @@ function BotRailItem({
         )?.title ?? "Unknown project");
   const menuConversations =
     rail.ownHome === null ? conversations : [rail.ownHome, ...conversations];
+  const canStartConversation =
+    conversationsSupported && botConversationDefaultProjectId(bot) !== null;
 
   const openSettings = () => {
     closeMobileSidebar();
@@ -359,11 +368,20 @@ function BotRailItem({
                   (conversationDot ? ` · ${DOT_LABEL[conversationDot]}` : ""),
               };
             }),
+            ...(canStartConversation
+              ? [
+                  {
+                    id: "new-conversation",
+                    label: "New conversation",
+                    separatorBefore: menuConversations.length > 0,
+                  },
+                ]
+              : []),
             {
               id: "settings",
               label: "Bot settings",
               icon: "settings",
-              separatorBefore: menuConversations.length > 0,
+              separatorBefore: menuConversations.length > 0 || canStartConversation,
             },
           ],
           position,
@@ -372,6 +390,11 @@ function BotRailItem({
       if (clicked._tag === "Failure" || clicked.value === null) return;
       if (clicked.value === "settings") {
         openSettings();
+        return;
+      }
+      if (clicked.value === "new-conversation") {
+        closeMobileSidebar();
+        startConversation(environmentId, bot);
         return;
       }
       const conversation = menuConversations.find(

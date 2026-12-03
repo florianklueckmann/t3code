@@ -110,12 +110,13 @@ const makeThreadWorld = Effect.gen(function* () {
         if (thread === undefined) return null;
         const shell: Pick<
           OrchestrationV2ThreadShell,
-          "archivedAt" | "deletedAt" | "modelSelection" | "projectId"
+          "archivedAt" | "deletedAt" | "modelSelection" | "projectId" | "runtimeMode"
         > = {
           projectId: thread.projectId,
           archivedAt: thread.archived ? DateTime.makeUnsafe(0) : null,
           deletedAt: null,
           modelSelection: { ...codex, model: thread.model },
+          runtimeMode: "approval-required",
         };
         return shell as OrchestrationV2ThreadShell;
       }),
@@ -416,6 +417,123 @@ it.effect("archive blocks the conversations and restore reopens them", () =>
       }),
     );
   }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect(
+  "starts more conversations beside a project Home and the Bot-level Home, sharing their context",
+  () =>
+    Effect.gen(function* () {
+      yield* seedProjects;
+      const world = yield* makeThreadWorld;
+      yield* withServices(world.threadLayer, ({ bots, turnContext, continuation }) =>
+        Effect.gen(function* () {
+          yield* createCampaignBot(bots);
+          const projectHome =
+            (yield* bots.attachProject({
+              botId,
+              projectId: campaignA,
+              guidance: "Strahd is alive in this campaign.",
+            })).projects[0]?.homeThreadId ?? assert.fail();
+          const ownHome = (yield* bots.openHome({ botId })).home?.homeThreadId ?? assert.fail();
+          yield* continuation.save(
+            {
+              botId,
+              projectId: campaignA,
+              baseRevision: null,
+              updateId: "shared-note",
+              note: {
+                requests: [{ text: "Prepare the Amber Temple encounter." }],
+                waiting: [],
+                decided: [],
+                context: [],
+              },
+            },
+            { kind: "user" },
+          );
+
+          // A client's draft names its own thread id; the launch then carries the Bot.
+          const chat = ThreadId.make("client-chat");
+          yield* bots.prepareConversation({ botId, projectId: campaignA, threadId: chat });
+          yield* bots.prepareConversation({ botId, projectId: campaignA, threadId: chat });
+          const context = yield* turnContext.forThread(chat);
+          if (context._tag !== "active") return assert.fail(context._tag);
+          assert.include(context.instructions, "one of your conversations for the project");
+          assert.include(context.instructions, "Strahd is alive");
+          assert.include(context.instructions, "Prepare the Amber Temple encounter.");
+          assert.notInclude(context.instructions, "This conversation is your home conversation");
+          assert.deepStrictEqual(context.scope, {
+            botId,
+            projectId: campaignA,
+            homeThreadId: chat,
+            taskId: null,
+          });
+          assert.include(
+            yield* instructionsFor(turnContext, projectHome),
+            "This conversation is your home conversation",
+          );
+
+          // An ordinary thread that already exists never turns into a Bot conversation.
+          const plain = ThreadId.make("plain-thread");
+          yield* Ref.update(world.threads, (current) =>
+            new Map(current).set(plain, { projectId: campaignA, archived: false, model: "gpt-5" }),
+          );
+          const existing = yield* bots
+            .prepareConversation({ botId, projectId: campaignA, threadId: plain })
+            .pipe(Effect.flip);
+          assert.include(existing.message, "already exists");
+          assert.equal(yield* instructionsFor(turnContext, plain), "none");
+          const notAttached = yield* bots
+            .prepareConversation({
+              botId,
+              projectId: campaignB,
+              threadId: ThreadId.make("unattached-chat"),
+            })
+            .pipe(Effect.flip);
+          assert.include(notAttached.message, "not attached");
+          const otherContext = yield* bots
+            .prepareConversation({ botId, projectId: botHomeProjectId(botId), threadId: chat })
+            .pipe(Effect.flip);
+          assert.include(otherContext.message, "another Bot conversation");
+          const homeThread = yield* bots
+            .prepareConversation({ botId, projectId: campaignA, threadId: projectHome })
+            .pipe(Effect.flip);
+          assert.include(homeThread.message, "cannot become a conversation");
+
+          // An agent starts one without a project, beside the Bot-level Home.
+          const started = yield* bots.startConversation({
+            botId,
+            title: "Planning",
+            message: "Let us plan the next session.",
+          });
+          assert.equal(started.projectId, botHomeProjectId(botId));
+          const launch = (yield* Ref.get(world.launches)).find(
+            (input) => input.threadId === started.threadId,
+          );
+          assert.equal(launch?.botId, botId);
+          assert.equal(launch?.title, "Planning");
+          assert.equal(launch?.runtimeMode, "approval-required");
+          assert.equal(launch?.initialMessage?.text, "Let us plan the next session.");
+          const own = yield* turnContext.forThread(started.threadId);
+          if (own._tag !== "active") return assert.fail(own._tag);
+          assert.include(own.instructions, "one of your Bot-level Home conversations");
+          assert.equal(own.scope.homeThreadId, started.threadId);
+          // Homes carry their Bot too.
+          for (const home of [projectHome, ownHome])
+            assert.equal(
+              (yield* Ref.get(world.launches)).find((input) => input.threadId === home)?.botId,
+              botId,
+            );
+
+          yield* bots.detachProject({ botId, projectId: campaignA });
+          const detached = yield* turnContext.forThread(chat);
+          assert.deepStrictEqual(detached, yield* turnContext.forThread(projectHome));
+          yield* bots.setArchived({ botId, archived: true });
+          const archived = yield* turnContext.forThread(started.threadId);
+          assert.equal(archived._tag, "inactive");
+          assert.deepStrictEqual(archived, yield* turnContext.forThread(ownHome));
+        }),
+      );
+    }).pipe(Effect.provide(layerDatabase)),
 );
 
 it.effect("keeps a chosen appearance through restarts and other edits until reset", () =>
