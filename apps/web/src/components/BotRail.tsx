@@ -280,6 +280,7 @@ function BotRailItem({
   const routeRef = resolveThreadRouteRef(useParams({ strict: false }));
   const projects = useProjects();
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const setBotFocus = useUiStateStore((state) => state.setSidebarBotFocus);
   const startConversation = useStartBotConversation();
   const conversationsSupported = useBotConversationsSupported(environmentId);
   const ownHome = botOwnHome(bot);
@@ -423,9 +424,11 @@ function BotRailItem({
                 "relative flex size-9 cursor-pointer items-center justify-center rounded-xl outline-none hover:bg-sidebar-row-active focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                 selected && "bg-sidebar-row-selected ring-1 ring-sidebar-border ring-inset",
               )}
-              onClick={() =>
-                target === null ? openSettings() : openConversation(target.context.homeThreadId)
-              }
+              onClick={() => {
+                setBotFocus({ environmentId, botId: bot.id });
+                if (target === null) openSettings();
+                else openConversation(target.context.homeThreadId);
+              }}
               onContextMenu={handleContextMenu}
             />
           }

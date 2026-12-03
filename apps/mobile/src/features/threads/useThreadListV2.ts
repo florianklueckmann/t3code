@@ -1,3 +1,4 @@
+import type { BotFocus } from "@t3tools/client-runtime/bots";
 import type { OlderSettledScope } from "@t3tools/client-runtime/state/threads";
 import { mayBeBotHomeThreadId, type EnvironmentId } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
@@ -86,6 +87,7 @@ export function useThreadListV2(input: {
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
   readonly selectedThreadKey: string | null;
+  readonly botFocus: BotFocus | null;
 }) {
   // Rows hold resolved text, so two builds of an unchanged row compare equal; a language switch rebuilds them.
   const messages = useMessages();
@@ -127,9 +129,10 @@ export function useThreadListV2(input: {
           queuedThreadKeys: input.queuedThreadKeys,
         }),
       });
+    // The focus decides the Active order, so a move there would persist it as the manual order.
     return new Map([
       ...sectionAvailability("pinned"),
-      ...(workingShelfEnabled ? [] : sectionAvailability("active")),
+      ...(workingShelfEnabled || input.botFocus !== null ? [] : sectionAvailability("active")),
     ]);
   }, [
     threads,
@@ -141,6 +144,7 @@ export function useThreadListV2(input: {
     input.snoozeEnvironmentIds,
     input.queuedThreadKeys,
     workingShelfEnabled,
+    input.botFocus,
   ]);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const scopes = useMemo(
@@ -180,6 +184,7 @@ export function useThreadListV2(input: {
         snoozedShelfExpanded: input.snoozedShelfExpanded,
         settledShelfExpanded: input.settledShelfExpanded,
         selectedThreadKey: input.selectedThreadKey,
+        botFocus: input.botFocus,
         isListedSettled: isListed,
         unloadedSettledCount: unloadedCount(
           threads.filter(
@@ -212,6 +217,7 @@ export function useThreadListV2(input: {
       input.snoozedShelfExpanded,
       input.settledShelfExpanded,
       input.selectedThreadKey,
+      input.botFocus,
       isListed,
       unloadedCount,
       scopes,

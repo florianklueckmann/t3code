@@ -46,6 +46,7 @@ import {
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { botConversationDefaultProjectId } from "./bot-conversation";
 import { useConnectedBots } from "./bots-across-environments";
+import { useThreadListBotFocus } from "./useThreadListBotFocus";
 
 // Same colors as the thread row's status labels.
 export const ATTENTION_DOT_CLASS = {
@@ -114,6 +115,7 @@ export function BotRail(props: {
   const { savedConnectionsById } = useSavedRemoteConnections();
   const serverConfigs = useServerConfigs();
   const motion = useBotMotion();
+  const { setFocus } = useThreadListBotFocus();
   if (bots.length === 0) return null;
 
   const homeThreadByKey = new Map(
@@ -193,6 +195,7 @@ export function BotRail(props: {
           ? (savedConnectionsById[environmentId]?.environmentLabel ?? null)
           : null;
         const open = () => {
+          setFocus({ environmentId, botId: bot.id });
           if (rail.target === null) {
             openBotSettings(environmentId, bot);
             return;

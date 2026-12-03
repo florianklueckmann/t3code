@@ -82,6 +82,8 @@ import {
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { ATTENTION_DOT_CLASS, BotRail } from "../bots/BotRail";
+import { BotFocusChip } from "../bots/BotFocusChip";
+import { useThreadListBotFocus } from "../bots/useThreadListBotFocus";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 
 type SidebarListItem =
@@ -245,6 +247,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     toggleSnoozedShelf,
     toggleWorkingShelf,
   } = useThreadListV2ShelfPreferences();
+  const { focus: botFocus } = useThreadListBotFocus();
   const now = useThreadListNow(threads);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
@@ -290,6 +293,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
+    botFocus,
   });
   const listItems: readonly SidebarListItem[] =
     settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
@@ -579,12 +583,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     !catalogState.hasReadyEnvironment &&
     !catalogState.hasConnectingEnvironment;
   const botRail = (
-    <BotRail
-      threads={threads}
-      projects={projects}
-      pane="sidebar"
-      scopedProjectKeys={projectFilter.areaFilter?.scopedProjectKeys ?? null}
-    />
+    <>
+      <BotRail
+        threads={threads}
+        projects={projects}
+        pane="sidebar"
+        scopedProjectKeys={projectFilter.areaFilter?.scopedProjectKeys ?? null}
+      />
+      <BotFocusChip pane="sidebar" />
+    </>
   );
   const listEmpty = (
     <View>
