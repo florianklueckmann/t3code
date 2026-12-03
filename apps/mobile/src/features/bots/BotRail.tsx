@@ -1,6 +1,12 @@
 import type { MenuAction } from "@react-native-menu/menu";
-import { useNavigation } from "@react-navigation/native";
-import { resolveBotAppearance } from "@t3tools/client-runtime/bot-appearance";
+import { useAtomValue } from "@effect/atom-react";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
+import {
+  resolveBotAppearance,
+  resolveBotMood,
+  type BotMood,
+  type BotMotionLevel,
+} from "@t3tools/client-runtime/bot-appearance";
 import {
   BOT_OWN_HOME_LABEL,
   botRailConversations,
@@ -12,12 +18,15 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { mayBeBotHomeThreadId, type BotSummary, type EnvironmentId } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { BotAvatar } from "../../components/BotAvatar";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
+import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
 import { cn } from "../../lib/cn";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { startBotEditor } from "../settings/bot-editor";
@@ -54,6 +63,31 @@ const ATTENTION_LABEL = {
 const threadUrgency = (thread: EnvironmentThreadShell) =>
   threadListV2AttentionUrgency(resolveThreadListV2Attention(thread));
 
+/** A usage limit is not something the user answers, so the Bot keeps its idle face. */
+const ATTENTION_MOOD = {
+  approval: "attention",
+  input: "attention",
+  request: "attention",
+  failed: "failed",
+  limited: "idle",
+  done: "done",
+  working: "working",
+} as const satisfies Record<ThreadListV2Attention, BotMood>;
+
+/** Expressive loops only while the rail is on screen and the app in front. */
+function useBotMotion(): BotMotionLevel {
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const preference = AsyncResult.isSuccess(preferences)
+    ? (preferences.value.botMotion ?? "subtle")
+    : "subtle";
+  const reduceMotion = useReduceMotionEnabled();
+  const active = useAppActive();
+  const focused = useIsFocused();
+  const visible = active && focused;
+  if (reduceMotion) return "off";
+  return preference === "expressive" && !visible ? "subtle" : preference;
+}
+
 /** The Bots above the thread list; each opens its home conversation that needs the user most. */
 export function BotRail(props: {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
@@ -70,6 +104,7 @@ export function BotRail(props: {
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
   const { savedConnectionsById } = useSavedRemoteConnections();
+  const motion = useBotMotion();
   if (bots.length === 0) return null;
 
   const homeThreadByKey = new Map(
@@ -120,6 +155,11 @@ export function BotRail(props: {
         }));
         const attention =
           rail.mostUrgent === null ? null : resolveThreadListV2Attention(rail.mostUrgent);
+        const mood = resolveBotMood(
+          conversations.flatMap((conversation) =>
+            conversation.attention === null ? [] : [ATTENTION_MOOD[conversation.attention]],
+          ),
+        );
         const environmentLabel = showsEnvironment
           ? (savedConnectionsById[environmentId]?.environmentLabel ?? null)
           : null;
@@ -183,7 +223,12 @@ export function BotRail(props: {
               className="w-16 items-center active:opacity-70"
             >
               <View className="h-12 w-12 items-center justify-center">
-                <BotAvatar appearance={resolveBotAppearance(bot)} size={32} />
+                <BotAvatar
+                  appearance={resolveBotAppearance(bot)}
+                  size={32}
+                  mood={mood}
+                  motion={motion}
+                />
                 {attention === null ? null : (
                   <View
                     className={cn(

@@ -443,6 +443,60 @@ it.effect("keeps a chosen appearance through restarts and other edits until rese
   }).pipe(Effect.provide(layerDatabase)),
 );
 
+it.effect("keeps the parts an older client cannot show when it edits the look", () =>
+  Effect.gen(function* () {
+    yield* seedProjects;
+    const world = yield* makeThreadWorld;
+    yield* withServices(world.threadLayer, ({ bots }) =>
+      Effect.gen(function* () {
+        yield* createCampaignBot(bots);
+        const full = {
+          color: "sky",
+          face: "happy",
+          topper: "antenna",
+          shape: "squircle",
+          eyes: "wide",
+          mouth: "grin",
+          accessory: "headset",
+        } as const;
+        assert.deepStrictEqual((yield* bots.update({ botId, appearance: full })).appearance, full);
+
+        const recolored = yield* bots.update({
+          botId,
+          appearance: { color: "lime", face: "happy", topper: "antenna" },
+        });
+        assert.deepStrictEqual(recolored.appearance, { ...full, color: "lime" });
+
+        // The overrides were tuned for the old face; the new face shows its own.
+        const refaced = yield* bots.update({
+          botId,
+          appearance: { color: "lime", face: "sleepy", topper: "antenna" },
+        });
+        assert.deepStrictEqual(refaced.appearance, {
+          color: "lime",
+          face: "sleepy",
+          topper: "antenna",
+          shape: "squircle",
+          accessory: "headset",
+        });
+
+        // A current client sends every part, so clearing an override sticks.
+        const cleared = yield* bots.update({
+          botId,
+          appearance: { color: "lime", face: "sleepy", topper: "none", shape: "rounded" },
+        });
+        assert.deepStrictEqual(cleared.appearance, {
+          color: "lime",
+          face: "sleepy",
+          topper: "none",
+          shape: "rounded",
+        });
+        assert.isNull((yield* bots.update({ botId, appearance: null })).appearance);
+      }),
+    );
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
 it.effect("detach and reattach keep the same conversation and its guidance", () =>
   Effect.gen(function* () {
     yield* seedProjects;

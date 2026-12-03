@@ -117,6 +117,31 @@ export const encodeSources = Schema.encodeSync(SourcesJson);
 const encodeAppearanceJson = Schema.encodeSync(Schema.fromJsonString(BotAppearance));
 export const encodeAppearance = (appearance: BotAppearance | null): string | null =>
   appearance === null ? null : encodeAppearanceJson(appearance);
+const decodeAppearanceOption = Schema.decodeOption(AppearanceJson);
+const encodeReceivedAppearanceJson = Schema.encodeSync(AppearanceJson);
+
+/**
+ * The stored look after an edit. A look without `shape` comes from a client older than the
+ * parts, so the parts it cannot show stay; eye and mouth overrides go when its face changes.
+ */
+export const encodeAppearanceUpdate = (
+  storedJson: string | null,
+  next: BotAppearance | null,
+): string | null => {
+  if (next === null || next.shape !== undefined || storedJson === null) {
+    return encodeAppearance(next);
+  }
+  const stored = Option.getOrNull(decodeAppearanceOption(storedJson));
+  if (stored === null) return encodeAppearance(next);
+  const keepFace = stored.face === next.face;
+  return encodeReceivedAppearanceJson({
+    ...next,
+    ...(stored.shape === undefined ? {} : { shape: stored.shape }),
+    ...(stored.accessory === undefined ? {} : { accessory: stored.accessory }),
+    ...(keepFace && stored.eyes !== undefined ? { eyes: stored.eyes } : {}),
+    ...(keepFace && stored.mouth !== undefined ? { mouth: stored.mouth } : {}),
+  });
+};
 const decodeDetail = Schema.decodeUnknownEffect(BotDetail);
 export const decodeModelSelection = Schema.decodeUnknownEffect(ModelSelectionJson);
 const decodeSources = Schema.decodeUnknownEffect(SourcesJson);

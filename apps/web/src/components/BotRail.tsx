@@ -1,4 +1,8 @@
-import { resolveBotAppearance } from "@t3tools/client-runtime/bot-appearance";
+import {
+  resolveBotAppearance,
+  resolveBotMood,
+  type BotMotionLevel,
+} from "@t3tools/client-runtime/bot-appearance";
 import {
   BOT_OWN_HOME_LABEL,
   botOwnHome,
@@ -15,6 +19,7 @@ import { Fragment, type MouseEvent, type WheelEvent } from "react";
 import { isElectron } from "../env";
 import { useClientSettings } from "../hooks/useSettings";
 import { useAreaScopedProjectKeys } from "../hooks/useAreaScopedProjectKeys";
+import { useWindowActive } from "../hooks/useWindowActive";
 import { botProjectKeys, isBotInProjectScope } from "@t3tools/client-runtime/state/project-areas";
 import { cn } from "../lib/utils";
 import { readLocalApi } from "../localApi";
@@ -25,7 +30,11 @@ import { serverEnvironment } from "../state/server";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
 import { BotAvatar } from "./BotAvatar";
-import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "./Sidebar.logic";
+import {
+  resolveBotThreadMood,
+  resolveSidebarFolderDot,
+  resolveThreadLastVisitedAt,
+} from "./Sidebar.logic";
 import { useSidebar } from "./ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 
@@ -54,6 +63,13 @@ const DOT_LABEL: Readonly<Record<BotDot, string>> = {
 
 function threadDot(thread: Parameters<typeof resolveSidebarFolderDot>[0][number]): BotDot | null {
   return resolveSidebarFolderDot([thread]);
+}
+
+/** Expressive loops only while the user can see the window. */
+function useBotMotion(): BotMotionLevel {
+  const preference = useClientSettings((settings) => settings.botMotion);
+  const active = useWindowActive();
+  return preference === "expressive" && !active ? "subtle" : preference;
 }
 
 /** On phones the rail sits in the sidebar sheet, which should close once the user picks. */
@@ -88,10 +104,7 @@ export function SidebarBotBar({ position }: { readonly position: "top" | "bottom
       environmentIds={environmentIds}
       orientation="horizontal"
       tooltipSide={position === "top" ? "bottom" : "top"}
-      className={cn(
-        "mx-(--sidebar-content-inset)",
-        position === "top" ? "mb-1" : "mt-1 mb-0.5",
-      )}
+      className={cn("mx-(--sidebar-content-inset)", position === "top" ? "mb-1" : "mt-1 mb-0.5")}
     />
   );
 }
@@ -292,6 +305,12 @@ function BotRailItem({
   const conversations = rail.projects;
   const target = rail.target;
   const dot = rail.mostUrgent === null ? null : threadDot(rail.mostUrgent);
+  const mood = resolveBotMood(
+    [rail.ownHome, ...conversations].flatMap((entry) =>
+      entry?.thread ? [resolveBotThreadMood(entry.thread)] : [],
+    ),
+  );
+  const motion = useBotMotion();
   const selected =
     routeRef !== null &&
     routeRef.environmentId === environmentId &&
@@ -388,7 +407,7 @@ function BotRailItem({
             />
           }
         >
-          <BotAvatar appearance={resolveBotAppearance(bot)} size={26} />
+          <BotAvatar appearance={resolveBotAppearance(bot)} size={26} mood={mood} motion={motion} />
           <span className="sr-only">
             {bot.name}
             {dot ? `, ${DOT_LABEL[dot]}` : ""}

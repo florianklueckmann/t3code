@@ -532,6 +532,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("bots rail capsule sidebar top bottom left placement")],
   },
   {
+    id: "bot-motion",
+    title: msg("Bot motion"),
+    to: "/settings/general",
+    searchTerms: [msg("bots animation mood status expressive subtle reduced motion")],
+  },
+  {
     id: "boring-sidebar",
     title: msg("Boring sidebar (group by project)"),
     to: "/settings/labs",

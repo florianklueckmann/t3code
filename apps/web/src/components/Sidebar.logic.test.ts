@@ -39,6 +39,7 @@ import {
   resolveSidebarDropVerb,
   groupSidebarThreadsByProject,
   resolveOutOfScopeDot,
+  resolveBotThreadMood,
   resolveSidebarFolderDot,
   sidebarFolderExpansionKeys,
   withoutRemovedCheckout,
@@ -1820,6 +1821,49 @@ describe("resolveSidebarFolderDot", () => {
     expect(resolveSidebarFolderDot([idle, working])).toBe("working");
     expect(resolveSidebarFolderDot([working, unread])).toBe("unread");
     expect(resolveSidebarFolderDot([unread, limited])).toBe("attention");
+  });
+});
+
+describe("resolveBotThreadMood", () => {
+  const idle = {
+    hasActionableProposedPlan: false,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    interactionMode: "default" as const,
+    latestRun: makeLatestRun(),
+    lastVisitedAt: "2026-03-09T10:06:00.000Z",
+    runtime: null,
+  };
+  const runtime = {
+    status: "running" as const,
+    activeRunId: null,
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerName: "Codex",
+    lastError: null,
+    updatedAt: "2026-03-09T10:00:00.000Z",
+  };
+
+  it("follows the rail's real signals", () => {
+    expect(resolveBotThreadMood(idle)).toBe("idle");
+    expect(resolveBotThreadMood({ ...idle, runtime })).toBe("working");
+    expect(resolveBotThreadMood({ ...idle, hasPendingApprovals: true })).toBe("attention");
+    expect(resolveBotThreadMood({ ...idle, hasPendingUserInput: true })).toBe("attention");
+  });
+
+  it("is done only while the completion is unseen", () => {
+    expect(resolveBotThreadMood({ ...idle, lastVisitedAt: "2026-03-09T10:04:00.000Z" })).toBe(
+      "done",
+    );
+    expect(resolveBotThreadMood(idle)).toBe("idle");
+  });
+
+  it("keeps a usage limit from looking like the Bot waits for an answer", () => {
+    const limited = {
+      ...idle,
+      runtime: { ...runtime, status: "failed" as const, lastErrorClass: "usage_limit" as const },
+    };
+    expect(resolveSidebarFolderDot([limited])).toBe("attention");
+    expect(resolveBotThreadMood(limited)).toBe("idle");
   });
 });
 

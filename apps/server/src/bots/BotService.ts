@@ -569,7 +569,7 @@ const make = Effect.gen(function* () {
           appearanceJson:
             input.appearance === undefined
               ? bot.appearance_json
-              : BotStore.encodeAppearance(input.appearance),
+              : BotStore.encodeAppearanceUpdate(bot.appearance_json, input.appearance),
           updatedAt: now,
         }),
       )
