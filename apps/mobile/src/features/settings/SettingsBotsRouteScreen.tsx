@@ -40,6 +40,7 @@ import { BotAttentionSection } from "./BotAttentionSection";
 import { BotHomeCheckSection } from "./BotHomeCheckSection";
 import { BotMaintenanceSection } from "./BotMaintenanceSection";
 import { BotMcpGrantsSection } from "./BotMcpGrantsSection";
+import { BotMotionSection } from "./BotMotionSection";
 import { BotLearningSection } from "./BotLearningSection";
 import { BotRoutinesSection } from "./BotRoutinesSection";
 import {
@@ -162,6 +163,7 @@ export function SettingsBotsRouteScreen() {
                 : "No environments match these filters. Change the filter above."}
             </Text>
           )}
+          <BotMotionSection />
         </ScrollView>
       </SettingsScreen>
     </>

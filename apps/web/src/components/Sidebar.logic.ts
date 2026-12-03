@@ -1,3 +1,4 @@
+import type { BotMood } from "@t3tools/client-runtime/bot-appearance";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { threadKey as threadEntityKey } from "@t3tools/client-runtime/state/entities";
@@ -1068,6 +1069,25 @@ export function resolveSidebarFolderDot(
   if (hasUnread) return "unread";
   if (statuses.has("working") || statuses.has("preparing")) return "working";
   return null;
+}
+
+/** A Bot's face for one of its conversations. A usage limit shares the attention dot, but
+ * nothing there is for the user to answer, so the Bot keeps its idle face. */
+export function resolveBotThreadMood(
+  thread: ThreadStatusInput & SidebarThreadStatusInput,
+): BotMood {
+  switch (resolveSidebarFolderDot([thread])) {
+    case "attention":
+      return resolveSidebarRowStatus(thread) === "limited" ? "idle" : "attention";
+    case "failed":
+      return "failed";
+    case "unread":
+      return "done";
+    case "working":
+      return "working";
+    case null:
+      return "idle";
+  }
 }
 
 /**

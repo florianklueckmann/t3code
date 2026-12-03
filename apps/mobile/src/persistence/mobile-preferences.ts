@@ -22,7 +22,7 @@ import {
   PullRequestMergeMethod,
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
-import { ToolCallVisibility } from "@t3tools/contracts/settings";
+import { BotMotion, ToolCallVisibility } from "@t3tools/contracts/settings";
 import type { HiddenBotTaskCards } from "@t3tools/client-runtime/bots";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
 import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
@@ -188,6 +188,8 @@ export interface Preferences {
   readonly projectGroupingEnabled?: boolean;
   readonly projectGroupingMode?: SidebarProjectGroupingMode;
   readonly toolCallVisibility?: ToolCallVisibility;
+  /** Unset is "subtle", like the web client's `botMotion`. */
+  readonly botMotion?: BotMotion;
   /** Thread list card layout, stored like the web client's `sidebarRowLayout`. */
   readonly threadRowLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly workingShelfEnabled?: boolean;
@@ -249,6 +251,7 @@ export class MobilePreferencesStore extends Context.Service<
 >()("@t3tools/mobile/persistence/mobile-preferences/MobilePreferencesStore") {}
 
 const isToolCallVisibility = Schema.is(ToolCallVisibility);
+const isBotMotion = Schema.is(BotMotion);
 const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
 
 function sanitizePreferences(parsed: Preferences): Preferences {
@@ -289,6 +292,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     projectGroupingEnabled?: boolean;
     projectGroupingMode?: SidebarProjectGroupingMode;
     toolCallVisibility?: ToolCallVisibility;
+    botMotion?: BotMotion;
     threadRowLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
     workingShelfEnabled?: boolean;
     workflowQuestionKind?: string;
@@ -453,6 +457,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (isToolCallVisibility(parsed.toolCallVisibility)) {
     preferences.toolCallVisibility = parsed.toolCallVisibility;
+  }
+  if (isBotMotion(parsed.botMotion)) {
+    preferences.botMotion = parsed.botMotion;
   }
   if (typeof parsed.threadRowLayout === "object" && parsed.threadRowLayout !== null) {
     preferences.threadRowLayout = Object.fromEntries(

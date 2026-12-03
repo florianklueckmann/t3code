@@ -105,12 +105,25 @@ export const BOT_APPEARANCE_FACES = [
   "focused",
 ] as const;
 export const BOT_APPEARANCE_TOPPERS = ["none", "antenna", "ears", "sprout", "bow"] as const;
+/** The first entry is the body every Bot had before shapes existed. */
+export const BOT_APPEARANCE_SHAPES = ["rounded", "round", "square", "capsule", "squircle"] as const;
+export const BOT_APPEARANCE_EYES = ["dot", "wide", "closed", "caret", "bar", "wink"] as const;
+export const BOT_APPEARANCE_MOUTHS = ["smile", "soft", "open", "grin", "flat"] as const;
+export const BOT_APPEARANCE_ACCESSORIES = ["none", "glasses", "headset", "visor"] as const;
 
-/** How a Bot looks in clients. Presentation only: it never reaches the model. */
+/**
+ * How a Bot looks in clients. Presentation only: it never reaches the model.
+ * `eyes` and `mouth` override the face's own; absent follows the face. Clients that know
+ * `shape` always send it, so a look without it comes from an older client.
+ */
 export const BotAppearance = Schema.Struct({
   color: Schema.Literals(BOT_APPEARANCE_COLORS),
   face: Schema.Literals(BOT_APPEARANCE_FACES),
   topper: Schema.Literals(BOT_APPEARANCE_TOPPERS),
+  shape: Schema.optionalKey(Schema.Literals(BOT_APPEARANCE_SHAPES)),
+  eyes: Schema.optionalKey(Schema.Literals(BOT_APPEARANCE_EYES)),
+  mouth: Schema.optionalKey(Schema.Literals(BOT_APPEARANCE_MOUTHS)),
+  accessory: Schema.optionalKey(Schema.Literals(BOT_APPEARANCE_ACCESSORIES)),
 });
 export type BotAppearance = typeof BotAppearance.Type;
 
@@ -124,6 +137,10 @@ export const ReceivedBotAppearance = Schema.Struct({
   color: BotAppearanceValue,
   face: BotAppearanceValue,
   topper: BotAppearanceValue,
+  shape: Schema.optionalKey(BotAppearanceValue),
+  eyes: Schema.optionalKey(BotAppearanceValue),
+  mouth: Schema.optionalKey(BotAppearanceValue),
+  accessory: Schema.optionalKey(BotAppearanceValue),
 });
 export type ReceivedBotAppearance = typeof ReceivedBotAppearance.Type;
 

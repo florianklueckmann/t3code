@@ -785,6 +785,9 @@ function BotEditorForm({
               botId={saved?.id ?? newBotId}
               appearance={draft.appearance}
               supported={appearanceSupported}
+              partsSupported={
+                environment.serverConfig?.environment.capabilities.botAppearanceParts === true
+              }
               environmentLabel={environment.label}
               disabled={saving || archived}
               onChange={(appearance) => setDraft((prev) => ({ ...prev, appearance }))}
