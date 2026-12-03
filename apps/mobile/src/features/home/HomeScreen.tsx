@@ -98,6 +98,7 @@ import {
 import { ThreadListFilters } from "./ThreadListFilters";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import { ATTENTION_DOT_CLASS, BotRail } from "../bots/BotRail";
+import { BotFocusChip } from "../bots/BotFocusChip";
 import { useThreadListBotFocus } from "../bots/useThreadListBotFocus";
 
 interface HomeScreenProps {
@@ -678,12 +679,15 @@ export function HomeScreen(props: HomeScreenProps) {
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
   const botRail = (
-    <BotRail
-      threads={props.threads}
-      projects={props.projects}
-      pane={primaryColumn ? "sidebar" : "screen"}
-      scopedProjectKeys={projectFilter.areaFilter?.scopedProjectKeys ?? null}
-    />
+    <>
+      <BotRail
+        threads={props.threads}
+        projects={props.projects}
+        pane={primaryColumn ? "sidebar" : "screen"}
+        scopedProjectKeys={projectFilter.areaFilter?.scopedProjectKeys ?? null}
+      />
+      <BotFocusChip pane={primaryColumn ? "sidebar" : "screen"} />
+    </>
   );
 
   const v2ListHeader = (

@@ -82,6 +82,7 @@ import {
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { ATTENTION_DOT_CLASS, BotRail } from "../bots/BotRail";
+import { BotFocusChip } from "../bots/BotFocusChip";
 import { useThreadListBotFocus } from "../bots/useThreadListBotFocus";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 
@@ -582,12 +583,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     !catalogState.hasReadyEnvironment &&
     !catalogState.hasConnectingEnvironment;
   const botRail = (
-    <BotRail
-      threads={threads}
-      projects={projects}
-      pane="sidebar"
-      scopedProjectKeys={projectFilter.areaFilter?.scopedProjectKeys ?? null}
-    />
+    <>
+      <BotRail
+        threads={threads}
+        projects={projects}
+        pane="sidebar"
+        scopedProjectKeys={projectFilter.areaFilter?.scopedProjectKeys ?? null}
+      />
+      <BotFocusChip pane="sidebar" />
+    </>
   );
   const listEmpty = (
     <View>

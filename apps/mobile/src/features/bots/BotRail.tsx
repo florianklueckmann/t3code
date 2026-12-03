@@ -21,11 +21,8 @@ import { mayBeBotHomeThreadId, type BotSummary, type EnvironmentId } from "@t3to
 import { AsyncResult } from "effect/reactivity";
 import { Pressable, ScrollView, View } from "react-native";
 
-import { useGT } from "gt-react-native";
-
 import { BotAvatar } from "../../components/BotAvatar";
 import { AppText as Text } from "../../components/ui/AppText";
-import { Chip } from "../../components/ui/Chip";
 import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
 import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
@@ -118,23 +115,8 @@ export function BotRail(props: {
   const { savedConnectionsById } = useSavedRemoteConnections();
   const serverConfigs = useServerConfigs();
   const motion = useBotMotion();
-  const { focus, setFocus } = useThreadListBotFocus();
-  const focusedBot =
-    focus === null
-      ? null
-      : (connectedBots.find(
-          ({ environmentId, bot }) =>
-            environmentId === focus.environmentId && bot.id === focus.botId,
-        )?.bot ?? null);
-  const focusChip =
-    focus === null ? null : (
-      <BotFocusChip
-        name={focusedBot?.name ?? null}
-        sidebar={props.pane === "sidebar"}
-        onClear={() => setFocus(null)}
-      />
-    );
-  if (bots.length === 0) return focusChip;
+  const { setFocus } = useThreadListBotFocus();
+  if (bots.length === 0) return null;
 
   const homeThreadByKey = new Map(
     props.threads.flatMap((thread) =>
@@ -178,164 +160,140 @@ export function BotRail(props: {
   };
 
   return (
-    <>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        contentContainerClassName={cn("gap-1 pb-2", sidebar ? "px-1" : "px-3")}
-      >
-        {bots.map(({ environmentId, bot }) => {
-          const rail = botRailConversations(
-            bot,
-            (threadId) => homeThreadByKey.get(scopedThreadKey(environmentId, threadId)) ?? null,
-            threadUrgency,
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      contentContainerClassName={cn("gap-1 pb-2", sidebar ? "px-1" : "px-3")}
+    >
+      {bots.map(({ environmentId, bot }) => {
+        const rail = botRailConversations(
+          bot,
+          (threadId) => homeThreadByKey.get(scopedThreadKey(environmentId, threadId)) ?? null,
+          threadUrgency,
+        );
+        // The Bot's own Home leads the menu, above its project Homes.
+        const conversations = [
+          ...(rail.ownHome === null ? [] : [rail.ownHome]),
+          ...rail.projects,
+        ].map(({ context, thread }) => ({
+          context,
+          attention: thread === null ? null : resolveThreadListV2Attention(thread),
+          title: isBotOwnHome(context)
+            ? BOT_OWN_HOME_LABEL
+            : (projectTitleByKey.get(scopedProjectKey(environmentId, context.projectId)) ??
+              "Unknown project"),
+        }));
+        const attention =
+          rail.mostUrgent === null ? null : resolveThreadListV2Attention(rail.mostUrgent);
+        const mood = resolveBotMood(
+          conversations.flatMap((conversation) =>
+            conversation.attention === null ? [] : [ATTENTION_MOOD[conversation.attention]],
+          ),
+        );
+        const environmentLabel = showsEnvironment
+          ? (savedConnectionsById[environmentId]?.environmentLabel ?? null)
+          : null;
+        const open = () => {
+          setFocus({ environmentId, botId: bot.id });
+          if (rail.target === null) {
+            openBotSettings(environmentId, bot);
+            return;
+          }
+          selectDetail({
+            name: "Thread",
+            params: {
+              environmentId: String(environmentId),
+              threadId: String(rail.target.context.homeThreadId),
+            },
+          });
+        };
+        const canStartConversation =
+          serverConfigs.get(environmentId)?.environment.capabilities.botConversations === true &&
+          botConversationDefaultProjectId(bot) !== null;
+        const actions: MenuAction[] = [
+          ...conversations.map(({ context, attention: projectAttention, title }) => ({
+            id: `project:${context.projectId}`,
+            title,
+            ...(projectAttention === null ? {} : { subtitle: ATTENTION_LABEL[projectAttention] }),
+          })),
+          ...(canStartConversation
+            ? [{ id: "new-conversation", title: "New conversation", image: "plus.bubble" }]
+            : []),
+          { id: "settings", title: "Bot settings", image: "gearshape" },
+        ];
+        const handleMenuAction = ({ nativeEvent }: { nativeEvent: { event: string } }) => {
+          if (nativeEvent.event === "settings") {
+            openBotSettings(environmentId, bot);
+            return;
+          }
+          if (nativeEvent.event === "new-conversation") {
+            void startConversation(environmentId, bot);
+            return;
+          }
+          const conversation = conversations.find(
+            ({ context }) => `project:${context.projectId}` === nativeEvent.event,
           );
-          // The Bot's own Home leads the menu, above its project Homes.
-          const conversations = [
-            ...(rail.ownHome === null ? [] : [rail.ownHome]),
-            ...rail.projects,
-          ].map(({ context, thread }) => ({
-            context,
-            attention: thread === null ? null : resolveThreadListV2Attention(thread),
-            title: isBotOwnHome(context)
-              ? BOT_OWN_HOME_LABEL
-              : (projectTitleByKey.get(scopedProjectKey(environmentId, context.projectId)) ??
-                "Unknown project"),
-          }));
-          const attention =
-            rail.mostUrgent === null ? null : resolveThreadListV2Attention(rail.mostUrgent);
-          const mood = resolveBotMood(
-            conversations.flatMap((conversation) =>
-              conversation.attention === null ? [] : [ATTENTION_MOOD[conversation.attention]],
-            ),
-          );
-          const environmentLabel = showsEnvironment
-            ? (savedConnectionsById[environmentId]?.environmentLabel ?? null)
-            : null;
-          const open = () => {
-            setFocus({ environmentId, botId: bot.id });
-            if (rail.target === null) {
-              openBotSettings(environmentId, bot);
-              return;
-            }
-            selectDetail({
-              name: "Thread",
-              params: {
-                environmentId: String(environmentId),
-                threadId: String(rail.target.context.homeThreadId),
-              },
-            });
-          };
-          const canStartConversation =
-            serverConfigs.get(environmentId)?.environment.capabilities.botConversations === true &&
-            botConversationDefaultProjectId(bot) !== null;
-          const actions: MenuAction[] = [
-            ...conversations.map(({ context, attention: projectAttention, title }) => ({
-              id: `project:${context.projectId}`,
-              title,
-              ...(projectAttention === null ? {} : { subtitle: ATTENTION_LABEL[projectAttention] }),
-            })),
-            ...(canStartConversation
-              ? [{ id: "new-conversation", title: "New conversation", image: "plus.bubble" }]
-              : []),
-            { id: "settings", title: "Bot settings", image: "gearshape" },
-          ];
-          const handleMenuAction = ({ nativeEvent }: { nativeEvent: { event: string } }) => {
-            if (nativeEvent.event === "settings") {
-              openBotSettings(environmentId, bot);
-              return;
-            }
-            if (nativeEvent.event === "new-conversation") {
-              void startConversation(environmentId, bot);
-              return;
-            }
-            const conversation = conversations.find(
-              ({ context }) => `project:${context.projectId}` === nativeEvent.event,
-            );
-            if (conversation === undefined) return;
-            selectDetail({
-              name: "Thread",
-              params: {
-                environmentId: String(environmentId),
-                threadId: String(conversation.context.homeThreadId),
-              },
-            });
-          };
-          return (
-            <Menu
-              key={`${environmentId}:${bot.id}`}
-              shouldOpenOnLongPress
-              title={environmentLabel === null ? bot.name : `${bot.name} · ${environmentLabel}`}
-              actions={actions}
-              onPressAction={handleMenuAction}
+          if (conversation === undefined) return;
+          selectDetail({
+            name: "Thread",
+            params: {
+              environmentId: String(environmentId),
+              threadId: String(conversation.context.homeThreadId),
+            },
+          });
+        };
+        return (
+          <Menu
+            key={`${environmentId}:${bot.id}`}
+            shouldOpenOnLongPress
+            title={environmentLabel === null ? bot.name : `${bot.name} · ${environmentLabel}`}
+            actions={actions}
+            onPressAction={handleMenuAction}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={[
+                bot.name,
+                environmentLabel,
+                attention === null ? null : ATTENTION_LABEL[attention],
+              ]
+                .filter(Boolean)
+                .join(", ")}
+              accessibilityHint="Opens the Bot's conversation. Long press to pick a project."
+              onPress={open}
+              className="w-16 items-center active:opacity-70"
             >
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={[
-                  bot.name,
-                  environmentLabel,
-                  attention === null ? null : ATTENTION_LABEL[attention],
-                ]
-                  .filter(Boolean)
-                  .join(", ")}
-                accessibilityHint="Opens the Bot's conversation. Long press to pick a project."
-                onPress={open}
-                className="w-16 items-center active:opacity-70"
-              >
-                <View className="h-12 w-12 items-center justify-center">
-                  <BotAvatar
-                    appearance={resolveBotAppearance(bot)}
-                    size={32}
-                    mood={mood}
-                    motion={motion}
+              <View className="h-12 w-12 items-center justify-center">
+                <BotAvatar
+                  appearance={resolveBotAppearance(bot)}
+                  size={32}
+                  mood={mood}
+                  motion={motion}
+                />
+                {attention === null ? null : (
+                  <View
+                    className={cn(
+                      "absolute top-1.5 right-1.5 h-3 w-3 rounded-full border-2",
+                      sidebar ? "border-drawer" : "border-screen",
+                      ATTENTION_DOT_CLASS[attention],
+                    )}
                   />
-                  {attention === null ? null : (
-                    <View
-                      className={cn(
-                        "absolute top-1.5 right-1.5 h-3 w-3 rounded-full border-2",
-                        sidebar ? "border-drawer" : "border-screen",
-                        ATTENTION_DOT_CLASS[attention],
-                      )}
-                    />
-                  )}
-                </View>
-                <Text
-                  className={cn(
-                    "w-full text-center text-xs",
-                    sidebar ? "text-drawer-foreground-muted" : "text-foreground-muted",
-                  )}
-                  numberOfLines={1}
-                >
-                  {bot.name}
-                </Text>
-              </Pressable>
-            </Menu>
-          );
-        })}
-      </ScrollView>
-      {focusChip}
-    </>
-  );
-}
-
-/** Shows which Bot's open threads lead the list; tapping it clears that focus. */
-function BotFocusChip(props: {
-  readonly name: string | null;
-  readonly sidebar: boolean;
-  readonly onClear: () => void;
-}) {
-  const gt = useGT();
-  const name = props.name ?? gt`Bot`;
-  return (
-    <View className={cn("flex-row pb-2", props.sidebar ? "px-1" : "px-3")}>
-      <Chip
-        label={gt`Focus: ${{ bot: name }}`}
-        trailingIcon="xmark"
-        size="small"
-        accessibilityLabel={gt`Stop focusing on ${{ bot: name }}`}
-        onPress={props.onClear}
-      />
-    </View>
+                )}
+              </View>
+              <Text
+                className={cn(
+                  "w-full text-center text-xs",
+                  sidebar ? "text-drawer-foreground-muted" : "text-foreground-muted",
+                )}
+                numberOfLines={1}
+              >
+                {bot.name}
+              </Text>
+            </Pressable>
+          </Menu>
+        );
+      })}
+    </ScrollView>
   );
 }
