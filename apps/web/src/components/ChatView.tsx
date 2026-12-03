@@ -87,6 +87,7 @@ import {
   type ChatFileAttachment,
   isBotHomeProjectId,
   mayBeBotHomeThreadId,
+  mayBeBotWorkThreadId,
   type EnvironmentId,
   type MessageId,
   type ModelSelection,
@@ -2567,7 +2568,10 @@ export default function ChatView(props: ChatViewProps) {
   // The server runs a Bot conversation in the project root, like its Home.
   const workspaceModesOffered =
     draftThread?.botId === undefined &&
-    (!isServerThread || activeThread?.botId === undefined) &&
+    // A task's work thread keeps its own worktree.
+    (!isServerThread ||
+      activeThread?.botId === undefined ||
+      mayBeBotWorkThreadId(activeThread.id)) &&
     offersWorkspaceModes({
       isScratchProject: activeProjectIsScratch,
       isGitRepo,
