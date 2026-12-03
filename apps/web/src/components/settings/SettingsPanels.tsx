@@ -23,6 +23,7 @@ import {
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   type ResponseStreamingMode,
   type QuitConfirmationMode,
+  SidebarBotBarPosition,
   SidebarProjectSortOrder,
   ScreenReaderAnnouncements,
   ToolCallVisibility,
@@ -158,6 +159,13 @@ const SIDEBAR_PROJECT_SORT_ORDER_LABELS: Record<SidebarProjectSortOrder, string>
   manual: msg("Manual"),
 };
 const isSidebarProjectSortOrder = Schema.is(SidebarProjectSortOrder);
+
+const SIDEBAR_BOT_BAR_POSITION_LABELS: Record<SidebarBotBarPosition, string> = {
+  bottom: msg("Bottom"),
+  top: msg("Top"),
+  left: msg("Left"),
+};
+const isSidebarBotBarPosition = Schema.is(SidebarBotBarPosition);
 
 const TIMESTAMP_FORMAT_LABELS = {
   locale: msg("System default"),
@@ -553,6 +561,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [gt`Working section`]
       : []),
+    ...(settings.sidebarBotBarPosition !== DEFAULT_UNIFIED_SETTINGS.sidebarBotBarPosition
+      ? [gt`Bot bar position`]
+      : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [gt`Auto-settle inactive threads`]
       : []),
@@ -750,6 +761,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+      sidebarBotBarPosition: DEFAULT_UNIFIED_SETTINGS.sidebarBotBarPosition,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
@@ -996,6 +1008,50 @@ export function GeneralSettingsPanel() {
               }
               aria-label={gt`Working section`}
             />
+          }
+        />
+        <SettingsRow
+          {...setting("bot-bar-position")}
+          description={
+            <T>
+              Where your Bots sit. Top and bottom put them inside the sidebar; left keeps them
+              visible while the sidebar is collapsed.
+            </T>
+          }
+          resetAction={
+            settings.sidebarBotBarPosition !== DEFAULT_UNIFIED_SETTINGS.sidebarBotBarPosition ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset bot bar position to default`}
+                onClick={() =>
+                  updateSettings({
+                    sidebarBotBarPosition: DEFAULT_UNIFIED_SETTINGS.sidebarBotBarPosition,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Select
+              value={settings.sidebarBotBarPosition}
+              onValueChange={(value) => {
+                if (isSidebarBotBarPosition(value)) {
+                  updateSettings({ sidebarBotBarPosition: value });
+                }
+              }}
+            >
+              <SelectTrigger size="sm" className="w-full sm:w-44" aria-label={gt`Bot bar position`}>
+                <SelectValue>
+                  {m(SIDEBAR_BOT_BAR_POSITION_LABELS[settings.sidebarBotBarPosition])}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {SidebarBotBarPosition.literals.map((position) => (
+                  <SelectItem hideIndicator key={position} value={position}>
+                    {m(SIDEBAR_BOT_BAR_POSITION_LABELS[position])}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
           }
         />
       </SettingsSection>
