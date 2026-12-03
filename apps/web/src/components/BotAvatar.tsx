@@ -2,8 +2,12 @@ import {
   BOT_FIGURE_VIEW_BOX,
   botFigureShapes,
   type BotFigureShape,
+  type BotMood,
+  type BotMotionLevel,
 } from "@t3tools/client-runtime/bot-appearance";
 import type { BotAppearance } from "@t3tools/contracts";
+
+import { cn } from "../lib/utils";
 
 function paint(shape: BotFigureShape) {
   return {
@@ -38,14 +42,21 @@ function Shape({ shape }: { readonly shape: BotFigureShape }) {
   }
 }
 
-/** Decorative: always render the Bot's name next to it. */
+/**
+ * Decorative: always render the Bot's name, and its status in words, next to it. Motion is
+ * CSS only (`.bot-avatar` in index.css), so a mood change costs no script per avatar.
+ */
 export function BotAvatar({
   appearance,
   size,
+  mood = "idle",
+  motion = "off",
   className,
 }: {
   readonly appearance: BotAppearance;
   readonly size: number;
+  readonly mood?: BotMood;
+  readonly motion?: BotMotionLevel;
   readonly className?: string;
 }) {
   return (
@@ -53,11 +64,13 @@ export function BotAvatar({
       width={size}
       height={size}
       viewBox={BOT_FIGURE_VIEW_BOX}
-      className={className}
+      className={cn("bot-avatar", className)}
+      data-mood={mood === "idle" ? undefined : mood}
+      data-motion={motion === "off" ? undefined : motion}
       aria-hidden
       focusable={false}
     >
-      {botFigureShapes(appearance, size).map((shape, index) => (
+      {botFigureShapes(appearance, size, mood).map((shape, index) => (
         // Shapes have no identity of their own; their order is the paint order.
         // oxlint-disable-next-line react/no-array-index-key
         <Shape key={index} shape={shape} />

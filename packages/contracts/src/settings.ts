@@ -98,6 +98,11 @@ export const SidebarBotBarPosition = Schema.Literals(["bottom", "top", "left"]);
 export type SidebarBotBarPosition = typeof SidebarBotBarPosition.Type;
 const DEFAULT_SIDEBAR_BOT_BAR_POSITION: SidebarBotBarPosition = "bottom";
 
+/** How Bots react to their state: subtle plays one short motion per change, never in idle. */
+export const BotMotion = Schema.Literals(["off", "subtle", "expressive"]);
+export type BotMotion = typeof BotMotion.Type;
+const DEFAULT_BOT_MOTION: BotMotion = "subtle";
+
 export const SidebarProjectGroupingMode = Schema.Literals([
   "repository",
   "repository_path",
@@ -607,6 +612,7 @@ export const ClientSettingsSchema = Schema.Struct({
   sidebarBotBarPosition: SidebarBotBarPosition.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_BOT_BAR_POSITION)),
   ),
+  botMotion: BotMotion.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_MOTION))),
   timestampFormat: TimestampFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMESTAMP_FORMAT)),
   ),
@@ -2263,6 +2269,7 @@ export const ClientSettingsPatch = Schema.Struct({
   sidebarProjectSortOrder: Schema.optionalKey(SidebarProjectSortOrder),
   sidebarThreadSortOrder: Schema.optionalKey(SidebarThreadSortOrder),
   sidebarBotBarPosition: Schema.optionalKey(SidebarBotBarPosition),
+  botMotion: Schema.optionalKey(BotMotion),
   timestampFormat: Schema.optionalKey(TimestampFormat),
   voiceMicrophone: Schema.optionalKey(Schema.String),
   voiceMicrophones: Schema.optionalKey(Schema.Array(VoiceMicrophoneEntry)),

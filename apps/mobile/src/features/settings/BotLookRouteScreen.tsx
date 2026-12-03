@@ -1,9 +1,16 @@
 import {
+  BOT_ACCESSORY_OPTIONS,
   BOT_COLOR_OPTIONS,
   BOT_COLOR_PALETTE,
+  BOT_EYES_OPTIONS,
   BOT_FACE_OPTIONS,
+  BOT_MOUTH_OPTIONS,
+  BOT_SHAPE_OPTIONS,
   BOT_TOPPER_OPTIONS,
+  completeBotAppearance,
   defaultBotAppearance,
+  randomBotAppearance,
+  type BotMood,
 } from "@t3tools/client-runtime/bot-appearance";
 import type { BotAppearance } from "@t3tools/contracts";
 import type { ReactNode } from "react";
@@ -14,13 +21,43 @@ import { BotAvatar } from "../../components/BotAvatar";
 import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { useEnvironmentServerConfig } from "../../state/entities";
 import { useBotEditor } from "./bot-editor";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 
+const MOOD_PREVIEWS: ReadonlyArray<{ readonly mood: BotMood; readonly label: string }> = [
+  { mood: "idle", label: "Idle" },
+  { mood: "working", label: "Working" },
+  { mood: "attention", label: "Needs you" },
+  { mood: "done", label: "Done" },
+  { mood: "failed", label: "Failed" },
+];
+
+/** A look this server can keep: servers without parts would silently drop them. */
+function storable(appearance: BotAppearance, partsSupported: boolean): BotAppearance {
+  return completeBotAppearance(
+    partsSupported
+      ? appearance
+      : { color: appearance.color, face: appearance.face, topper: appearance.topper },
+  );
+}
+
+function withEyes(appearance: BotAppearance, eyes: BotAppearance["eyes"]): BotAppearance {
+  const { eyes: _replaced, ...rest } = appearance;
+  return eyes === undefined ? rest : { ...rest, eyes };
+}
+
+function withMouth(appearance: BotAppearance, mouth: BotAppearance["mouth"]): BotAppearance {
+  const { mouth: _replaced, ...rest } = appearance;
+  return mouth === undefined ? rest : { ...rest, mouth };
+}
+
 /** Edits the look in the open Bot draft; the Bot form's save keeps it. */
 export function BotLookRouteScreen() {
-  const { draft, setDraft } = useBotEditor();
+  const { draft, setDraft, environmentId } = useBotEditor();
+  const config = useEnvironmentServerConfig(environmentId);
+  const partsSupported = config?.environment.capabilities.botAppearanceParts === true;
   const insets = useSafeAreaInsets();
 
   if (!draft) {
@@ -32,11 +69,9 @@ export function BotLookRouteScreen() {
   }
 
   const shown = draft.appearance ?? defaultBotAppearance(draft.botId);
-  const set = (patch: Partial<BotAppearance>) =>
-    setDraft((current) => ({
-      ...current,
-      appearance: { ...(current.appearance ?? defaultBotAppearance(current.botId)), ...patch },
-    }));
+  const set = (next: BotAppearance) =>
+    setDraft((current) => ({ ...current, appearance: storable(next, partsSupported) }));
+  const preview = (patch: Partial<BotAppearance>) => storable({ ...shown, ...patch }, true);
 
   return (
     <SettingsScreen title="Look">
@@ -55,6 +90,25 @@ export function BotLookRouteScreen() {
             </Text>
           ) : null}
         </View>
+        <SettingsSection title="Preview at 24 px">
+          <View className="flex-row items-end justify-between px-4 py-3">
+            {MOOD_PREVIEWS.map(({ mood, label }) => (
+              <View
+                key={mood}
+                className="items-center gap-1"
+                accessible
+                accessibilityLabel={`${label} preview`}
+              >
+                <BotAvatar appearance={shown} size={24} mood={mood} />
+                <Text className="text-xs text-foreground-muted">{label}</Text>
+              </View>
+            ))}
+            <View className="items-center gap-1" accessible accessibilityLabel="14 px preview">
+              <BotAvatar appearance={shown} size={14} />
+              <Text className="text-xs text-foreground-muted">14 px</Text>
+            </View>
+          </View>
+        </SettingsSection>
         <SettingsSection title="Color">
           {/* Two even rows of four; eight in one row do not fit a phone. */}
           <View className="flex-row flex-wrap gap-y-2 p-3">
@@ -64,7 +118,7 @@ export function BotLookRouteScreen() {
                   label={option.label}
                   checked={shown.color === option.value}
                   round
-                  onPress={() => set({ color: option.value })}
+                  onPress={() => set({ ...shown, color: option.value })}
                 >
                   <View
                     className="size-7 rounded-full border border-black/10"
@@ -75,6 +129,25 @@ export function BotLookRouteScreen() {
             ))}
           </View>
         </SettingsSection>
+        {partsSupported ? (
+          <SettingsSection title="Shape">
+            <OptionRow>
+              {BOT_SHAPE_OPTIONS.map((option) => (
+                <OptionButton
+                  key={option.value}
+                  label={option.label}
+                  checked={(shown.shape ?? "rounded") === option.value}
+                  onPress={() => set({ ...shown, shape: option.value })}
+                >
+                  <BotAvatar
+                    appearance={preview({ shape: option.value, topper: "none" })}
+                    size={32}
+                  />
+                </OptionButton>
+              ))}
+            </OptionRow>
+          </SettingsSection>
+        ) : null}
         <SettingsSection title="Face">
           <OptionRow>
             {BOT_FACE_OPTIONS.map((option) => (
@@ -82,16 +155,63 @@ export function BotLookRouteScreen() {
                 key={option.value}
                 label={option.label}
                 checked={shown.face === option.value}
-                onPress={() => set({ face: option.value })}
+                // A new face brings its own eyes and mouth.
+                onPress={() => {
+                  const { eyes: _eyes, mouth: _mouth, ...rest } = shown;
+                  set({ ...rest, face: option.value });
+                }}
               >
                 <BotAvatar
-                  appearance={{ ...shown, face: option.value, topper: "none" }}
+                  appearance={{
+                    color: shown.color,
+                    face: option.value,
+                    topper: "none",
+                    shape: shown.shape ?? "rounded",
+                  }}
                   size={32}
                 />
               </OptionButton>
             ))}
           </OptionRow>
         </SettingsSection>
+        {partsSupported ? (
+          <>
+            <SettingsSection title="Eyes">
+              <OptionRow>
+                {[{ value: undefined, label: "Match face" }, ...BOT_EYES_OPTIONS].map((option) => (
+                  <OptionButton
+                    key={option.value ?? "face"}
+                    label={option.label}
+                    checked={shown.eyes === option.value}
+                    onPress={() => set(withEyes(shown, option.value))}
+                  >
+                    <BotAvatar
+                      appearance={withEyes(preview({ topper: "none" }), option.value)}
+                      size={32}
+                    />
+                  </OptionButton>
+                ))}
+              </OptionRow>
+            </SettingsSection>
+            <SettingsSection title="Mouth">
+              <OptionRow>
+                {[{ value: undefined, label: "Match face" }, ...BOT_MOUTH_OPTIONS].map((option) => (
+                  <OptionButton
+                    key={option.value ?? "face"}
+                    label={option.label}
+                    checked={shown.mouth === option.value}
+                    onPress={() => set(withMouth(shown, option.value))}
+                  >
+                    <BotAvatar
+                      appearance={withMouth(preview({ topper: "none" }), option.value)}
+                      size={32}
+                    />
+                  </OptionButton>
+                ))}
+              </OptionRow>
+            </SettingsSection>
+          </>
+        ) : null}
         <SettingsSection title="Topper">
           <OptionRow>
             {BOT_TOPPER_OPTIONS.map((option) => (
@@ -99,20 +219,44 @@ export function BotLookRouteScreen() {
                 key={option.value}
                 label={option.label}
                 checked={shown.topper === option.value}
-                onPress={() => set({ topper: option.value })}
+                onPress={() => set({ ...shown, topper: option.value })}
               >
                 <BotAvatar appearance={{ ...shown, topper: option.value }} size={32} />
               </OptionButton>
             ))}
           </OptionRow>
         </SettingsSection>
-        <Button
-          tone="secondary"
-          fullWidth
-          disabled={draft.appearance === null}
-          onPress={() => setDraft((current) => ({ ...current, appearance: null }))}
-          label="Reset to default"
-        />
+        {partsSupported ? (
+          <SettingsSection title="Accessory">
+            <OptionRow>
+              {BOT_ACCESSORY_OPTIONS.map((option) => (
+                <OptionButton
+                  key={option.value}
+                  label={option.label}
+                  checked={(shown.accessory ?? "none") === option.value}
+                  onPress={() => set({ ...shown, accessory: option.value })}
+                >
+                  <BotAvatar appearance={preview({ accessory: option.value })} size={32} />
+                </OptionButton>
+              ))}
+            </OptionRow>
+          </SettingsSection>
+        ) : null}
+        <View className="gap-3">
+          <Button
+            tone="secondary"
+            fullWidth
+            onPress={() => set(randomBotAppearance())}
+            label="Randomize"
+          />
+          <Button
+            tone="secondary"
+            fullWidth
+            disabled={draft.appearance === null}
+            onPress={() => setDraft((current) => ({ ...current, appearance: null }))}
+            label="Reset to default"
+          />
+        </View>
       </ScrollView>
     </SettingsScreen>
   );

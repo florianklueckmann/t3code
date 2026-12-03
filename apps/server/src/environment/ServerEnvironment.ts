@@ -305,6 +305,7 @@ export const make = Effect.gen(function* () {
       botWorktreePool: true,
       botProviders: BOT_DRIVERS,
       botAppearance: true,
+      botAppearanceParts: true,
       botRoutines: true,
       botHomeRoutines: true,
       botTaskResults: true,

@@ -248,6 +248,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   botProviders: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Server stores Bot appearance; clients send it only when this is set. */
   botAppearance: Schema.optionalKey(Schema.Boolean),
+  /** Server stores a Bot's shape, eyes, mouth and accessory; older servers drop them. */
+  botAppearanceParts: Schema.optionalKey(Schema.Boolean),
   /** Server runs Bot tasks and routines (`bots.*Task*`, scheduled tasks with a `bot` target). */
   botRoutines: Schema.optionalKey(Schema.Boolean),
   /** Server runs a Bot's routines in its own Home; older servers refuse that destination. */
