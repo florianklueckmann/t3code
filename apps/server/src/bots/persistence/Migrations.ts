@@ -38,6 +38,7 @@ import DeletedBotHomes from "./Migrations/033_DeletedBotHomes.ts";
 import WatchSurfaced from "./Migrations/035_BotWatchSurfaced.ts";
 import WatchDecision from "./Migrations/036_BotWatchDecision.ts";
 import TaskStopUnanswered from "./Migrations/034_BotTaskStopUnanswered.ts";
+import Conversations from "./Migrations/037_BotConversations.ts";
 
 const routines = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -97,6 +98,7 @@ const entries = [
   [34, "BotTaskStopUnanswered", TaskStopUnanswered],
   [35, "BotWatchSurfaced", WatchSurfaced],
   [36, "BotWatchDecision", WatchDecision],
+  [37, "BotConversations", Conversations],
 ] as const;
 const run = Migrator.make({});
 

@@ -34,6 +34,22 @@ about attached projects skip its binding (`kind = 'bot'`). Direct tasks never
 run in it; only its own Bot's routines do, so a Bot with no attached project can
 still keep a briefing or a watch. Removing the Home pauses those routines.
 
+A context can hold more conversations beside its Home. `bot_conversations`
+links each one to its context, which stays the one Home, so a conversation gets
+the same instructions, sources, learning, grants and working notes. The server
+links it before launch, so the first turn already runs as the Bot, and runs it
+in the project root like the Home. Notes are stored once per context. A
+conversation saves them against its own runs and messages, but only Home input
+advances what the notes cover. Tasks it starts record it as their
+`home_thread_id`, so their cards land there; an automatic result return stays
+Home-only. Detaching the project, archiving the Bot or removing the own Home
+stops the conversations with the Home.
+
+Every Home, conversation and task work thread carries `botId` on its thread and
+shell, which clients use to group and badge Bot threads without asking the Bot
+service. Only the server sets it. Threads from before get it once at startup
+through `thread.bot.stamp`. A fork does not inherit it.
+
 ## Context and permissions at turn start
 
 [BotTurnContext](../../apps/server/src/bots/BotTurnContext.ts) resolves Home and

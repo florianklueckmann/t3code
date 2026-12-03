@@ -256,6 +256,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   botHomeRoutines: Schema.optionalKey(Schema.Boolean),
   /** Server reads a Bot task's saved final result on demand. */
   botTaskResults: Schema.optionalKey(Schema.Boolean),
+  /** Server starts Bot conversations from `launchThread` with `botId`; older servers ignore it. */
+  botConversations: Schema.optionalKey(Schema.Boolean),
   botContinuation: Schema.optionalKey(Schema.Boolean),
   /** Serves `mcpConnections.*`; older servers have no MCP connection catalog. */
   mcpConnections: Schema.optionalKey(Schema.Boolean),

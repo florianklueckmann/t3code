@@ -238,6 +238,7 @@ it.effect.each(
             [34, "BotTaskStopUnanswered"],
             [35, "BotWatchSurfaced"],
             [36, "BotWatchDecision"],
+            [37, "BotConversations"],
           ],
         );
         const forkHistory = yield* (yield* SqlClient.SqlClient)<{

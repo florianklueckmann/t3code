@@ -63,6 +63,7 @@ import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSym
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { BotAvatar } from "../../components/BotAvatar";
 import { useWorkThreadBot } from "../bots/useWorkThreadBot";
+import { useHomeThreadBot } from "./useHomeThreadBot";
 import {
   ProviderIcon,
   ProviderInstanceIcon,
@@ -962,10 +963,12 @@ interface ThreadListV2RowProps {
   readonly simultaneousSwipeGesture?: ComponentProps<typeof ThreadSwipeable>["simultaneousWith"];
 }
 
-/** Only `bot-work:` rows read Bot data; every other row renders without it. */
+/** Only `bot-work:` rows and conversations with a Bot read Bot data; other rows render without it. */
 export const ThreadListV2Row = memo(function ThreadListV2Row(props: ThreadListV2RowProps) {
   return mayBeBotWorkThreadId(props.thread.id) ? (
     <BotWorkThreadListV2Row {...props} />
+  ) : props.thread.botId !== undefined ? (
+    <BotConversationListV2Row {...props} />
   ) : (
     <ThreadListV2RowContent {...props} bot={null} />
   );
@@ -973,6 +976,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: ThreadListV2
 
 function BotWorkThreadListV2Row(props: ThreadListV2RowProps) {
   const bot = useWorkThreadBot(props.thread);
+  return <ThreadListV2RowContent {...props} bot={bot} />;
+}
+
+/** A conversation with a Bot shows the Bot ahead of its project, or alone in the Bot's own Home. */
+function BotConversationListV2Row(props: ThreadListV2RowProps) {
+  const bot = useHomeThreadBot(props.thread);
   return <ThreadListV2RowContent {...props} bot={bot} />;
 }
 
@@ -1061,9 +1070,11 @@ function ThreadListV2RowContent(props: ThreadListV2RowProps & { readonly bot: Bo
   const hostPressure = useThreadHostPressureNote(thread.environmentId, thread.id);
   const baseAccessibilityLabel = threadListV2RowAccessibilityLabel(
     {
-      title: props.bot
-        ? gt`${{ title: thread.title }}, by ${{ bot: props.bot.name }}`
-        : thread.title,
+      title: !props.bot
+        ? thread.title
+        : mayBeBotWorkThreadId(thread.id)
+          ? gt`${{ title: thread.title }}, by ${{ bot: props.bot.name }}`
+          : gt`${{ title: thread.title }}, with ${{ bot: props.bot.name }}`,
       variant,
       woke: showsWoke,
       // Working and waiting rows show only an icon and a duration, so name them for speech.

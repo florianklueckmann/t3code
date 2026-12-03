@@ -9,6 +9,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CheckpointUnavailableError,
   WS_METHODS,
+  type BotId,
   type ChatAttachment,
   MessageId,
   type ModelSelection,
@@ -189,6 +190,8 @@ interface StartThreadBootstrap {
     readonly branch: string | null;
     readonly worktreePath: string | null;
     readonly createdAt: string;
+    /** Starts a conversation with this Bot; needs the server's `botConversations` capability. */
+    readonly botId?: BotId;
   };
   readonly prepareWorktree?: {
     readonly requireWorktree?: boolean;
@@ -895,6 +898,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ...(context ? { context } : {}),
         attachments,
       },
+      ...(bootstrap?.botId === undefined ? {} : { botId: bootstrap.botId }),
     });
     return yield* resend ? resendAfterSocketLoss(launch) : launch;
   }

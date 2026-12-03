@@ -11,6 +11,7 @@ import {
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
   type OrchestrationV2BotOrigin,
+  type BotId,
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2WorkflowOrigin,
   type OrchestrationV2LinkOrigin,
@@ -143,6 +144,8 @@ export interface ThreadLaunchInput {
   /** The workflow run this thread is an agent step of. */
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
   readonly botOrigin?: OrchestrationV2BotOrigin;
+  /** The Bot whose Home, conversation or task work thread this is. */
+  readonly botId?: BotId;
   /** The thread whose agent launched this one, if one did. */
   readonly createdByThreadId?: ThreadId;
 }
@@ -1635,6 +1638,7 @@ const make = Effect.gen(function* () {
                   : { delegatedFrom: input.delegatedFrom }),
                 ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
                 ...(input.botOrigin === undefined ? {} : { botOrigin: input.botOrigin }),
+                ...(input.botId === undefined ? {} : { botId: input.botId }),
                 ...(input.createdByThreadId === undefined
                   ? {}
                   : { createdByThreadId: input.createdByThreadId }),

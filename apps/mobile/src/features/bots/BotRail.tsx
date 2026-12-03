@@ -23,10 +23,17 @@ import { Pressable, ScrollView, View } from "react-native";
 
 import { BotAvatar } from "../../components/BotAvatar";
 import { AppText as Text } from "../../components/ui/AppText";
+import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
 import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
 import { cn } from "../../lib/cn";
+import { useServerConfigs } from "../../state/entities";
 import { mobilePreferencesAtom } from "../../state/preferences";
+import {
+  createNewTaskDraft,
+  updateComposerDraftSettings,
+  waitForComposerDraftsLoaded,
+} from "../../state/use-composer-drafts";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { startBotEditor } from "../settings/bot-editor";
@@ -37,6 +44,7 @@ import {
   type ThreadListV2Attention,
 } from "../threads/threadListV2";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { botConversationDefaultProjectId } from "./bot-conversation";
 import { useConnectedBots } from "./bots-across-environments";
 
 // Same colors as the thread row's status labels.
@@ -104,6 +112,7 @@ export function BotRail(props: {
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
   const { savedConnectionsById } = useSavedRemoteConnections();
+  const serverConfigs = useServerConfigs();
   const motion = useBotMotion();
   if (bots.length === 0) return null;
 
@@ -126,6 +135,26 @@ export function BotRail(props: {
   const openBotSettings = (environmentId: EnvironmentId, bot: BotSummary) => {
     startBotEditor(environmentId, bot.id);
     openSettings(navigation, "SettingsBotEdit");
+  };
+
+  // Opens a new-task draft with the Bot fixed, on the Bot's model, in its default project.
+  const startConversation = async (environmentId: EnvironmentId, bot: BotSummary) => {
+    const projectId = botConversationDefaultProjectId(bot);
+    if (projectId === null) return;
+    try {
+      await waitForComposerDraftsLoaded();
+    } catch {
+      Dialog.alert("Could not start a conversation", "Drafts could not be loaded.");
+      return;
+    }
+    const draftId = createNewTaskDraft({ environmentId, projectId, botId: bot.id });
+    updateComposerDraftSettings(draftId, { modelSelection: bot.modelSelection });
+    selectDetail({
+      name: "Thread",
+      params: {
+        draft: { environmentId: String(environmentId), projectId: String(projectId), draftId },
+      },
+    });
   };
 
   return (
@@ -176,17 +205,27 @@ export function BotRail(props: {
             },
           });
         };
+        const canStartConversation =
+          serverConfigs.get(environmentId)?.environment.capabilities.botConversations === true &&
+          botConversationDefaultProjectId(bot) !== null;
         const actions: MenuAction[] = [
           ...conversations.map(({ context, attention: projectAttention, title }) => ({
             id: `project:${context.projectId}`,
             title,
             ...(projectAttention === null ? {} : { subtitle: ATTENTION_LABEL[projectAttention] }),
           })),
+          ...(canStartConversation
+            ? [{ id: "new-conversation", title: "New conversation", image: "plus.bubble" }]
+            : []),
           { id: "settings", title: "Bot settings", image: "gearshape" },
         ];
         const handleMenuAction = ({ nativeEvent }: { nativeEvent: { event: string } }) => {
           if (nativeEvent.event === "settings") {
             openBotSettings(environmentId, bot);
+            return;
+          }
+          if (nativeEvent.event === "new-conversation") {
+            void startConversation(environmentId, bot);
             return;
           }
           const conversation = conversations.find(

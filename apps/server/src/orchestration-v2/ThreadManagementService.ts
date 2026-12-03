@@ -99,6 +99,7 @@ export function withCreationProvenance(
         linkOrigin: _linkOrigin,
         delegatedFrom: _delegatedFrom,
         botOrigin: _botOrigin,
+        botId: _botId,
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
         createdByThreadId: _createdByThreadId,

@@ -779,6 +779,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.stop":
     case "thread.handoff.update":
     case "thread.link-origin.adopt":
+    case "thread.bot.stamp":
     case "provider.switch":
       return command.threadId;
     case "delegated_task.request":
@@ -4366,6 +4367,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.linkOrigin === undefined || command.botOrigin === undefined
         ? {}
         : { botOrigin: command.botOrigin }),
+      ...(command.botId === undefined ? {} : { botId: command.botId }),
       ...(command.createdByThreadId === undefined
         ? {}
         : { createdByThreadId: command.createdByThreadId }),
@@ -11187,6 +11189,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     },
   );
+
+  /** Records a Bot thread's Bot once; `updatedAt` stays, so lists keep their order. */
+  const dispatchThreadBotStamp = Effect.fn("orchestrationV2.dispatch.threadBotStamp")(function* (
+    command: Extract<OrchestrationV2InternalCommand, { readonly type: "thread.bot.stamp" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const { thread } = yield* projectionStore
+      .getThreadRecords(command.threadId, [])
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+        ),
+      );
+    if (thread.deletedAt !== null || thread.botId !== undefined) return;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "thread.metadata-updated",
+      threadId: command.threadId,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: yield* DateTime.now,
+      payload: { ...thread, botId: command.botId },
+    });
+  });
 
   /** Moves a thread through a handoff to a linked environment; see the command. */
   const dispatchThreadHandoffUpdate = Effect.fn("orchestrationV2.dispatch.threadHandoffUpdate")(
@@ -18031,6 +18058,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.link-origin.adopt":
         yield* dispatchThreadLinkOriginAdopt(command, events);
         break;
+      case "thread.bot.stamp":
+        yield* dispatchThreadBotStamp(command, events);
+        break;
       case "delegated_task.remote.complete":
         yield* dispatchRemoteDelegatedTaskComplete(command, events);
         break;
@@ -18315,6 +18345,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "message.steer.accept" ||
           command.type === "thread.stop" ||
           command.type === "subagent.stop" ||
+          // A thread that already carries its Bot, or was deleted, keeps what it has.
+          command.type === "thread.bot.stamp" ||
           // Closing a share again, or after it ended, is not an error.
           command.type === "thread.guest-share.close" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true) ||

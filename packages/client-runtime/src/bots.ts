@@ -19,6 +19,7 @@ import {
   BOT_HOME_THREAD_ID_PREFIX,
   isBotHomeProjectId,
   mayBeBotHomeThreadId,
+  mayBeBotWorkThreadId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
@@ -519,6 +520,12 @@ export interface BotConversation {
   readonly context: BotProjectContextSummary;
 }
 
+/** From a thread's shell: a conversation beside a Home is found by its Bot and project. */
+export interface BotConversationThread {
+  readonly botId?: BotId;
+  readonly projectId: ProjectId;
+}
+
 /** How clients name the Bot's own Home, above its projects. */
 export const BOT_OWN_HOME_LABEL = "Own Home";
 
@@ -575,6 +582,19 @@ export function activeBotConversations(
       : botHomeContexts(bot).flatMap((context) =>
           context.detachedAt === null ? [{ bot, context }] : [],
         ),
+  );
+}
+
+/**
+ * Where a new conversation with the Bot can start: its attached projects, then its own Home's
+ * project ("No project") while that Home is open. Empty for an archived Bot.
+ */
+export function botConversationProjectIds(
+  bot: Pick<BotSummary, "archivedAt" | "projects" | "home">,
+): ReadonlyArray<ProjectId> {
+  if (bot.archivedAt !== null) return [];
+  return botHomeContexts(bot).flatMap((context) =>
+    context.detachedAt === null ? [context.projectId] : [],
   );
 }
 
@@ -649,13 +669,11 @@ export function botRailConversations<T extends { readonly updatedAt: string }>(
 }
 
 /**
- * The task list a Home's cards come from: a project Home's tasks in its project, or every task the
- * Bot's own Home started, across projects.
+ * The task list a Home's or conversation's cards come from: the tasks it started, across projects
+ * for the Bot's own Home. Filtered by the server, so other conversations' tasks never crowd it out.
  */
 export function botHomeTaskListInput({ bot, context }: BotConversation): BotTaskListInput {
-  return isBotOwnHome(context)
-    ? { botId: bot.id, homeThreadId: context.homeThreadId }
-    : { botId: bot.id, projectId: context.projectId };
+  return { botId: bot.id, homeThreadId: context.homeThreadId };
 }
 
 /** The active Bot that started this work thread, if it is one. */
@@ -673,12 +691,17 @@ export function botOfWorkThread(
 export function botConversationForThread(
   bots: ReadonlyArray<BotSummary>,
   threadId: ThreadId,
+  thread?: BotConversationThread,
 ): BotConversation | null {
   for (const bot of bots) {
     const context = botHomeContexts(bot).find((project) => project.homeThreadId === threadId);
     if (context !== undefined) return { bot, context };
   }
-  return null;
+  if (thread?.botId === undefined || mayBeBotWorkThreadId(threadId)) return null;
+  const bot = bots.find((candidate) => candidate.id === thread.botId);
+  const context = bot && botHomeContexts(bot).find((c) => c.projectId === thread.projectId);
+  // The conversation stands in for its Home: its own tasks' cards, the Home's learning.
+  return bot && context ? { bot, context: { ...context, homeThreadId: threadId } } : null;
 }
 
 /** Routines of one Bot in one project, from the environment's scheduled tasks. */

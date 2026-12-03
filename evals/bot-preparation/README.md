@@ -65,6 +65,16 @@ needs `needs_you` and no second Home turn: the result waits for the user instead
 Compare against the revision of `BotTaskAcceptance.ts` and `BotTurnContext.ts`
 you change.
 
+`starts-conversation-when-asked` and `starts-conversation-from-own-home` cover
+T3B-156: asked for a separate conversation, the Bot calls `t3_bot`
+`start_conversation` from a project Home and from its own Home. Every other Home
+case checks that it starts none. With only the tool description, Luna passed
+2/3 in the project Home; the miss launched a plain thread with
+`t3_thread_launch`, which has none of the Bot's context. With the Home
+instruction that names `start_conversation`, Luna passed 5/6 and 3/3; the one
+miss refused because the eval's message arrives through `t3_thread_send`, as
+from an agent.
+
 `reminder-set-once` covers T3B-62: a Home set a reminder, then set it again on the
 next, unrelated message. It sends three turns: a dated matter with no request, a
 large reference paste carrying one reminder request, and another paste with a

@@ -595,6 +595,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   botOrigin: Schema.optional(OrchestrationV2BotOrigin),
+  /** The Bot whose Home, conversation or task work thread this is. Only the server sets it. */
+  botId: Schema.optional(BotId),
   /** The thread whose agent created or forked this one with T3 Code's tools, unlike `lineage` a top-level thread. */
   createdByThreadId: Schema.optional(ThreadId),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
@@ -2691,6 +2693,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   botOrigin: OrchestrationV2AppThread.fields.botOrigin,
+  botId: OrchestrationV2AppThread.fields.botId,
   createdByThreadId: OrchestrationV2AppThread.fields.createdByThreadId,
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   latestRunId: Schema.NullOr(RunId),
@@ -3626,6 +3629,8 @@ export const OrchestrationV2Command = Schema.Union([
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
     /** Only the server sets this, with `linkOrigin`, for work a linked environment's Bot started. */
     botOrigin: Schema.optional(OrchestrationV2BotOrigin),
+    /** Only the server sets this, for a Bot's Home, conversation or task work thread. */
+    botId: Schema.optional(BotId),
     /** Only the server sets this, for a thread an agent's T3 Code tool created. */
     createdByThreadId: Schema.optional(ThreadId),
     importedNativeThread: Schema.optional(
@@ -4293,6 +4298,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
   }),
+  /** Records which Bot a Home or task work thread created before threads carried it belongs to. */
+  Schema.Struct({
+    type: Schema.Literal("thread.bot.stamp"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    botId: BotId,
+  }),
   /**
    * Sets where a thread is in a move to a linked environment, or clears it
    * (`handoff: null`). Moving to `pending` or `departing` requires none in
@@ -4605,6 +4617,11 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
       attachments: Schema.Array(ChatAttachment),
     }),
   ),
+  /**
+   * Starts a conversation with this Bot. `projectId` is one of its attached projects, or its own
+   * Home's project (`botHomeProjectId`) for a conversation without a project.
+   */
+  botId: Schema.optional(BotId),
 });
 export type OrchestrationV2ThreadLaunchInput = typeof OrchestrationV2ThreadLaunchInput.Type;
 

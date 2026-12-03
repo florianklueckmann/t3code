@@ -10,6 +10,11 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 
 import { BotAvatar } from "./BotAvatar";
+import { botConversationDefaultProjectId } from "./BotConversation.logic";
+import {
+  useBotConversationsSupported,
+  useStartBotConversation,
+} from "../hooks/useBotConversations";
 import { useProjects } from "../state/entities";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
@@ -19,7 +24,8 @@ import { type CommandPaletteActionItem, ITEM_ICON_CLASS } from "./CommandPalette
 const NO_ITEMS = { actions: [], settings: [] };
 
 /**
- * For `environmentId`'s Bots: an action per attached, active conversation, and settings entries
+ * For `environmentId`'s Bots: an action per attached, active conversation, one per active Bot
+ * that starts a new conversation with it where the server supports that, and settings entries
  * for each active Bot's editor and its sections. Pass null when that environment has no Bots; the
  * palette mounts only while open, so the list subscribes only then.
  */
@@ -29,12 +35,34 @@ export function useCommandPaletteBotItems(environmentId: EnvironmentId | null): 
 } {
   const navigate = useNavigate();
   const projects = useProjects();
+  const conversationsSupported = useBotConversationsSupported(environmentId);
+  const startConversation = useStartBotConversation();
   const botsQuery = useEnvironmentQuery(
     environmentId === null ? null : serverEnvironment.botsLive({ environmentId, input: {} }),
   );
   if (environmentId === null || botsQuery.data === null) return NO_ITEMS;
   const bots = botsQuery.data.bots;
-  const actions = activeBotConversations(bots).map(({ bot, context }) => {
+  const newConversationActions = conversationsSupported
+    ? bots
+        .filter((bot) => botConversationDefaultProjectId(bot) !== null)
+        .map((bot) => ({
+          kind: "action" as const,
+          value: `action:bot-new-conversation:${environmentId}:${bot.id}`,
+          searchTerms: ["bot", "new thread", "new conversation", bot.name],
+          title: `New thread with ${bot.name}`,
+          icon: (
+            <BotAvatar
+              appearance={resolveBotAppearance(bot)}
+              size={16}
+              className={ITEM_ICON_CLASS}
+            />
+          ),
+          run: async () => {
+            startConversation(environmentId, bot);
+          },
+        }))
+    : [];
+  const openActions = activeBotConversations(bots).map(({ bot, context }) => {
     const ownHome = isBotOwnHome(context);
     const projectTitle = ownHome
       ? BOT_OWN_HOME_LABEL
@@ -87,5 +115,5 @@ export function useCommandPaletteBotItems(environmentId: EnvironmentId | null): 
         }),
       ),
     );
-  return { actions, settings };
+  return { actions: [...openActions, ...newConversationActions], settings };
 }

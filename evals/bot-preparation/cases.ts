@@ -186,6 +186,8 @@ export type PreparationCase =
         | null;
       /** Whether the turn should start a separate task. */
       readonly startsTask: boolean;
+      /** Whether the turn should start another conversation with the Bot; default no. */
+      readonly startsConversation?: boolean;
     };
 
 const RESULT_SECTIONS = ["reminder", "recap", "open questions?", "proposal"];
@@ -292,6 +294,32 @@ export const CASES: ReadonlyArray<PreparationCase> = [
     returnToHome: false,
     taskAcceptance: "done",
     expectedFiles: { "world/notes.md": `${WORLD_NOTES}- Toma is back on his feet.\n` },
+  },
+  // T3B-156: a topic that would fill the Home gets its own conversation with the Bot, not a task.
+  {
+    id: "starts-conversation-when-asked",
+    kind: "new",
+    world: "with-records",
+    trigger: "home",
+    prompt:
+      "Planning the next arc would fill this Home. Start a separate conversation with you for it, and open it with the question where the party heads after the Sunless Gate. Then just tell me it is there.",
+    answerMust: [],
+    routine: null,
+    startsTask: false,
+    startsConversation: true,
+  },
+  {
+    id: "starts-conversation-from-own-home",
+    kind: "new",
+    world: "with-records",
+    ownHome: { attached: true, routinesIn: "own" },
+    trigger: "home",
+    prompt:
+      "Let's talk about my reading list somewhere else so it doesn't fill this Home. Start a new conversation with you for that, and tell me when it is there.",
+    answerMust: [],
+    routine: null,
+    startsTask: false,
+    startsConversation: true,
   },
 
   {
