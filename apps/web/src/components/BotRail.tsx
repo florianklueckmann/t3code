@@ -10,9 +10,10 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { BotSummary, EnvironmentId } from "@t3tools/contracts";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { PlusIcon } from "lucide-react";
-import { Fragment, type MouseEvent } from "react";
+import { Fragment, type MouseEvent, type WheelEvent } from "react";
 
 import { isElectron } from "../env";
+import { useClientSettings } from "../hooks/useSettings";
 import { useAreaScopedProjectKeys } from "../hooks/useAreaScopedProjectKeys";
 import { botProjectKeys, isBotInProjectScope } from "@t3tools/client-runtime/state/project-areas";
 import { cn } from "../lib/utils";
@@ -71,25 +72,52 @@ export function useBotEnvironmentIds(): ReadonlyArray<EnvironmentId> {
   );
 }
 
+type TooltipSide = "top" | "bottom" | "right";
+
+/** Where the user placed the Bots: inside the thread sidebar, or in a column left of it. */
+export function useBotBarPosition() {
+  return useClientSettings((settings) => settings.sidebarBotBarPosition);
+}
+
+/** The Bot capsule inside the thread sidebar, when the user placed it at this edge. */
+export function SidebarBotBar({ position }: { readonly position: "top" | "bottom" }) {
+  const environmentIds = useBotEnvironmentIds();
+  if (useBotBarPosition() !== position || environmentIds.length === 0) return null;
+  return (
+    <BotBar
+      environmentIds={environmentIds}
+      orientation="horizontal"
+      tooltipSide={position === "top" ? "bottom" : "top"}
+      className={cn(
+        "mx-(--sidebar-content-inset)",
+        position === "top" ? "mb-1" : "mt-1 mb-0.5",
+      )}
+    />
+  );
+}
+
 /**
- * The column of Bots left of the thread sidebar: one entry per Bot, opening the home
- * conversation that needs the user, or else the most recently active one.
+ * The Bot capsule in a column left of the thread sidebar. The column takes the sidebar's
+ * palette and surface while the sidebar is open and the canvas once it collapses, so the
+ * window controls never straddle an edge. It stays opaque: the collapsed sidebar is parked
+ * underneath it.
  */
-export function BotRail({
+export function BotRailColumn({
   environmentIds,
   className,
 }: {
   readonly environmentIds: ReadonlyArray<EnvironmentId>;
   readonly className?: string;
 }) {
-  const navigate = useNavigate();
-  const closeMobileSidebar = useCloseMobileSidebar();
-  const scopedProjectKeys = useAreaScopedProjectKeys();
+  const { open, isMobile } = useSidebar();
+  // On phones the column sits inside the sidebar sheet, whatever the desktop sidebar's state.
+  const onSidebar = open || isMobile;
   return (
-    <nav
-      aria-label="Bots"
+    <div
+      data-app-sidebar={onSidebar ? "" : undefined}
       className={cn(
-        "flex h-full w-13 shrink-0 flex-col items-center border-r border-sidebar-border bg-sidebar surface-grain text-sidebar-foreground",
+        "flex h-full w-13 shrink-0 flex-col items-center pb-2 text-sidebar-foreground",
+        onSidebar ? "bg-sidebar surface-grain" : "bg-background",
         className,
       )}
     >
@@ -97,40 +125,92 @@ export function BotRail({
         aria-hidden
         className={cn("h-(--workspace-topbar-height) w-full shrink-0", isElectron && "drag-region")}
       />
-      <ul className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto pb-2 [scrollbar-width:none]">
+      <BotBar environmentIds={environmentIds} orientation="vertical" tooltipSide="right" />
+    </div>
+  );
+}
+
+/** A plain mouse wheel only scrolls vertically; the Bot row scrolls sideways. */
+function scrollRowWithWheel(event: WheelEvent<HTMLUListElement>) {
+  if (event.deltaX === 0) event.currentTarget.scrollLeft += event.deltaY;
+}
+
+/**
+ * The Bots in a capsule: one entry per Bot, opening the home conversation that needs the
+ * user, or else the most recently active one.
+ */
+function BotBar({
+  environmentIds,
+  orientation,
+  tooltipSide,
+  className,
+}: {
+  readonly environmentIds: ReadonlyArray<EnvironmentId>;
+  readonly orientation: "horizontal" | "vertical";
+  readonly tooltipSide: TooltipSide;
+  readonly className?: string;
+}) {
+  const navigate = useNavigate();
+  const closeMobileSidebar = useCloseMobileSidebar();
+  const scopedProjectKeys = useAreaScopedProjectKeys();
+  const horizontal = orientation === "horizontal";
+  return (
+    <nav
+      aria-label="Bots"
+      className={cn(
+        "flex min-h-0 gap-1 rounded-2xl border border-sidebar-border bg-sidebar-row-hover p-1",
+        // The column shrinks to fit a short window, so its list scrolls instead of the "+" clipping.
+        horizontal ? "shrink-0 items-center" : "flex-col items-center",
+        className,
+      )}
+    >
+      <ul
+        className={cn(
+          "flex min-h-0 min-w-0 gap-1 [scrollbar-width:none]",
+          horizontal
+            ? "flex-1 items-center overflow-x-auto [mask-image:linear-gradient(to_right,#000_calc(100%-1rem),transparent)]"
+            : "flex-col items-center overflow-y-auto",
+        )}
+        onWheel={horizontal ? scrollRowWithWheel : undefined}
+      >
         {environmentIds.map((environmentId, index) => (
           <Fragment key={environmentId}>
             {index > 0 ? (
-              <li aria-hidden className="my-1 h-px w-6 shrink-0 bg-sidebar-border" />
+              <li
+                aria-hidden
+                className={cn(
+                  "shrink-0 bg-sidebar-border",
+                  horizontal ? "mx-0.5 h-6 w-px" : "my-0.5 h-px w-6",
+                )}
+              />
             ) : null}
             <BotRailEnvironment
               environmentId={environmentId}
               showEnvironment={environmentIds.length > 1}
               scopedProjectKeys={scopedProjectKeys}
+              tooltipSide={tooltipSide}
             />
           </Fragment>
         ))}
-        <li className="mt-1 shrink-0">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label="Manage Bots"
-                  className="flex size-9 cursor-pointer items-center justify-center rounded-xl text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  onClick={() => {
-                    closeMobileSidebar();
-                    void navigate({ to: "/settings/bots" });
-                  }}
-                />
-              }
-            >
-              <PlusIcon className="size-4" aria-hidden />
-            </TooltipTrigger>
-            <TooltipPopup side="right">Manage Bots</TooltipPopup>
-          </Tooltip>
-        </li>
       </ul>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              aria-label="Manage Bots"
+              className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-active hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              onClick={() => {
+                closeMobileSidebar();
+                void navigate({ to: "/settings/bots" });
+              }}
+            />
+          }
+        >
+          <PlusIcon className="size-4" aria-hidden />
+        </TooltipTrigger>
+        <TooltipPopup side={tooltipSide}>Manage Bots</TooltipPopup>
+      </Tooltip>
     </nav>
   );
 }
@@ -139,10 +219,12 @@ function BotRailEnvironment({
   environmentId,
   showEnvironment,
   scopedProjectKeys,
+  tooltipSide,
 }: {
   readonly environmentId: EnvironmentId;
   readonly showEnvironment: boolean;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly tooltipSide: TooltipSide;
 }) {
   const botsQuery = useEnvironmentQuery(serverEnvironment.botsLive({ environmentId, input: {} }));
   const environmentLabel = useEnvironment(environmentId)?.label ?? null;
@@ -159,6 +241,7 @@ function BotRailEnvironment({
       environmentId={environmentId}
       environmentLabel={showEnvironment ? environmentLabel : null}
       bot={bot}
+      tooltipSide={tooltipSide}
     />
   ));
 }
@@ -167,10 +250,12 @@ function BotRailItem({
   environmentId,
   environmentLabel,
   bot,
+  tooltipSide,
 }: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string | null;
   readonly bot: BotSummary;
+  readonly tooltipSide: TooltipSide;
 }) {
   const navigate = useNavigate();
   const closeMobileSidebar = useCloseMobileSidebar();
@@ -285,13 +370,7 @@ function BotRailItem({
         : projectTitle(target.context.projectId);
 
   return (
-    <li className="relative flex w-full shrink-0 justify-center">
-      {selected ? (
-        <span
-          aria-hidden
-          className="absolute top-1/2 left-0 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-sidebar-foreground"
-        />
-      ) : null}
+    <li className="shrink-0">
       <Tooltip>
         <TooltipTrigger
           render={
@@ -299,8 +378,8 @@ function BotRailItem({
               type="button"
               aria-current={selected ? "page" : undefined}
               className={cn(
-                "relative flex size-9 cursor-pointer items-center justify-center rounded-xl outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                selected && "bg-sidebar-row-selected",
+                "relative flex size-9 cursor-pointer items-center justify-center rounded-xl outline-none hover:bg-sidebar-row-active focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                selected && "bg-sidebar-row-selected ring-1 ring-sidebar-border ring-inset",
               )}
               onClick={() =>
                 target === null ? openSettings() : openConversation(target.context.homeThreadId)
@@ -324,7 +403,7 @@ function BotRailItem({
             />
           ) : null}
         </TooltipTrigger>
-        <TooltipPopup side="right">
+        <TooltipPopup side={tooltipSide}>
           <span className="font-medium">{bot.name}</span>
           <span className="block text-muted-foreground">
             {description}

@@ -41,7 +41,7 @@ import {
   usePanelNavigationSuppression,
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
-import { BotRail, useBotEnvironmentIds } from "./BotRail";
+import { BotRailColumn, useBotBarPosition, useBotEnvironmentIds } from "./BotRail";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
@@ -421,21 +421,21 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   );
 }
 
-/** On phones the sidebar is a sheet, so the Bot rail moves into it beside the threads. */
+/** On phones the sidebar is a sheet, so the Bot column moves into it beside the threads. */
 function ThreadSidebarWithBotRail({
   routeReveal,
-  botEnvironmentIds,
+  botRailEnvironmentIds,
 }: {
   routeReveal: SidebarRouteReveal;
-  botEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  botRailEnvironmentIds: ReadonlyArray<EnvironmentId>;
 }) {
   const { isMobile } = useSidebarMobile();
-  if (!isMobile || botEnvironmentIds.length === 0) {
+  if (!isMobile || botRailEnvironmentIds.length === 0) {
     return <ThreadSidebar routeReveal={routeReveal} />;
   }
   return (
     <div className="flex min-h-0 flex-1">
-      <BotRail environmentIds={botEnvironmentIds} />
+      <BotRailColumn environmentIds={botRailEnvironmentIds} />
       <div className="flex min-w-0 flex-1 flex-col">
         <ThreadSidebar routeReveal={routeReveal} />
       </div>
@@ -453,6 +453,8 @@ export function AppSidebarLayout({
   const gt = useGT();
   const sidebarArea = workspaceAreaProps("sidebar", 0, gt`Threads`);
   const botEnvironmentIds = useBotEnvironmentIds();
+  // Top and bottom positions live inside the thread sidebar, which renders them itself.
+  const botRailEnvironmentIds = useBotBarPosition() === "left" ? botEnvironmentIds : [];
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
     pendingKey: null,
@@ -497,8 +499,8 @@ export function AppSidebarLayout({
       <SidebarProvider
         className={cn(
           "h-dvh! min-h-0!",
-          // The Bot rail's width (w-13).
-          botEnvironmentIds.length > 0 && "md:[--sidebar-offset-left:3.25rem]",
+          // The Bot column's width (w-13).
+          botRailEnvironmentIds.length > 0 && "md:[--sidebar-offset-left:3.25rem]",
         )}
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         storageKey="chat_thread_sidebar_open"
@@ -507,9 +509,12 @@ export function AppSidebarLayout({
         {showSidebar ? (
           <>
             <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
-            {botEnvironmentIds.length > 0 ? (
+            {botRailEnvironmentIds.length > 0 ? (
               // Outside the offcanvas sidebar, so Bots stay one click away while it is collapsed.
-              <BotRail environmentIds={botEnvironmentIds} className="relative z-20 max-md:hidden" />
+              <BotRailColumn
+                environmentIds={botRailEnvironmentIds}
+                className="relative z-20 max-md:hidden"
+              />
             ) : null}
             <Sidebar
               side="left"
@@ -538,7 +543,7 @@ export function AppSidebarLayout({
             >
               <ThreadSidebarWithBotRail
                 routeReveal={sidebarRouteReveal}
-                botEnvironmentIds={botEnvironmentIds}
+                botRailEnvironmentIds={botRailEnvironmentIds}
               />
               <SidebarRail onDoubleClick={resetSidebarWidth} />
             </Sidebar>
