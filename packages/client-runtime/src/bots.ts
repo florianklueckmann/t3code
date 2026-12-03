@@ -19,6 +19,7 @@ import {
   BOT_HOME_THREAD_ID_PREFIX,
   isBotHomeProjectId,
   mayBeBotHomeThreadId,
+  mayBeBotWorkThreadId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
@@ -519,6 +520,12 @@ export interface BotConversation {
   readonly context: BotProjectContextSummary;
 }
 
+/** From a thread's shell: a conversation beside a Home is found by its Bot and project. */
+export interface BotConversationThread {
+  readonly botId?: BotId;
+  readonly projectId: ProjectId;
+}
+
 /** How clients name the Bot's own Home, above its projects. */
 export const BOT_OWN_HOME_LABEL = "Own Home";
 
@@ -686,12 +693,17 @@ export function botOfWorkThread(
 export function botConversationForThread(
   bots: ReadonlyArray<BotSummary>,
   threadId: ThreadId,
+  thread?: BotConversationThread,
 ): BotConversation | null {
   for (const bot of bots) {
     const context = botHomeContexts(bot).find((project) => project.homeThreadId === threadId);
     if (context !== undefined) return { bot, context };
   }
-  return null;
+  if (thread?.botId === undefined || mayBeBotWorkThreadId(threadId)) return null;
+  const bot = bots.find((candidate) => candidate.id === thread.botId);
+  const context = bot && botHomeContexts(bot).find((c) => c.projectId === thread.projectId);
+  // The conversation stands in for its Home: its own tasks' cards, the Home's learning.
+  return bot && context ? { bot, context: { ...context, homeThreadId: threadId } } : null;
 }
 
 /** Routines of one Bot in one project, from the environment's scheduled tasks. */

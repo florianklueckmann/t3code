@@ -1,6 +1,7 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   botConversationForThread,
+  type BotConversationThread,
   botLearningNoticeEntryState,
   botLearningNoticeGroupSummary,
   botLearningNoticeScopeLabel,
@@ -53,13 +54,17 @@ interface HomeScope {
 export function BotLearningNotices({
   environmentId,
   threadId,
+  thread,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly thread?: BotConversationThread;
 }) {
   const botsQuery = useEnvironmentQuery(serverEnvironment.botsLive({ environmentId, input: {} }));
   const conversation =
-    botsQuery.data === null ? null : botConversationForThread(botsQuery.data.bots, threadId);
+    botsQuery.data === null
+      ? null
+      : botConversationForThread(botsQuery.data.bots, threadId, thread);
   if (conversation === null) return null;
   return (
     <HomeLearningNotices

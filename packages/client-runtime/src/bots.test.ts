@@ -310,6 +310,27 @@ describe("the Bot's own Home", () => {
     expect(isBotOwnHomeThreadId(threadId)).toBe(expected);
   });
 
+  it("holds a conversation's own task cards and its Home's learning, never a work thread's", () => {
+    const inputOf = (threadId: string, projectId: ProjectId, botId = bot.id) => {
+      const conversation = botConversationForThread([bot], ThreadId.make(threadId), {
+        botId,
+        projectId,
+      });
+      return conversation === null ? null : botHomeTaskListInput(conversation);
+    };
+    expect(inputOf("chat-a", projectContext.projectId)).toEqual({
+      botId: bot.id,
+      projectId: projectContext.projectId,
+    });
+    expect(inputOf("chat-own", ownHomeContext.projectId)).toEqual({
+      botId: bot.id,
+      homeThreadId: "chat-own",
+    });
+    expect(inputOf("bot-work:task-1", projectContext.projectId)).toBeNull();
+    expect(inputOf("chat-b", ProjectId.make("unattached"))).toBeNull();
+    expect(inputOf("chat-c", projectContext.projectId, BotId.make("other"))).toBeNull();
+  });
+
   it("starts more conversations in the own Home and attached projects, never for an archived Bot", () => {
     const detached = { ...projectContext, projectId: ProjectId.make("old"), detachedAt: "later" };
     expect(botConversationProjectIds({ ...bot, projects: [projectContext, detached] })).toEqual([

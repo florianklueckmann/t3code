@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   botConversationForThread,
+  type BotConversationThread,
   botHomeTaskListInput,
   botTaskAcceptanceLines,
   botTaskBranchLabel,
@@ -189,13 +190,17 @@ export const HIDDEN_BOT_TASK_CARDS_STORAGE_KEY = "t3code:hidden-bot-task-cards:v
 export function BotTaskCards({
   environmentId,
   threadId,
+  thread,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly thread?: BotConversationThread;
 }) {
   const botsQuery = useEnvironmentQuery(serverEnvironment.botsLive({ environmentId, input: {} }));
   const conversation =
-    botsQuery.data === null ? null : botConversationForThread(botsQuery.data.bots, threadId);
+    botsQuery.data === null
+      ? null
+      : botConversationForThread(botsQuery.data.bots, threadId, thread);
   const tasksQuery = useEnvironmentQuery(
     conversation === null
       ? null

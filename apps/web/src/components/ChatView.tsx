@@ -383,6 +383,7 @@ import {
 } from "./chat/ThreadErrorBanner";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { BotHomeCards } from "./chat/BotHomeCards";
+import { isBotConversationThread } from "./BotConversation.logic";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
@@ -1169,7 +1170,8 @@ export default function ChatView(props: ChatViewProps) {
     (isServerThread ? activeThread?.runtimeMode : undefined) ??
     defaultRuntimeMode;
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
-  const canCheckoutPullRequestIntoThread = canWriteSourceControl && isLocalDraftThread;
+  const canCheckoutPullRequestIntoThread =
+    canWriteSourceControl && isLocalDraftThread && draftThread?.botId === undefined;
   const activeThreadId = activeThread?.id ?? null;
   // Turn items can lag projection hydration; keep the environment locked through that gap.
   const activeMessageCount = isServerThread
@@ -2562,11 +2564,14 @@ export default function ChatView(props: ChatViewProps) {
         activeProjectSettings.settings.newWorktreesStartFromOrigin)
       : false;
   const worktreeRepositoryChoices = useWorktreeRepositoryChoices(activeProject);
-  const workspaceModesOffered = offersWorkspaceModes({
-    isScratchProject: activeProjectIsScratch,
-    isGitRepo,
-    tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
-  });
+  // The server runs a Bot conversation in the project root, like its Home.
+  const workspaceModesOffered =
+    draftThread?.botId === undefined &&
+    offersWorkspaceModes({
+      isScratchProject: activeProjectIsScratch,
+      isGitRepo,
+      tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
+    });
   const rememberedWorktreeRepositories = useRememberedWorktreeRepositories(activeProject ?? null);
   const sendEnvMode = resolveSendEnvMode({
     requestedEnvMode: envMode,
@@ -4036,12 +4041,14 @@ export default function ChatView(props: ChatViewProps) {
                   >
                     {isServerThread &&
                     activeThread &&
-                    mayBeBotHomeThreadId(activeThread.id) &&
+                    (mayBeBotHomeThreadId(activeThread.id) ||
+                      isBotConversationThread(activeThread)) &&
                     (serverConfig?.environment.capabilities.botRoutines === true ||
                       serverConfig?.environment.capabilities.botLearningNotices === true) ? (
                       <BotHomeCards
                         environmentId={activeThread.environmentId}
                         threadId={activeThread.id}
+                        thread={activeThread}
                         tasks={serverConfig.environment.capabilities.botRoutines === true}
                         learningNotices={
                           serverConfig.environment.capabilities.botLearningNotices === true

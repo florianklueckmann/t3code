@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   botConversationForThread,
+  type BotConversationThread,
   botHomeTaskCardsFirst,
   botHomeTaskListInput,
   homeBotLearningNoticeGroups,
@@ -20,12 +21,13 @@ import { HomeTaskCards } from "./BotHomeTaskCards";
 export function BotHomeCards(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly thread: BotConversationThread;
   readonly tasks: boolean;
   readonly learningNotices: boolean;
 }) {
   const { environmentId, threadId } = props;
   const bots = useEnvironmentQuery(serverEnvironment.botsLive({ environmentId, input: {} }));
-  const conversation = botConversationForThread(bots.data?.bots ?? [], threadId);
+  const conversation = botConversationForThread(bots.data?.bots ?? [], threadId, props.thread);
   const scope =
     conversation === null
       ? null
