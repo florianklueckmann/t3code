@@ -507,7 +507,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (isThreadListFilters(parsed.threadListFilters)) {
     preferences.threadListFilters = parsed.threadListFilters;
   }
-  if (isBotFocus(parsed.threadListBotFocus)) {
+  // A cleared focus stays null: the preferences atom merges saves over the first load.
+  if (parsed.threadListBotFocus === null || isBotFocus(parsed.threadListBotFocus)) {
     preferences.threadListBotFocus = parsed.threadListBotFocus;
   }
   if (isPullRequestListPreferences(parsed.pullRequestListFilters)) {
