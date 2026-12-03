@@ -2487,7 +2487,7 @@ it.effect("reports each project the learning selection its next turn receives", 
           source: { kind: "user" as const },
           botId,
         };
-        for (let index = 0; index < 9; index++) {
+        for (let index = 0; index < 17; index++) {
           yield* TestClock.adjust("1 second");
           yield* bots.recordLearning({
             ...instruction,
@@ -2525,8 +2525,8 @@ it.effect("reports each project the learning selection its next turn receives", 
           return turn;
         });
         const inA = yield* selectionOf(homeA, campaignA);
-        assert.equal(inA.eligible, 10);
-        assert.lengthOf(inA.selected, 8);
+        assert.equal(inA.eligible, 18);
+        assert.lengthOf(inA.selected, 16);
         assert.notInclude(inA.selected, other.learned.entryId);
         const inB = yield* selectionOf(homeB, campaignB);
         assert.equal(inB.eligible, 2);
@@ -2535,8 +2535,8 @@ it.effect("reports each project the learning selection its next turn receives", 
         // Retiring an entry in context makes room for one the budget left on demand.
         yield* bots.retireLearning({ botId, entryId: inA.selected[1] ?? assert.fail() });
         const retired = yield* selectionOf(homeA, campaignA);
-        assert.equal(retired.eligible, 9);
-        assert.lengthOf(retired.selected, 8);
+        assert.equal(retired.eligible, 17);
+        assert.lengthOf(retired.selected, 16);
       }),
     );
   }).pipe(Effect.provide(layerDatabase)),
