@@ -50,6 +50,7 @@ const read = Effect.fn("mcp.bot.read")(function* (input: BotToolInput) {
     const continuation = yield* BotContinuation.BotContinuation;
     const botId = yield* requireBotId(input);
     const projectId = yield* requireProjectId(input);
+    const caller = yield* McpInvocationContext.McpInvocationContext;
     return {
       continuation: yield* continuation
         .get(
@@ -58,7 +59,10 @@ const read = Effect.fn("mcp.bot.read")(function* (input: BotToolInput) {
             projectId,
             ...(input.afterTaskId === undefined ? {} : { afterTaskId: input.afterTaskId }),
           },
-          { page: true },
+          {
+            page: true,
+            ...(caller.thread === undefined ? {} : { threadId: caller.thread.threadId }),
+          },
         )
         .pipe(Effect.mapError(botFailure)),
     };
@@ -307,6 +311,17 @@ const write = Effect.fn("mcp.bot.write")(function* (input: BotToolInput) {
     );
     return { task: agentTask(yield* started.pipe(Effect.mapError(botFailure))) };
   }
+  if (input.action === "start_conversation") {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const started = bots.startConversation({
+      botId,
+      projectId: input.projectId,
+      title: input.title,
+      message: input.message,
+      createdByThreadId: scope.thread?.threadId,
+    });
+    return { conversation: yield* started.pipe(Effect.mapError(botFailure)) };
+  }
   const { guidance, sources } = input;
   const projectContext = {
     ...(guidance === undefined ? {} : { guidance }),
@@ -432,6 +447,7 @@ const make = Effect.gen(function* () {
           McpToolAccess.either(
             (input) =>
               input.action === "start_task" ||
+              input.action === "start_conversation" ||
               input.action === "cancel_task" ||
               input.action === "learn",
             McpToolAccess.writesBotTasks((input) => write(input)),

@@ -40,6 +40,7 @@ it.effect("upgrades a populated Bot database from 033 and can reopen it", () =>
     const { both } = yield* fixture;
     yield* Effect.gen(function* () {
       const bots = yield* BotDatabase.BotDatabase;
+      yield* bots`DROP TABLE bot_conversations`;
       yield* bots`ALTER TABLE bot_tasks DROP COLUMN watch_decision`;
       yield* bots`ALTER TABLE bot_tasks DROP COLUMN watch_surfaced`;
       yield* bots`ALTER TABLE bot_tasks DROP COLUMN stop_unanswered_run_id`;

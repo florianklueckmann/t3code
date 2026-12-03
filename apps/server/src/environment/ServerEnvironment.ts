@@ -309,6 +309,7 @@ export const make = Effect.gen(function* () {
       botRoutines: true,
       botHomeRoutines: true,
       botTaskResults: true,
+      botConversations: true,
       mcpConnections: true,
       mcpConnectionsOAuth: true,
       npmReleaseLookup: true,

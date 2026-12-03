@@ -28,6 +28,7 @@ const regular = project("app", "/repo/app");
 const scratch = project("scratch", "/scratch");
 
 const harness = vi.hoisted(() => ({
+  botConversation: null as { readonly ownHomeProject: unknown } | null,
   setProject: vi.fn(),
   openScratch: vi.fn(),
   selectDetail: vi.fn(),
@@ -127,6 +128,7 @@ vi.mock("./new-task-flow-provider", () => ({
     ],
     selectedEnvironmentId: environmentId,
     setProject: harness.setProject,
+    botConversation: harness.botConversation,
   }),
 }));
 
@@ -215,4 +217,28 @@ it("cancels the No project draft retarget when another project is picked", async
   await act(async () => screen.retargeting.resolve(true));
 
   expect(harness.selectDetail.mock.calls).toEqual(appDraftSelection);
+});
+
+it("talks to a Bot without a project in its own Home, not in a scratch folder", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const ownHome = project("bot-home-ada", "/bots/ada");
+  harness.botConversation = { ownHomeProject: ownHome };
+  harness.setProject.mockClear();
+  harness.openScratch.mockClear();
+  harness.navigation.goBack.mockClear();
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = {
+    [Symbol.dispose]: () => {
+      harness.botConversation = null;
+      act(() => root.unmount());
+    },
+  };
+  act(() => root.render(<NewTaskRouteScreen route={{ params: undefined } as never} />));
+  await act(async () => container.querySelector<HTMLElement>(`[aria-label="No project"]`)!.click());
+
+  expect(harness.openScratch).not.toHaveBeenCalled();
+  expect(harness.setProject.mock.calls).toEqual([[ownHome]]);
+  expect(harness.navigation.goBack).toHaveBeenCalledTimes(1);
 });

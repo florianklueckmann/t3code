@@ -23,6 +23,8 @@ import {
   OrchestrationThreadSearchSource,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  ProjectId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -51,6 +53,7 @@ const BotToolParameters = Schema.Struct({
     "open_home",
     "remove_home",
     "start_task",
+    "start_conversation",
     "list_tasks",
     "read_continuation",
     "save_continuation",
@@ -68,6 +71,10 @@ const BotToolParameters = Schema.Struct({
       "`start_task`: what the task should do and what counts as done, as the first message of its work thread. Say what result, branch, commit or file shows that it is done.",
   }),
   title: BotStartTaskInput.fields.title,
+  message: Schema.optional(BotStartTaskInput.fields.prompt).annotate({
+    description:
+      "`start_conversation`: the new conversation's first message. Omit to start it empty for the user.",
+  }),
   returnToHome: Schema.optional(Schema.Boolean).annotate({
     description:
       "`start_task`: opt in to one automatic successful-result turn in this project's Home, to reconcile and continue already authorized work. Default false. Only from that Home during a direct UI or external MCP input turn, never an automatic result turn. At most one pending return per Home input turn; a second opt-in is refused before launch. Newer direct Home input expires a pending return. A completed run does not prove fulfillment or grant new permissions. A result that waits for the user is not returned: one not done by its own report or the server's evidence check, or one with open questions. `cancel_task` also revokes a pending return.",
@@ -154,7 +161,7 @@ const BotTool = Tool.make("t3_bot", {
     BotAttention.BotAttention,
   ],
   description:
-    "Bots: named identities with one home conversation per attached project. `read` also returns `alerts`, a snapshot of the Bot's proactive alerts: the user's daily limit, quiet hours and remit, alerts sent today and still held, and what would hold one now. It does not say which run an alert was; results of work the user started always alert. Only the user changes these, in Settings → Bots. `update` with `projectId` sets that project's guidance and preferred sources (preferred, not exclusive); without it, the Bot. `open_home` opens the Bot's own Home above its projects, or reopens a removed one with its conversation; `remove_home` archives it and stops the tasks it started. `guidance` and `sources` replace the stored values, so send the full list. `start_task` runs `task` in a new work thread of the Bot's project; its result shows as a card in the home conversation. A task that may change files works on its own branch, in a worktree of its own. For a different model or reasoning for one task, pass `modelSelection` to `start_task`, not `update`. `learn` (with `projectId`, `learning`) records a user's standing instruction or proposes a lesson from their correction. `adopt`, `reject` and `reinstate` (an earlier revision) take `entryId` and `revision`; `retire` takes `entryId`. `read_continuation` reads project working notes and active Bot tasks, not Home's delegated/background work; inspect Home activity with `t3_thread_read` for owned delegate references and await their completion without polling. `save_continuation` replaces the working notes from this active Home with `continuation` {baseRevision, updateId (stable retry id), note (requests/waiting/decided/context arrays of {text, quote?, taskIds?}), basis (copy exactly from instructions/read)}. On conflict reconcile with current; proposals stay waiting and a new decided item requires a genuine direct user quote.",
+    "Bots: named identities with one home conversation per attached project. `read` also returns `alerts`, a snapshot of the Bot's proactive alerts: the user's daily limit, quiet hours and remit, alerts sent today and still held, and what would hold one now. It does not say which run an alert was; results of work the user started always alert. Only the user changes these, in Settings → Bots. `update` with `projectId` sets that project's guidance and preferred sources (preferred, not exclusive); without it, the Bot. `open_home` opens the Bot's own Home above its projects, or reopens a removed one with its conversation; `remove_home` archives it and stops the tasks it started. `guidance` and `sources` replace the stored values, so send the full list. `start_task` runs `task` in a new work thread of the Bot's project; its result shows as a card in the home conversation. A task that may change files works on its own branch, in a worktree of its own. `start_conversation` starts another conversation with the Bot beside its Home in `projectId`, or beside its own Home without `projectId`, for a topic that should not fill that Home; it shares that Home's instructions, sources, working notes and learning, and returns its `threadId`. For a different model or reasoning for one task, pass `modelSelection` to `start_task`, not `update`. `learn` (with `projectId`, `learning`) records a user's standing instruction or proposes a lesson from their correction. `adopt`, `reject` and `reinstate` (an earlier revision) take `entryId` and `revision`; `retire` takes `entryId`. `read_continuation` reads project working notes and active Bot tasks, not Home's delegated/background work; inspect Home activity with `t3_thread_read` for owned delegate references and await their completion without polling. `save_continuation` replaces the working notes from this active Home with `continuation` {baseRevision, updateId (stable retry id), note (requests/waiting/decided/context arrays of {text, quote?, taskIds?}), basis (copy exactly from instructions/read)}. On conflict reconcile with current; proposals stay waiting and a new decided item requires a genuine direct user quote.",
   parameters: BotToolParameters,
   success: Schema.Struct({
     bots: Schema.optional(Schema.Array(Schema.Struct(botToolSummaryFields))),
@@ -164,6 +171,7 @@ const BotTool = Tool.make("t3_bot", {
     savedContinuation: Schema.optional(BotSaveContinuationResult),
     tasks: Schema.optional(Schema.Array(BotTaskSummary)),
     task: Schema.optional(BotTaskSummary),
+    conversation: Schema.optional(Schema.Struct({ threadId: ThreadId, projectId: ProjectId })),
     learned: Schema.optional(
       Schema.Struct({
         entryId: BotLearningEntryId,

@@ -35,6 +35,7 @@ import {
   botLearningScopeChange,
   botLearningViews,
   botConversationForThread,
+  botConversationProjectIds,
   botHomeTaskListInput,
   botModelCapabilities,
   botOfHomeThread,
@@ -307,6 +308,16 @@ describe("the Bot's own Home", () => {
     ["thread:bot-home-companion", false],
   ])("tells the own Home's thread %s from its id alone", (threadId, expected) => {
     expect(isBotOwnHomeThreadId(threadId)).toBe(expected);
+  });
+
+  it("starts more conversations in the own Home and attached projects, never for an archived Bot", () => {
+    const detached = { ...projectContext, projectId: ProjectId.make("old"), detachedAt: "later" };
+    expect(botConversationProjectIds({ ...bot, projects: [projectContext, detached] })).toEqual([
+      projectContext.projectId,
+      ownHomeContext.projectId,
+    ]);
+    expect(botConversationProjectIds({ ...bot, home: null })).toEqual([projectContext.projectId]);
+    expect(botConversationProjectIds({ ...bot, archivedAt: "later" })).toEqual([]);
   });
 
   it("loads a project Home's cards by project and the own Home's by the Home that started them", () => {

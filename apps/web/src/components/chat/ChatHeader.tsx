@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
+  type BotId,
   isBotHomeProjectId,
   mayBeBotHomeThreadId,
   type EnvironmentId,
@@ -47,6 +48,7 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { BotIdentityBadge } from "./BotIdentityBadge";
+import { isBotConversationThread } from "../BotConversation.logic";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -55,6 +57,8 @@ interface ChatHeaderProps {
   activeThreadId: ThreadId;
   activeThreadTitle: string;
   activeThreadLinkOrigin?: string | null | undefined;
+  /** The Bot the server linked the thread to: a Home's, a conversation's or a task's. */
+  activeThreadBotId?: BotId | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
   parentThreadLink: { threadId: ThreadId; title: string } | null;
@@ -80,6 +84,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadId,
   activeThreadTitle,
   activeThreadLinkOrigin,
+  activeThreadBotId,
   isServerThread,
   activeProject,
   parentThreadLink,
@@ -399,11 +404,13 @@ export const ChatHeader = memo(function ChatHeader({
           {renamingTitle === null &&
           isServerThread &&
           activeProject !== null &&
-          mayBeBotHomeThreadId(activeThreadId) ? (
+          (mayBeBotHomeThreadId(activeThreadId) ||
+            isBotConversationThread({ id: activeThreadId, botId: activeThreadBotId })) ? (
             <BotIdentityBadge
               environmentId={activeThreadEnvironmentId}
               threadId={activeThreadId}
               projectId={activeProject.id}
+              botId={activeThreadBotId}
             />
           ) : null}
           {renamingTitle === null && activeThreadLinkOrigin ? (

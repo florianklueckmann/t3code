@@ -43,10 +43,11 @@ const make = Effect.gen(function* () {
       );
       if (rows.some(isNoChangesTask)) return "no-changes";
       const homes = yield* sql<{ readonly home_access: string }>`
-        SELECT bots.home_access FROM bot_project_contexts
-        JOIN bots ON bots.bot_id = bot_project_contexts.bot_id
-        WHERE bot_project_contexts.home_thread_id = ${threadId}
-          AND bot_project_contexts.kind = 'bot'
+        SELECT bots.home_access FROM bot_project_contexts c
+        JOIN bots ON bots.bot_id = c.bot_id
+        WHERE c.kind = 'bot' AND (c.home_thread_id = ${threadId} OR EXISTS (
+          SELECT 1 FROM bot_conversations v
+          WHERE v.thread_id = ${threadId} AND v.bot_id = c.bot_id AND v.project_id = c.project_id))
       `.pipe(
         Effect.mapError((cause) => new BotStore.BotStoreError({ operation: "read-home", cause })),
       );
@@ -74,8 +75,11 @@ export const layerMcpCallerChanges = Layer.effect(
         (caller: ThreadId, localTarget?: ThreadId) =>
           sql`
           SELECT 1 FROM bot_project_contexts c JOIN bots b ON b.bot_id = c.bot_id
-          WHERE c.home_thread_id = ${caller} AND c.kind = 'bot' AND b.home_access = 'read'
-            AND NOT EXISTS (SELECT 1 FROM bot_tasks t WHERE t.home_thread_id = c.home_thread_id
+          WHERE c.kind = 'bot' AND b.home_access = 'read'
+            AND (c.home_thread_id = ${caller} OR EXISTS (
+              SELECT 1 FROM bot_conversations v
+              WHERE v.thread_id = ${caller} AND v.bot_id = c.bot_id AND v.project_id = c.project_id))
+            AND NOT EXISTS (SELECT 1 FROM bot_tasks t WHERE t.home_thread_id = ${caller}
               AND t.work_thread_id = ${localTarget ?? null})
         `.pipe(
             Effect.map((rows) => rows.length === 0),

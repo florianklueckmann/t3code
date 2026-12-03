@@ -578,6 +578,19 @@ export function activeBotConversations(
   );
 }
 
+/**
+ * Where a new conversation with the Bot can start: its attached projects, then its own Home's
+ * project ("No project") while that Home is open. Empty for an archived Bot.
+ */
+export function botConversationProjectIds(
+  bot: Pick<BotSummary, "archivedAt" | "projects" | "home">,
+): ReadonlyArray<ProjectId> {
+  if (bot.archivedAt !== null) return [];
+  return botHomeContexts(bot).flatMap((context) =>
+    context.detachedAt === null ? [context.projectId] : [],
+  );
+}
+
 /** The active Bot whose home conversation in `projectId` is `threadId`, if any. */
 export function botOfHomeThread(
   bots: ReadonlyArray<BotSummary>,

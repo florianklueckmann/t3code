@@ -1,4 +1,4 @@
-import { ProjectId, ProviderInstanceId } from "@t3tools/contracts";
+import { BotId, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { serializeComposerMessageForServer } from "./composerContext";
@@ -98,6 +98,35 @@ describe("project thread title", () => {
       branch: "t3/new",
       repositories: [{ path: "/workspace/api" }],
     });
+  });
+
+  it("creates a conversation with a Bot only when the draft names one", () => {
+    const spec = {
+      projectId: ProjectId.make("bot-home-bot-1"),
+      projectCwd: "/bots/bot-1",
+      threadId: "thread",
+      commandId: "command",
+      messageId: "message",
+      createdAt: "2026-09-04T00:00:00Z",
+      text: "Plan the week",
+      uploadedAttachments: [],
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      workspaceMode: "local",
+      branch: null,
+      worktreePath: null,
+      startFromOrigin: false,
+      worktreeBranchName: "unused",
+    } satisfies ProjectThreadStartTurnSpec;
+
+    expect(
+      buildProjectThreadStartTurnInput({ ...spec, botId: BotId.make("bot-1") }).bootstrap
+        .createThread.botId,
+    ).toBe("bot-1");
+    expect(buildProjectThreadStartTurnInput(spec).bootstrap.createThread).not.toHaveProperty(
+      "botId",
+    );
   });
 
   it("shortens a long prompt without splitting an emoji", () => {

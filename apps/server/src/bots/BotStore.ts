@@ -66,6 +66,14 @@ export interface BotContextRow {
   readonly updated_at: string;
 }
 
+/** Another thread of a context's Home, started by the user or an agent; it shares the context. */
+export interface BotConversationRow {
+  readonly thread_id: string;
+  readonly bot_id: string;
+  readonly project_id: string;
+  readonly created_at: string;
+}
+
 export interface BotLearningRow {
   readonly entry_id: string;
   readonly revision: number;
@@ -172,9 +180,18 @@ export class BotStore extends Context.Service<
       botId: BotId,
       projectId: ProjectId,
     ) => Effect.Effect<BotContextRow | undefined, BotStoreError>;
+    /** The context whose Home or conversation this thread is. */
     readonly getContextByThread: (
       threadId: ThreadId,
     ) => Effect.Effect<BotContextRow | undefined, BotStoreError>;
+    /** Returns the stored row, which is an earlier one when the thread already has one. */
+    readonly insertConversation: (
+      row: BotConversationRow,
+    ) => Effect.Effect<BotConversationRow, BotStoreError>;
+    readonly listConversations: (
+      botId: string,
+      projectId: string,
+    ) => Effect.Effect<ReadonlyArray<BotConversationRow>, BotStoreError>;
     readonly insertBot: (row: BotInsertRow) => Effect.Effect<void, BotStoreError>;
     readonly updateBot: (row: BotProfileRow) => Effect.Effect<void, BotStoreError>;
     readonly setHomeAccess: (
@@ -442,10 +459,37 @@ export const layer = Layer.effect(
       function* (threadId: ThreadId) {
         const rows = yield* sql<BotContextRow>`
         SELECT * FROM bot_project_contexts WHERE home_thread_id = ${threadId}
+        UNION ALL
+        SELECT c.* FROM bot_conversations v
+        JOIN bot_project_contexts c ON c.bot_id = v.bot_id AND c.project_id = v.project_id
+        WHERE v.thread_id = ${threadId}
       `;
         return rows[0];
       },
       Effect.mapError(fail("get-context-by-thread")),
+    );
+
+    const insertConversation = Effect.fn("BotStore.insertConversation")(
+      function* (row: BotConversationRow) {
+        yield* sql`INSERT INTO bot_conversations (thread_id, bot_id, project_id, created_at)
+          VALUES (${row.thread_id}, ${row.bot_id}, ${row.project_id}, ${row.created_at})
+          ON CONFLICT (thread_id) DO NOTHING`;
+        const stored = yield* sql<BotConversationRow>`
+          SELECT * FROM bot_conversations WHERE thread_id = ${row.thread_id}
+        `;
+        return stored[0]!;
+      },
+      Effect.mapError(fail("insert-conversation")),
+    );
+
+    const listConversations = Effect.fn("BotStore.listConversations")(
+      function* (botId: string, projectId: string) {
+        return yield* sql<BotConversationRow>`
+          SELECT * FROM bot_conversations WHERE bot_id = ${botId} AND project_id = ${projectId}
+          ORDER BY created_at, thread_id
+        `;
+      },
+      Effect.mapError(fail("list-conversations")),
     );
 
     const insertBot = Effect.fn("BotStore.insertBot")(
@@ -563,7 +607,9 @@ export const layer = Layer.effect(
             `;
             yield* sql`INSERT INTO deleted_bot_homes (home_thread_id)
               SELECT home_thread_id FROM bot_project_contexts WHERE project_id = ${projectId}
+              UNION SELECT thread_id FROM bot_conversations WHERE project_id = ${projectId}
               ON CONFLICT (home_thread_id) DO NOTHING`;
+            yield* sql`DELETE FROM bot_conversations WHERE project_id = ${projectId}`;
             return yield* sql`DELETE FROM bot_project_contexts WHERE project_id = ${projectId}
               RETURNING home_thread_id`;
           }),
@@ -825,6 +871,8 @@ export const layer = Layer.effect(
       listHomes,
       getContext,
       getContextByThread,
+      insertConversation,
+      listConversations,
       insertBot,
       updateBot,
       setHomeAccess,

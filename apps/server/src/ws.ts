@@ -79,6 +79,7 @@ import {
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ThreadLaunchError,
+  type OrchestrationV2ThreadLaunchInput,
   type OrchestrationProjectShell,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
@@ -1557,6 +1558,23 @@ export const layerWsRpc = (
       const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
         new WorkflowRequestError({ message: error.message });
       const bots = yield* BotService.BotService;
+      // Linked before launch, so the conversation's first turn already runs with its Bot.
+      const prepareBotConversation = (input: OrchestrationV2ThreadLaunchInput) => {
+        const { botId, threadId } = input;
+        if (botId === undefined) return Effect.void;
+        const refused = (message: string, cause?: unknown) =>
+          new OrchestrationV2ThreadLaunchError({
+            commandId: input.commandId,
+            projectId: input.projectId,
+            message,
+            cause,
+          });
+        if (threadId === undefined)
+          return Effect.fail(refused("A Bot conversation needs a thread id at launch."));
+        return bots
+          .prepareConversation({ botId, projectId: input.projectId, threadId })
+          .pipe(Effect.mapError((cause) => refused(cause.message, cause)));
+      };
       const botTasks = yield* BotTaskService.BotTaskService;
       const botContinuation = yield* BotContinuation.BotContinuation;
       const mcpConnections = yield* McpConnections.McpConnections;
@@ -2326,7 +2344,16 @@ export const layerWsRpc = (
             Effect.andThen(
               startup
                 .enqueueCommand(
-                  threadLaunch.resolveClientWorkspaceStrategy(input).pipe(
+                  prepareBotConversation(input).pipe(
+                    // Like its Home, a Bot conversation works in the project root; tasks get worktrees.
+                    Effect.andThen(
+                      threadLaunch.resolveClientWorkspaceStrategy(
+                        // Like its Home, a Bot conversation works in the project root; tasks get worktrees.
+                        input.botId === undefined
+                          ? input
+                          : { projectId: input.projectId, workspaceStrategy: { type: "root" } },
+                      ),
+                    ),
                     Effect.tap((workspaceStrategy) =>
                       threadLaunch.checkWorktreeBase({
                         commandId: input.commandId,
@@ -2366,6 +2393,7 @@ export const layerWsRpc = (
                             }),
                         createdBy: "user",
                         creationSource: input.creationSource ?? "web",
+                        ...(input.botId === undefined ? {} : { botId: input.botId }),
                       }),
                     ),
                     Effect.provide(intakeContext),

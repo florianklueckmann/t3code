@@ -920,6 +920,7 @@ const make = Effect.gen(function* () {
         },
         createdBy: row.origin === "direct" ? "user" : "system",
         creationSource: "server",
+        botId: row.bot_id as BotId,
       });
       return "launched" as const;
     }).pipe(Effect.exit);
@@ -1108,7 +1109,10 @@ const make = Effect.gen(function* () {
     const message = records.messages.find((candidate) => candidate.id === run?.userMessageId);
     return { records, run, message };
   });
-  /** The Bot's own Home, when its turn is what asked; refused once removed, so no task strays. */
+  /**
+   * The Bot's own Home or one of its conversations, when its turn is what asked; refused once
+   * removed, so no task strays.
+   */
   const requestingBotHome = Effect.fnUntraced(function* (
     botId: BotId,
     requestedIn: ThreadId | null | undefined,
@@ -1118,7 +1122,17 @@ const make = Effect.gen(function* () {
     if (home?.kind !== "bot" || home.bot_id !== botId) return undefined;
     if (home.detached_at !== null)
       return yield* botError("This Bot's Home was removed, so it starts no tasks.", botId)();
-    return home;
+    return { ...home, home_thread_id: requestedIn };
+  });
+
+  /** A conversation of the project's Home that asked: its cards and returns go there instead. */
+  const requestingConversation = Effect.fnUntraced(function* (
+    context: BotStore.BotContextRow,
+    requestedIn: ThreadId | null | undefined,
+  ) {
+    if (requestedIn == null || requestedIn === context.home_thread_id) return undefined;
+    const home = yield* store.getContextByThread(requestedIn).pipe(Effect.mapError(storageError));
+    return home?.home_thread_id === context.home_thread_id ? requestedIn : undefined;
   });
 
   /** An agent acts by hand only inside a Home turn the user began with a typed message. */
@@ -1182,12 +1196,21 @@ const make = Effect.gen(function* () {
         options === undefined ? undefined : (options.requestedIn ?? options.returnToHomeFrom);
       // The Bot's own Home starts tasks in its projects; their cards and updates come back to it.
       const botHome = yield* requestingBotHome(input.botId, requestedIn);
+      const conversation =
+        botHome === undefined
+          ? yield* requestingConversation(context.context, requestedIn)
+          : undefined;
+      if (conversation !== undefined && options?.returnToHomeFrom !== undefined)
+        return yield* botError(
+          "An automatic result return works only in the project's Home thread. In this conversation the result arrives as a card.",
+          input.botId,
+        )();
       const asking =
         botHome === undefined
           ? {
-              homeThreadId: context.context.home_thread_id,
+              homeThreadId: conversation ?? context.context.home_thread_id,
               projectId: input.projectId,
-              home: projectHome,
+              home: conversation === undefined ? projectHome : yield* readHome(conversation),
             }
           : {
               homeThreadId: botHome.home_thread_id,
