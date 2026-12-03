@@ -242,6 +242,16 @@ const callTool = (
                 create: () => record("create"),
                 openHome: () => record("open_home"),
                 removeHome: () => record("remove_home"),
+                startConversation: (input) =>
+                  Ref.update(calls, (current) => [
+                    ...current,
+                    `start_conversation:${input.projectId ?? "own"}`,
+                  ]).pipe(
+                    Effect.as({
+                      threadId: ThreadId.make("bot-conversation:1"),
+                      projectId: input.projectId ?? ProjectId.make("bot-home-faerun-companion"),
+                    }),
+                  ),
                 setArchived: (input) => record(input.archived ? "archive" : "restore"),
                 detachProject: () => record("detach"),
                 retireLearning: () => record("retire"),
@@ -786,10 +796,14 @@ it.effect("the Bot-level Home with read access starts tasks, learns and saves it
       [{ action: "cancel_task", botId, taskId: "bot-task:1" }, "cancel"],
       [learnFromHome, "learn:project-campaign-a:correction:thread:bots"],
       [saveNote, "save_continuation"],
+      // It keeps this Home's read access.
+      [{ action: "start_conversation", botId, message: "Hi" }, "start_conversation:own"],
     ] as const) {
       expect((yield* readHome(params as BotToolInput)).calls, params.action).toEqual([call]);
     }
     for (const params of [
+      // A project conversation would work in the user's checkout with the project Home's access.
+      { action: "start_conversation", botId, projectId, message: "Hi" },
       { action: "update", botId, projectId: campaignA, guidance: "Changed." },
       { action: "attach", botId, projectId: campaignA },
       { action: "archive", botId },

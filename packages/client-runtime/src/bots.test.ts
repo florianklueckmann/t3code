@@ -320,7 +320,7 @@ describe("the Bot's own Home", () => {
     };
     expect(inputOf("chat-a", projectContext.projectId)).toEqual({
       botId: bot.id,
-      projectId: projectContext.projectId,
+      homeThreadId: "chat-a",
     });
     expect(inputOf("chat-own", ownHomeContext.projectId)).toEqual({
       botId: bot.id,
@@ -341,14 +341,14 @@ describe("the Bot's own Home", () => {
     expect(botConversationProjectIds({ ...bot, archivedAt: "later" })).toEqual([]);
   });
 
-  it("loads a project Home's cards by project and the own Home's by the Home that started them", () => {
+  it("loads every Home's cards by the Home that started them", () => {
     const inputOf = (threadId: string) => {
       const conversation = botConversationForThread([bot], ThreadId.make(threadId));
       return conversation === null ? null : botHomeTaskListInput(conversation);
     };
     expect(inputOf(projectContext.homeThreadId)).toEqual({
       botId: bot.id,
-      projectId: projectContext.projectId,
+      homeThreadId: projectContext.homeThreadId,
     });
     expect(inputOf(ownHomeContext.homeThreadId)).toEqual({
       botId: bot.id,

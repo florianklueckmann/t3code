@@ -1558,10 +1558,12 @@ export const layerWsRpc = (
       const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
         new WorkflowRequestError({ message: error.message });
       const bots = yield* BotService.BotService;
-      // Linked before launch, so the conversation's first turn already runs with its Bot.
+      /**
+       * Links a new conversation before launch, so its first turn already runs with its Bot.
+       * Succeeds with whether the launch is a Bot's thread, which works in the project root.
+       */
       const prepareBotConversation = (input: OrchestrationV2ThreadLaunchInput) => {
         const { botId, threadId } = input;
-        if (botId === undefined) return Effect.void;
         const refused = (message: string, cause?: unknown) =>
           new OrchestrationV2ThreadLaunchError({
             commandId: input.commandId,
@@ -1569,11 +1571,20 @@ export const layerWsRpc = (
             message,
             cause,
           });
+        if (botId === undefined)
+          // An agent may have started the conversation empty; the user's first message lands here.
+          return threadId === undefined || input.reuseExistingThread !== true
+            ? Effect.succeed(false)
+            : bots.scopeOfThread(threadId).pipe(
+                Effect.map((scope) => scope !== undefined),
+                Effect.mapError((cause) => refused(cause.message, cause)),
+              );
         if (threadId === undefined)
           return Effect.fail(refused("A Bot conversation needs a thread id at launch."));
-        return bots
-          .prepareConversation({ botId, projectId: input.projectId, threadId })
-          .pipe(Effect.mapError((cause) => refused(cause.message, cause)));
+        return bots.prepareConversation({ botId, projectId: input.projectId, threadId }).pipe(
+          Effect.as(true),
+          Effect.mapError((cause) => refused(cause.message, cause)),
+        );
       };
       const botTasks = yield* BotTaskService.BotTaskService;
       const botContinuation = yield* BotContinuation.BotContinuation;
@@ -2346,12 +2357,12 @@ export const layerWsRpc = (
                 .enqueueCommand(
                   prepareBotConversation(input).pipe(
                     // Like its Home, a Bot conversation works in the project root; tasks get worktrees.
-                    Effect.andThen(
+                    Effect.flatMap((botThread) =>
                       threadLaunch.resolveClientWorkspaceStrategy(
                         // Like its Home, a Bot conversation works in the project root; tasks get worktrees.
-                        input.botId === undefined
-                          ? input
-                          : { projectId: input.projectId, workspaceStrategy: { type: "root" } },
+                        botThread
+                          ? { projectId: input.projectId, workspaceStrategy: { type: "root" } }
+                          : input,
                       ),
                     ),
                     Effect.tap((workspaceStrategy) =>

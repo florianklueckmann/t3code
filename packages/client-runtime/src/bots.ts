@@ -669,13 +669,11 @@ export function botRailConversations<T extends { readonly updatedAt: string }>(
 }
 
 /**
- * The task list a Home's cards come from: a project Home's tasks in its project, or every task the
- * Bot's own Home started, across projects.
+ * The task list a Home's or conversation's cards come from: the tasks it started, across projects
+ * for the Bot's own Home. Filtered by the server, so other conversations' tasks never crowd it out.
  */
 export function botHomeTaskListInput({ bot, context }: BotConversation): BotTaskListInput {
-  return isBotOwnHome(context)
-    ? { botId: bot.id, homeThreadId: context.homeThreadId }
-    : { botId: bot.id, projectId: context.projectId };
+  return { botId: bot.id, homeThreadId: context.homeThreadId };
 }
 
 /** The active Bot that started this work thread, if it is one. */

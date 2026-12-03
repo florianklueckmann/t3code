@@ -2,6 +2,7 @@ import * as BotContinuation from "../../../bots/BotContinuation.ts";
 import {
   type BotError,
   type BotTaskSummary,
+  isBotHomeProjectId,
   OrchestratorMcpFailure,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -447,7 +448,10 @@ const make = Effect.gen(function* () {
           McpToolAccess.either(
             (input) =>
               input.action === "start_task" ||
-              input.action === "start_conversation" ||
+              // An own-Home conversation keeps the own Home's access; a project one works in the
+              // user's checkout with the project Home's, so it needs the right to change things.
+              (input.action === "start_conversation" &&
+                (input.projectId === undefined || isBotHomeProjectId(input.projectId))) ||
               input.action === "cancel_task" ||
               input.action === "learn",
             McpToolAccess.writesBotTasks((input) => write(input)),

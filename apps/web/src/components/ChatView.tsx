@@ -2567,6 +2567,7 @@ export default function ChatView(props: ChatViewProps) {
   // The server runs a Bot conversation in the project root, like its Home.
   const workspaceModesOffered =
     draftThread?.botId === undefined &&
+    (!isServerThread || activeThread?.botId === undefined) &&
     offersWorkspaceModes({
       isScratchProject: activeProjectIsScratch,
       isGitRepo,
