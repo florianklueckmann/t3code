@@ -37,6 +37,7 @@ PATH_RULES = [
     ("apps/server/src/orchestration", 4),
     ("apps/server/src/provider", 4),
     ("apps/server/src/textGeneration/", 4),
+    ("apps/server/scripts/", 3),
     ("apps/server/", 6),
     ("packages/", 2),
 ]
@@ -436,6 +437,10 @@ def rebase(state, *args):
         return report_stop(state)
     if result.returncode != 0:
         raise Refusal("git rebase failed; see its output above.")
+    head = git("rev-parse", "HEAD")
+    fork_layout(state["target"], head)
+    state["rebased"] = head
+    save_state(state)
     print(f"\nRebased onto {state['target'][:10]}. Next: sync.py check")
     return 0
 
@@ -467,6 +472,7 @@ def start(args):
         base=base,
         target=target,
         conflicted=[],
+        rebased=None,
         verified=None,
         pushed=False,
     )
@@ -482,7 +488,8 @@ def start(args):
     save_state(state)
     git("checkout", "--quiet", "--detach", state["folded"])
     print(f"Rebasing {CHUNK_COUNT + 1} commits from {base[:10]} onto {target[:10]}")
-    code = rebase(state, "--onto", target, base)
+    # Without --empty=keep a chunk upstream already contains would vanish from the layout.
+    code = rebase(state, "--empty=keep", "--no-update-refs", "--onto", target, base)
     state["timings"].append(["start total", round(time.monotonic() - started, 1)])
     save_state(state)
     return code
@@ -509,12 +516,14 @@ def vp(state, step, *args):
 
 
 def sibling_tests(files):
-    tests = {path for path in files if TEST.search(path)}
+    tests = {path for path in files if TEST.search(path) and os.path.exists(path)}
     for path in files:
         if not CODE.search(path) or TEST.search(path):
             continue
         directory, name = os.path.split(path)
         prefix = CODE.sub("", name) + "."
+        if not os.path.isdir(directory or "."):
+            continue
         for entry in os.listdir(directory or "."):
             if entry.startswith(prefix) and TEST.search(entry):
                 tests.add(os.path.join(directory, entry))
@@ -541,7 +550,7 @@ def check(_args):
     state = load_state()
     require_clean()
     os.chdir(state["worktree"])
-    files = [path for path in state["conflicted"] if os.path.exists(path)]
+    files = state["conflicted"]
     print("Files that had a conflict:" if files else "No file had a conflict.")
     for path in files:
         print(f"  {path}")
@@ -575,14 +584,25 @@ def check(_args):
     return 0
 
 
+def require_rebased_head(state):
+    """HEAD, which must be the finished rebase or fixes committed on top of it."""
+    head = git("rev-parse", "HEAD")
+    if not state["rebased"] or not is_ancestor(state["rebased"], head):
+        raise Refusal("HEAD is not the finished rebase of this sync. Finish it with continue first.")
+    return head
+
+
 def verify(_args):
     state = load_state()
     require_clean()
     os.chdir(state["worktree"])
-    head = git("rev-parse", "HEAD")
+    head = require_rebased_head(state)
     for step, *args in [("verify: install", "i"), ("verify: check:changed", "run", "check:changed")]:
         if not vp(state, step, *args)[0]:
             return 1
+    require_clean()
+    if git("rev-parse", "HEAD") != head:
+        raise Refusal("HEAD moved while verify ran. Run sync.py verify again.")
     state["verified"] = head
     save_state(state)
     print(f"\nVerified {head[:10]}. Next: sync.py push")
@@ -592,14 +612,12 @@ def verify(_args):
 def push(_args):
     state = load_state()
     require_clean()
-    head = git("rev-parse", "HEAD")
+    head = require_rebased_head(state)
     if state["verified"] != head:
         raise Refusal("verify has not passed on the current HEAD. Run sync.py verify first.")
-    if not is_ancestor(state["target"], head):
-        raise Refusal(f"HEAD does not contain the target {state['target'][:10]}.")
-    git("push", "origin", f"refs/tags/{state['tag']}")
+    git("push", "origin", f"{state['old']}:refs/tags/{state['tag']}")
     print(f"Pushed backup tag {state['tag']}")
-    git("push", f"--force-with-lease=refs/heads/t3bot:{state['old']}", "origin", "HEAD:refs/heads/t3bot")
+    git("push", f"--force-with-lease=refs/heads/t3bot:{state['old']}", "origin", f"{head}:refs/heads/t3bot")
     state["pushed"] = True
     save_state(state)
     print(f"Replaced t3bot: {state['old'][:10]} -> {head[:10]}")
