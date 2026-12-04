@@ -2910,7 +2910,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 snooze: configLoaded,
                 pinning: configLoaded,
                 titleRegeneration: configLoaded,
-                conversationRecovery: Fork.supportsConversationRecovery(thread.environmentId),
+                conversationRecovery: Fork.recoverySupported(serverConfigs, thread.environmentId),
               },
               snoozePresets,
             }),

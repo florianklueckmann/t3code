@@ -24,8 +24,10 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   type ContextMenuSource,
+  type EnvironmentId,
   type LocalApi,
   mayBeBotHomeThreadId,
   type ScopedThreadRef,
@@ -53,7 +55,6 @@ import { completeSidebarRouteReveal, type SidebarRouteReveal } from "./routeReve
 
 export { botFocusThreadsFirst, type BotFocus } from "@t3tools/client-runtime/bots";
 export { TagIcon as AreaScopeIcon } from "lucide-react";
-export { readEnvironmentSupportsConversationRecovery as supportsConversationRecovery } from "../../state/entities";
 export { SidebarBotBar } from "../BotRail";
 export { SidebarBotFocusChip } from "./SidebarBotFocusChip";
 
@@ -344,6 +345,16 @@ export function useProjectFolderMenu(projectAreas: readonly string[]) {
       };
     },
   };
+}
+
+/** Whether the thread menu offers a fresh conversation, read from the same config snapshot as the rest of the menu. */
+export function recoverySupported(
+  serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>,
+  environmentId: EnvironmentId,
+): boolean {
+  return (
+    serverConfigs.get(environmentId)?.environment.capabilities.threadConversationRecovery === true
+  );
 }
 
 type StartFreshConversation = ReturnType<typeof useThreadActions>["startFreshConversation"];
