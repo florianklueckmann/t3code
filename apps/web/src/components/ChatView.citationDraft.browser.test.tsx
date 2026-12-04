@@ -38,7 +38,9 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
 });
 
 // Its own file: after other app tests, the shell never lists the second thread, so the switch would remount the view.
-it("an unsaved citation comment survives leaving the thread and coming back", async () => {
+it("an unsaved citation comment survives leaving the thread and coming back", async ({
+  signal,
+}) => {
   const cited = threadWithHistory("thread-citation-cited", 1);
   const empty = threadWithHistory("thread-citation-empty", 1);
   using _environment = installFakeEnvironment([cited, empty]);
@@ -70,13 +72,23 @@ it("an unsaved citation comment survives leaving the thread and coming back", as
     router: false,
   });
   // Before the shell lists the next thread, its route remounts the view.
-  await vi.waitFor(() =>
-    expect(
-      appAtomRegistry.get(
-        environmentThreadShells.quietThreadShellAtom(scopeThreadRef(ENVIRONMENT_ID, empty.id)),
-      ),
-    ).not.toBeNull(),
+  const shellReady = Promise.withResolvers<void>();
+  const abortShellWait = () => shellReady.reject(signal.reason);
+  signal.throwIfAborted();
+  const unsubscribe = appAtomRegistry.subscribe(
+    environmentThreadShells.quietThreadShellAtom(scopeThreadRef(ENVIRONMENT_ID, empty.id)),
+    (shell) => {
+      if (shell !== null) shellReady.resolve();
+    },
+    { immediate: true },
   );
+  signal.addEventListener("abort", abortShellWait, { once: true });
+  try {
+    await shellReady.promise;
+  } finally {
+    signal.removeEventListener("abort", abortShellWait);
+    unsubscribe();
+  }
   const comment = page.getByLabelText("Comment on selected text");
   await userEvent.click(page.getByRole("button", { name: "Add comment to citation" }));
   await expect.element(comment).toHaveFocus();
