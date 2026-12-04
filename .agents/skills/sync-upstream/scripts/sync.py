@@ -438,6 +438,8 @@ def rebase(state, *args):
     if result.returncode != 0:
         raise Refusal("git rebase failed; see its output above.")
     head = git("rev-parse", "HEAD")
+    if not is_ancestor(state["target"], head):
+        raise Refusal(f"The finished rebase does not contain the target {state['target'][:10]}.")
     fork_layout(state["target"], head)
     state["rebased"] = head
     save_state(state)
