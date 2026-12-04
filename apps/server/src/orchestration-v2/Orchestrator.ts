@@ -52,10 +52,8 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DelegatedCompletionCohort,
   type OrchestrationV2DelegatedCompletionDelivery,
-  type OrchestrationV2ConversationRecovery,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
-  type OrchestrationV2FreshConversationPreparation,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
@@ -91,7 +89,6 @@ import {
   TurnItemId,
   TrimmedNonEmptyString,
   managedRuntimeModeCeilingMessage,
-  mayBeBotHomeThreadId,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
@@ -152,12 +149,6 @@ import {
   resolveMessageDispatchIntent,
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
-import {
-  conversationRecoveryHandoffItems,
-  freshConversationNotice,
-  rewindKeptProviderTurn,
-} from "./ConversationRecovery.ts";
-import { conversationRecoveryOffer } from "@t3tools/shared/conversationRecovery";
 import {
   ContextHandoffServiceV2,
   readForkHistoryItems,
@@ -249,11 +240,7 @@ import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 
-import {
-  isDirectHomeInput,
-  latestDirectHomeInput,
-  MAINTENANCE_COMPACTION_SKIPPED,
-} from "../bots/homeReturn.ts";
+import * as OrchestratorFork from "./OrchestratorFork.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -864,15 +851,6 @@ function delegatedTasksStopEffect(command: {
   };
 }
 
-// A rewind, archive or delete means no turn will use the fresh start's summary.
-const freshSummaryCancellation = {
-  effectTypes: ["conversation-recovery.summarize"],
-  reason: "The thread no longer waits for this fresh conversation.",
-} satisfies {
-  readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
-  readonly reason: string;
-};
-
 const WORKSPACE_PREPARATION_INPUT = "Preparing workspace";
 /** How long automatic settlement waits for a queued turn to start. */
 export const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;
@@ -978,7 +956,7 @@ function isLiveRun(run: OrchestrationV2Run): boolean {
   return run.status === "preparing" || run.status === "starting" || run.status === "running";
 }
 
-function hasLiveRun(projection: Pick<OrchestrationV2ThreadProjection, "runs">): boolean {
+export function hasLiveRun(projection: Pick<OrchestrationV2ThreadProjection, "runs">): boolean {
   return projection.runs.some(isLiveRun);
 }
 
@@ -8267,23 +8245,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "queue_after_active" };
       }
     }
-    // Maintenance gives way to any message that arrives before its provider starts compacting;
-    // once the provider has it, the message waits for the compaction instead.
     const yieldingCompaction =
       queuedRunStop === undefined && !maintenance && dispatchMode.type !== "defer_start"
-        ? projection.runs.find(
-            (run) =>
-              (run.status === "preparing" || run.status === "starting") &&
-              isBotMaintenanceCompaction(
-                projection.messages.find((message) => message.id === run.userMessageId),
-              ),
-          )
+        ? OrchestratorFork.yieldingMaintenanceCompaction(projection)
         : undefined;
     if (yieldingCompaction !== undefined) {
-      queuedRunStop = {
-        runId: yieldingCompaction.id,
-        reason: MAINTENANCE_COMPACTION_SKIPPED,
-      };
+      queuedRunStop = yieldingCompaction;
       dispatchMode = { type: "queue_after_active" };
     }
     if (
@@ -11221,31 +11188,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  /** Records a Bot thread's Bot once; `updatedAt` stays, so lists keep their order. */
-  const dispatchThreadBotStamp = Effect.fn("orchestrationV2.dispatch.threadBotStamp")(function* (
-    command: Extract<OrchestrationV2InternalCommand, { readonly type: "thread.bot.stamp" }>,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-  ) {
-    const { thread } = yield* projectionStore
-      .getThreadRecords(command.threadId, [])
-      .pipe(
-        Effect.mapError(
-          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
-        ),
-      );
-    if (thread.deletedAt !== null || thread.botId !== undefined) return;
-    yield* emit(
-      events,
-      command,
-    )({
-      type: "thread.metadata-updated",
-      threadId: command.threadId,
-      providerInstanceId: thread.providerInstanceId,
-      occurredAt: yield* DateTime.now,
-      payload: { ...thread, botId: command.botId },
-    });
-  });
-
   /** Moves a thread through a handoff to a linked environment; see the command. */
   const dispatchThreadHandoffUpdate = Effect.fn("orchestrationV2.dispatch.threadHandoffUpdate")(
     function* (
@@ -12949,56 +12891,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     });
   });
-
-  const dispatchMessageDeliveryFail = Effect.fn("Orchestrator.dispatchMessageDeliveryFail")(
-    function* (
-      command: Extract<OrchestrationV2InternalCommand, { readonly type: "message.delivery.fail" }>,
-      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-    ) {
-      const thread = yield* projectionStore
-        .getThread(command.threadId)
-        .pipe(mapDispatchError(command));
-      if (thread.deletedAt !== null) return;
-      const messageItem = yield* projectionStore
-        .getTurnItem({
-          threadId: command.threadId,
-          itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
-        })
-        .pipe(mapDispatchError(command));
-      if (messageItem?.nodeId == null) return;
-      const nodeId = messageItem.nodeId;
-      const now = yield* DateTime.now;
-      yield* emit(
-        events,
-        command,
-      )({
-        type: "turn-item.updated",
-        threadId: command.threadId,
-        ...(messageItem.runId === null ? {} : { runId: messageItem.runId }),
-        nodeId,
-        providerInstanceId: thread.providerInstanceId,
-        occurredAt: now,
-        payload: {
-          id: TurnItemId.make(`turn-item:message-delivery-failure:${command.messageId}`),
-          threadId: command.threadId,
-          runId: messageItem.runId,
-          nodeId,
-          providerThreadId: messageItem.providerThreadId ?? null,
-          providerTurnId: messageItem.providerTurnId ?? null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: yield* nextTurnItemOrdinal({ thread }),
-          status: "failed",
-          title: "Message not sent",
-          startedAt: now,
-          completedAt: now,
-          updatedAt: now,
-          type: "error",
-          failure: command.failure,
-        },
-      });
-    },
-  );
 
   const dispatchThreadUserInputDismiss = Effect.fn("Orchestrator.dispatchThreadUserInputDismiss")(
     function* (
@@ -14818,43 +14710,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  const dispatchSteerAccept = Effect.fn("Orchestrator.dispatchSteerAccept")(function* (
-    command: Extract<OrchestrationV2InternalCommand, { readonly type: "message.steer.accept" }>,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-  ) {
-    const item = yield* projectionStore
-      .getTurnItem({
-        threadId: command.threadId,
-        itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
-      })
-      .pipe(mapDispatchError(command));
-    if (
-      item?.type !== "user_message" ||
-      item.runId === null ||
-      item.providerTurnId === null ||
-      item.steerAcceptedAt !== undefined
-    )
-      return;
-    const { runs } = yield* projectionStore
-      .getThreadRecords(command.threadId, ["runs"], { runIds: [item.runId] })
-      .pipe(mapDispatchError(command));
-    const run = runs[0];
-    if (run === undefined) return;
-    const now = yield* DateTime.now;
-    yield* emit(
-      events,
-      command,
-    )({
-      type: "turn-item.updated",
-      threadId: command.threadId,
-      runId: run.id,
-      ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-      providerInstanceId: run.providerInstanceId,
-      occurredAt: now,
-      payload: { ...item, steerAcceptedAt: now, updatedAt: now },
-    });
-  });
-
   const dispatchBackgroundWorkSettle = Effect.fn("Orchestrator.dispatchBackgroundWorkSettle")(
     function* (
       command: Extract<
@@ -16169,359 +16024,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  /**
-   * Records a recovery the next turn applies on the provider thread, so the native work happens
-   * where the session is already loaded. A rewind hands the dropped runs' messages over now; a
-   * fresh start prepares its summary in an effect the next turn's start waits behind.
-   */
-  const dispatchConversationRecover = Effect.fn("Orchestrator.dispatchConversationRecover")(
-    function* (
-      command: Extract<OrchestrationV2Command, { readonly type: "thread.conversation.recover" }>,
-      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
-    ) {
-      const reject = (cause: string) =>
-        new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause,
-        });
-      const projection = yield* loadProjectionForCommand(
-        command,
-        ["runs", "attempts", "providerThreads", "providerTurns", "contextHandoffs", "turnItems"],
-        { turnItemTypes: ["error", "system_notice"] },
-      );
-      if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) {
-        return yield* reject(`Thread ${command.threadId} is not active.`);
-      }
-      // Another click or client asked for the same fresh start, which may already hold a message
-      // waiting for its summary.
-      const pending = projection.providerThreads.find(
-        (candidate) => candidate.id === projection.thread.activeProviderThreadId,
-      )?.conversationRecovery;
-      if (
-        command.mode === "fresh" &&
-        pending?.type === "fresh" &&
-        pending.requestId !== undefined &&
-        pending.prepared?.type !== "failed"
-      ) {
-        return;
-      }
-      if (projection.runs.some(isActiveRun)) {
-        return yield* reject("Stop the running turn before recovering the conversation.");
-      }
-      const offer = conversationRecoveryOffer(projection.runs, projection.turnItems);
-      const providerThreadId =
-        command.mode === "rewind"
-          ? offer?.refusedRun.providerThreadId
-          : projection.thread.activeProviderThreadId;
-      const providerThread = projection.providerThreads.find(
-        (candidate) => candidate.id === providerThreadId,
-      );
-      if (command.mode === "rewind" && offer?.mode !== "rewind") {
-        return yield* reject(
-          "Only a conversation the provider just refused can be rewound, once per refusal. Start a fresh conversation instead.",
-        );
-      }
-      if (providerThread?.nativeThreadRef == null) {
-        return yield* reject("This thread has no provider conversation to recover yet.");
-      }
-      const latestRun = projection.runs.reduce<OrchestrationV2Run | undefined>(
-        (latest, run) =>
-          run.status !== "queued" && (latest === undefined || run.ordinal > latest.ordinal)
-            ? run
-            : latest,
-        undefined,
-      );
-      if (latestRun === undefined) {
-        return yield* reject("This thread has no provider conversation to recover yet.");
-      }
-      const now = yield* DateTime.now;
-      let recovery: OrchestrationV2ConversationRecovery = {
-        type: "fresh",
-        requestId: command.commandId,
-      };
-      let { message, level } = freshConversationNotice(undefined);
-      if (command.mode === "rewind" && offer !== null) {
-        const capabilities = yield* providerAdapters.get(providerThread.providerInstanceId).pipe(
-          Effect.flatMap((adapter) => adapter.getCapabilities()),
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorProviderAdapterError({
-                commandId: command.commandId,
-                providerInstanceId: providerThread.providerInstanceId,
-                cause,
-              }),
-          ),
-        );
-        yield* mapDispatchError(command)(
-          commandPolicy.ensureRollback({
-            commandId: command.commandId,
-            threadId: command.threadId,
-            providerInstanceId: providerThread.providerInstanceId,
-            capabilities,
-          }),
-        );
-        const keptTurn = rewindKeptProviderTurn(
-          projection,
-          providerThread.id,
-          offer.lastAcceptedRun,
-        );
-        const firstDroppedOrdinal = offer.lastAcceptedRun?.ordinal ?? 1;
-        const droppedRuns = projection.runs.filter(
-          (run) =>
-            run.ordinal >= firstDroppedOrdinal &&
-            run.status !== "queued" &&
-            run.status !== "rolled_back",
-        );
-        const items = conversationRecoveryHandoffItems(
-          yield* readHandoffItems(
-            command.threadId,
-            droppedRuns.map((run) => run.id),
-          ),
-        );
-        // Their history went with the dropped turns: neither deliver nor count it as delivered.
-        const droppedRunIds = new Set(droppedRuns.map((run) => run.id));
-        for (const stale of projection.contextHandoffs) {
-          if (
-            stale.toProviderThreadId !== providerThread.id ||
-            stale.status === "superseded" ||
-            !droppedRunIds.has(stale.targetRunId)
-          )
-            continue;
-          yield* emit(
-            events,
-            command,
-          )({
-            type: "context-handoff.updated",
-            threadId: command.threadId,
-            runId: stale.targetRunId,
-            providerInstanceId: providerThread.providerInstanceId,
-            occurredAt: now,
-            payload: { ...stale, status: "superseded", updatedAt: now },
-          });
-        }
-        if (items.length > 0) {
-          const handoff = yield* contextHandoffService
-            .prepareProviderHandoff({
-              threadId: command.threadId,
-              targetRunId: offer.refusedRun.id,
-              transferId: null,
-              fromProviderThreadIds: [
-                ...new Set(droppedRuns.flatMap((run) => run.providerThreadId ?? [])),
-              ],
-              toProviderThreadId: providerThread.id,
-              fromProviderInstanceId: providerThread.providerInstanceId,
-              toProviderInstanceId: providerThread.providerInstanceId,
-              coveredRunOrdinals: { from: firstDroppedOrdinal, to: offer.refusedRun.ordinal },
-              strategy: "delta_since_target_last_seen",
-              items,
-              runs: projection.runs,
-              createdAt: now,
-            })
-            .pipe(mapDispatchError(command));
-          yield* emit(
-            events,
-            command,
-          )({
-            type: "context-handoff.updated",
-            threadId: command.threadId,
-            runId: offer.refusedRun.id,
-            providerInstanceId: providerThread.providerInstanceId,
-            occurredAt: now,
-            payload: handoff,
-          });
-        }
-        recovery = { type: "rewind", keepProviderTurnId: keptTurn?.id ?? null };
-        const turns = droppedRuns.length === 1 ? "turn" : "turns";
-        const messages = items.length === 1 ? "message" : "messages";
-        message = `Rewound the conversation to before the last turn the provider accepted. Your next message continues from there with ${items.length} ${messages} from the ${droppedRuns.length} dropped ${turns} as context, without tool calls or their output.`;
-        level = "info";
-      } else {
-        const summarize: PendingOrchestrationEffectV2 = {
-          id: `effect:${command.commandId}:conversation-recovery.summarize`,
-          commandId: command.commandId,
-          threadId: command.threadId,
-          request: {
-            type: "conversation-recovery.summarize",
-            throughRunOrdinal: latestRun.ordinal,
-          },
-        };
-        yield* Ref.update(effects, (existing) => [...existing, summarize]);
-      }
-      yield* emit(
-        events,
-        command,
-      )({
-        type: "provider-thread.updated",
-        threadId: command.threadId,
-        driver: providerThread.driver,
-        providerInstanceId: providerThread.providerInstanceId,
-        occurredAt: now,
-        payload: { ...providerThread, conversationRecovery: recovery, updatedAt: now },
-      });
-      yield* emit(
-        events,
-        command,
-      )({
-        type: "turn-item.updated",
-        threadId: command.threadId,
-        runId: latestRun.id,
-        ...(latestRun.rootNodeId === null ? {} : { nodeId: latestRun.rootNodeId }),
-        providerInstanceId: providerThread.providerInstanceId,
-        occurredAt: now,
-        payload: {
-          id: idAllocator.derive.runSignalTurnItem({
-            runId: latestRun.id,
-            signal: `conversation-recovery:${command.commandId}`,
-          }),
-          threadId: command.threadId,
-          runId: latestRun.id,
-          nodeId: latestRun.rootNodeId,
-          providerThreadId: providerThread.id,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: yield* nextTurnItemOrdinal(projection),
-          status: "completed",
-          title: recovery.type === "rewind" ? "Conversation rewound" : "Fresh conversation",
-          startedAt: now,
-          completedAt: now,
-          updatedAt: now,
-          type: "system_notice",
-          message,
-          level,
-          conversationRecovery: recovery.type,
-        },
-      });
-    },
-  );
-
-  /** Writes what a fresh start prepared, unless the thread no longer waits for that fresh start. */
-  const dispatchConversationSummaryRecord = Effect.fn(
-    "Orchestrator.dispatchConversationSummaryRecord",
-  )(function* (
-    command: Extract<
-      OrchestrationV2InternalCommand,
-      { readonly type: "thread.conversation.summary.record" }
-    >,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-  ) {
-    yield* settleFreshStart(command, events, (requestId) =>
-      requestId === command.requestId ? command.prepared : undefined,
-    );
-  });
-
-  /**
-   * Settles fresh starts that wait for their summary: records what one prepared, or with "retire"
-   * leaves the summary to the next turn's start, as before preparation existed.
-   */
-  const settleFreshStart = Effect.fn("Orchestrator.settleFreshStart")(function* (
-    command: Extract<
-      OrchestrationV2ServerCommand,
-      { readonly type: "thread.conversation.summary.record" | "thread.archive" }
-    >,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-    settle: (
-      requestId: CommandId,
-    ) => OrchestrationV2FreshConversationPreparation | "retire" | undefined,
-  ) {
-    const projection = yield* projectionStore
-      .getThreadRecords(command.threadId, ["providerThreads", "turnItems"], {
-        turnItemTypes: ["system_notice"],
-      })
-      .pipe(mapDispatchError(command));
-    if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) return;
-    const now = yield* DateTime.now;
-    for (const providerThread of projection.providerThreads) {
-      const recovery = providerThread.conversationRecovery;
-      const requestId =
-        recovery?.type === "fresh" && recovery.prepared === undefined
-          ? recovery.requestId
-          : undefined;
-      const outcome = requestId === undefined ? undefined : settle(requestId);
-      if (requestId === undefined || outcome === undefined) continue;
-      yield* settleOneFreshStart(
-        command,
-        events,
-        projection,
-        providerThread,
-        requestId,
-        outcome,
-        now,
-      );
-    }
-  });
-
-  const settleOneFreshStart = Effect.fn("Orchestrator.settleOneFreshStart")(function* (
-    command: Extract<
-      OrchestrationV2ServerCommand,
-      { readonly type: "thread.conversation.summary.record" | "thread.archive" }
-    >,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "turnItems">,
-    providerThread: OrchestrationV2ProviderThread,
-    requestId: CommandId,
-    outcome: OrchestrationV2FreshConversationPreparation | "retire",
-    now: DateTime.Utc,
-  ) {
-    // Writing a provider thread makes it the active one. Another provider took over since the
-    // click, so this one's next turn summarizes at its start instead.
-    const isActive = providerThread.id === projection.thread.activeProviderThreadId;
-    const settled = isActive ? outcome : "retire";
-    if (isActive) {
-      yield* emit(
-        events,
-        command,
-      )({
-        type: "provider-thread.updated",
-        threadId: command.threadId,
-        driver: providerThread.driver,
-        providerInstanceId: providerThread.providerInstanceId,
-        occurredAt: now,
-        payload: {
-          ...providerThread,
-          conversationRecovery:
-            settled === "retire"
-              ? { type: "fresh" }
-              : { type: "fresh", requestId, prepared: settled },
-          updatedAt: now,
-        },
-      });
-    }
-    const notice = projection.turnItems.find(
-      (item) =>
-        item.type === "system_notice" &&
-        item.runId !== null &&
-        item.id ===
-          idAllocator.derive.runSignalTurnItem({
-            runId: item.runId,
-            signal: `conversation-recovery:${requestId}`,
-          }),
-    );
-    if (notice?.type !== "system_notice" || notice.runId === null) return;
-    const next =
-      settled === "retire"
-        ? {
-            level: "info" as const,
-            message: "Your next message starts a fresh conversation with a summary of this thread.",
-          }
-        : freshConversationNotice(settled);
-    // A fresh start another provider left behind is retired again on every archive.
-    if (notice.message === next.message) return;
-    const { detail: _previousDetail, ...rest } = notice;
-    yield* emit(
-      events,
-      command,
-    )({
-      type: "turn-item.updated",
-      threadId: command.threadId,
-      runId: notice.runId,
-      ...(notice.nodeId === null ? {} : { nodeId: notice.nodeId }),
-      providerInstanceId: providerThread.providerInstanceId,
-      occurredAt: now,
-      payload: { ...rest, ...next, updatedAt: now },
-    });
+  const {
+    botDispatchAdmission,
+    dispatchConversationRecover,
+    dispatchConversationSummaryRecord,
+    dispatchMessageDeliveryFail,
+    dispatchSteerAccept,
+    dispatchThreadBotStamp,
+    settleFreshStart,
+  } = yield* OrchestratorFork.make({
+    emit,
+    mapDispatchError,
+    nextTurnItemOrdinal,
+    loadProjectionForCommand,
+    readHandoffItems,
   });
 
   /**
@@ -17669,7 +17185,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             effectTypes: [
               "provider-runtime.continue",
               "thread-title.generate",
-              ...freshSummaryCancellation.effectTypes,
+              ...OrchestratorFork.freshSummaryCancellation.effectTypes,
             ],
             reason: "Thread deleted.",
             alsoThreadIds: cascadeIds,
@@ -17715,7 +17231,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         if (command.type === "thread.archive") {
           cancelUnsettledEffects = {
-            ...freshSummaryCancellation,
+            ...OrchestratorFork.freshSummaryCancellation,
             alsoThreadIds: archivedSideChatIds,
           };
         }
@@ -17801,41 +17317,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       case "bot-task.result.deliver":
         cancelUnsettledEffects = yield* dispatchMessage(
-          {
-            type: "message.dispatch",
-            commandId: command.commandId,
-            threadId: command.threadId,
-            messageId: command.messageId,
-            createdBy: "agent",
-            creationSource: "server",
-            text: command.text,
-            attachments: [],
-            notification: {
-              source: { kind: "system" },
-              outcome: "completed",
-              summary: "Bot work result",
-              detail: command.text,
-            },
-            dispatchMode: { type: "queue_after_active" },
-          },
+          OrchestratorFork.botResultMessage(command),
           events,
           effects,
         );
         break;
       case "restricted_run.start":
         cancelUnsettledEffects = yield* dispatchMessage(
-          {
-            type: "message.dispatch",
-            commandId: command.commandId,
-            threadId: command.threadId,
-            messageId: command.messageId,
-            createdBy: "agent",
-            creationSource: "server",
-            text: command.text,
-            attachments: [],
-            dispatchMode: { type: "start_immediately" },
-            restriction: command.restriction,
-          },
+          OrchestratorFork.restrictedRunMessage(command),
           events,
           effects,
         );
@@ -18051,7 +17540,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "thread.conversation.recover":
         yield* dispatchConversationRecover(command, events, effects);
-        if (command.mode === "rewind") cancelUnsettledEffects = freshSummaryCancellation;
+        if (command.mode === "rewind")
+          cancelUnsettledEffects = OrchestratorFork.freshSummaryCancellation;
         break;
       case "thread.conversation.summary.record":
         yield* dispatchConversationSummaryRecord(command, events);
@@ -18185,94 +17675,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     } satisfies OrchestratorV2DispatchResult;
   });
 
-  const botResultAdmission = Effect.fn("Orchestrator.botResultAdmission")(function* (
-    command: Extract<OrchestrationV2ServerCommand, { type: "bot-task.result.deliver" }>,
-  ) {
-    const home = yield* projectionStore
-      .getThreadRecords(
-        command.threadId,
-        ["runs", "messages", "turnItems", "subagents", "providerThreads", "runtimeRequests"],
-        { messageRoles: ["user"], turnItemTypes: ["user_message"] },
-      )
-      .pipe(mapDispatchError(command));
-    const latest = home.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
-    const anchor = home.runs.find((run) => run.id === command.homeRunId);
-    const message = home.messages.find((row) => row.id === anchor?.userMessageId);
-    if (
-      home.thread.id !== `bot-home:${command.botId}:${command.projectId}` ||
-      home.thread.projectId !== command.projectId ||
-      home.thread.deletedAt !== null ||
-      home.thread.archivedAt !== null ||
-      home.thread.settledOverride === "settled" ||
-      isProviderNativeSubagentThread(home.thread) ||
-      !isDirectHomeInput(message) ||
-      latestDirectHomeInput(home)?.id !== command.homeMessageId ||
-      command.sourceThreadId !== `bot-work:${command.taskId}`
-    )
-      return "dispose" as const;
-    // Held user input still takes precedence; it must never be released by a result wake.
-    if (home.runs.some((run) => run.status === "queued")) return "defer" as const;
-    if (
-      hasLiveRun(home) ||
-      home.runtimeRequests.some((request) => request.status === "pending") ||
-      delegatedTaskProgress(home).state === "waiting_for_children" ||
-      home.providerThreads.some((thread) => (thread.pendingBackgroundTasks?.length ?? 0) > 0) ||
-      home.thread.snoozedUntil != null
-    )
-      return "defer" as const;
-    if (anchor?.status !== "completed" || latest?.status !== "completed") return "dispose" as const;
-    const source = yield* projectionStore
-      .getThreadRecords(
-        command.sourceThreadId,
-        ["runs", "messages", "subagents", "providerThreads"],
-        { messageRoles: ["user"] },
-      )
-      .pipe(mapDispatchError(command));
-    if (
-      source.thread.projectId !== command.projectId ||
-      source.thread.deletedAt !== null ||
-      !source.runs.some(
-        (run) =>
-          run.id === command.resultRunId &&
-          run.threadId === command.sourceThreadId &&
-          run.status === "completed",
-      )
-    )
-      return "dispose" as const;
-    if (delegatedTaskProgress(source).state !== "result_available") return "defer" as const;
-    return "deliver" as const;
-  });
-
-  // The caller captured the sequence before reading what the run acts on; any later event voids it.
-  const idleAtSequenceAdmitted = Effect.fn("Orchestrator.idleAtSequenceAdmitted")(function* (
-    command: Extract<
-      OrchestrationV2ServerCommand,
-      { type: "restricted_run.start" | "message.dispatch" }
-    >,
-    ifIdleAtSequence: number,
-  ) {
-    const sequence = yield* eventSink
-      .latestSequence({ threadId: command.threadId })
-      .pipe(mapDispatchError(command));
-    if (sequence !== ifIdleAtSequence || !mayBeBotHomeThreadId(command.threadId)) return false;
-    const home = yield* projectionStore
-      .getThreadRecords(
-        command.threadId,
-        ["runs", "messages", "subagents", "providerThreads", "runtimeRequests"],
-        { messageRoles: ["user"] },
-      )
-      .pipe(mapDispatchError(command));
-    return (
-      home.thread.deletedAt === null &&
-      home.thread.archivedAt === null &&
-      !isProviderNativeSubagentThread(home.thread) &&
-      !home.runs.some((run) => run.status === "queued" || isActiveRun(run)) &&
-      !home.runtimeRequests.some((request) => request.status === "pending") &&
-      delegatedTaskProgress(home).state !== "waiting_for_children" &&
-      !home.providerThreads.some((thread) => (thread.pendingBackgroundTasks?.length ?? 0) > 0)
-    );
-  });
-
   /**
    * `cascadeIds` are the live threads a command cascades to, read under their locks: side chats and
    * subagents for a delete, side chats for an archive or unarchive.
@@ -18334,17 +17736,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
-    const botAdmission =
-      command.type === "bot-task.result.deliver" ? yield* botResultAdmission(command) : undefined;
-    const idleGuarded =
-      command.type === "restricted_run.start" || command.type === "message.dispatch"
-        ? command
-        : undefined;
-    if (
-      botAdmission === "defer" ||
-      (idleGuarded?.ifIdleAtSequence !== undefined &&
-        !(yield* idleAtSequenceAdmitted(idleGuarded, idleGuarded.ifIdleAtSequence)))
-    )
+    const botAdmission = yield* botDispatchAdmission(command);
+    if (botAdmission === "defer")
       return {
         sequence: yield* eventSink
           .latestSequence({ threadId: commandThreadId(command) })
