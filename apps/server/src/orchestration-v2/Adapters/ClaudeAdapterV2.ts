@@ -14517,22 +14517,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           // it started with moves to the new CLI unless background work is active.
           const startsUpdatedProgram =
             !turnInput.resume &&
-            existing !== null &&
-            existing.nativeThreadId === nativeThreadId &&
-            existing.queryPolicyKey === queryPolicyKey &&
-            ClaudeBot.claudeSameGrants(existing.bot, botLoad, true) &&
-            !existing.stopping &&
+            reuseLaunchSettings &&
             existing.startedWithApiModelId !== compiledSelection.apiModelId &&
             claudeProgramWasReplaced(existing.program, yield* readProgram) &&
             !(yield* liveProcessRunsBackgroundWork(existing));
           if (
             !startsUpdatedProgram &&
             !turnInput.resume &&
-            existing !== null &&
-            existing.nativeThreadId === nativeThreadId &&
-            existing.queryPolicyKey === queryPolicyKey &&
-            ClaudeBot.claudeSameGrants(existing.bot, botLoad, true) &&
-            !existing.stopping &&
+            reuseLaunchSettings &&
             !replaceStaleProcess &&
             existing.selection.queryIdentity !== compiledSelection.queryIdentity &&
             canApplyClaudeSelectionLive(existing.selection, compiledSelection) &&
@@ -14544,11 +14536,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (
             !startsUpdatedProgram &&
             !turnInput.resume &&
-            existing !== null &&
-            existing.nativeThreadId === nativeThreadId &&
-            existing.queryPolicyKey === queryPolicyKey &&
-            ClaudeBot.claudeSameGrants(existing.bot, botLoad, true) &&
-            !existing.stopping &&
+            reuseLaunchSettings &&
             !replaceStaleProcess &&
             existing.selection.queryIdentity === compiledSelection.queryIdentity
           ) {

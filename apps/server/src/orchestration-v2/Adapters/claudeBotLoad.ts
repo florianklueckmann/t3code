@@ -547,22 +547,27 @@ export const refuseClaudeSealedAppCall = (seal: ClaudeSeal | undefined, tool: st
  * A sealed process runs a Claude Code whose seal was measured, or is closed before any prompt
  * reaches it. The version is the process's own, not a probe of the binary.
  */
-export const verifyClaudeSealedProcess = Effect.fn("ClaudeAdapterV2.verifySealedProcess")(
-  function* (session: ClaudeAgentSdkQuerySession, seal: ClaudeSeal | undefined) {
-    if (seal === undefined) return;
-    const version =
-      session.claudeCodeVersion === undefined
-        ? undefined
-        : yield* session.claudeCodeVersion.pipe(Effect.orElseSucceed(() => undefined));
-    if (claudeSealVersionSupported(seal, version)) return;
-    yield* session.close.pipe(Effect.ignore);
-    return yield* new ProviderAdapter.ProviderAdapterSealRefusedError({
-      driver: CLAUDE_PROVIDER,
-      seal,
-      reason: "version",
-    });
-  },
-);
+export const verifyClaudeSealedProcess = (
+  session: ClaudeAgentSdkQuerySession,
+  seal: ClaudeSeal | undefined,
+) => (seal === undefined ? Effect.void : verifySealedProcess(session, seal));
+
+const verifySealedProcess = Effect.fn("ClaudeAdapterV2.verifySealedProcess")(function* (
+  session: ClaudeAgentSdkQuerySession,
+  seal: ClaudeSeal,
+) {
+  const version =
+    session.claudeCodeVersion === undefined
+      ? undefined
+      : yield* session.claudeCodeVersion.pipe(Effect.orElseSucceed(() => undefined));
+  if (claudeSealVersionSupported(seal, version)) return;
+  yield* session.close.pipe(Effect.ignore);
+  return yield* new ProviderAdapter.ProviderAdapterSealRefusedError({
+    driver: CLAUDE_PROVIDER,
+    seal,
+    reason: "version",
+  });
+});
 
 type McpConnectionDeliveryService = McpConnectionDelivery.McpConnectionDelivery["Service"];
 
@@ -722,20 +727,30 @@ export const claudeContinuationKeepsProcess = Effect.fnUntraced(function* (
  * guard's read-only check. The turn runs without failed grants' tools, as on Codex, and a refused
  * token renews at the next load. Statuses can echo headers: names only.
  */
-export const connectClaudeBotProcess = Effect.fn("ClaudeAdapterV2.failedGrantedServers")(function* (
+export const connectClaudeBotProcess = (
   process: ClaudeBotProcess,
   session: ClaudeAgentSdkQuerySession,
-  deps: {
-    readonly delivery: McpConnectionDeliveryService | undefined;
-    readonly runPromise: (effect: Effect.Effect<boolean>) => Promise<boolean>;
-    readonly findTool: (
-      statuses: ReadonlyArray<ClaudeMcpServerStatus>,
-      tool: string,
-    ) => ClaudeMcpToolMatch;
-  },
+  deps: ClaudeBotProcessDeps,
+) =>
+  process.grants === undefined
+    ? Effect.void
+    : connectGrantedServers(process, process.grants, session, deps);
+
+interface ClaudeBotProcessDeps {
+  readonly delivery: McpConnectionDeliveryService | undefined;
+  readonly runPromise: (effect: Effect.Effect<boolean>) => Promise<boolean>;
+  readonly findTool: (
+    statuses: ReadonlyArray<ClaudeMcpServerStatus>,
+    tool: string,
+  ) => ClaudeMcpToolMatch;
+}
+
+const connectGrantedServers = Effect.fn("ClaudeAdapterV2.failedGrantedServers")(function* (
+  process: ClaudeBotProcess,
+  grants: ClaudeGrantLoad,
+  session: ClaudeAgentSdkQuerySession,
+  deps: ClaudeBotProcessDeps,
 ) {
-  const grants = process.grants;
-  if (grants === undefined) return;
   const statuses = yield* session.mcpServerStatus.pipe(
     Effect.timeout(CLAUDE_GRANTED_MCP_STATUS_TIMEOUT),
     Effect.tapError(() =>
