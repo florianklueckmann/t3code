@@ -1307,6 +1307,7 @@ it.effect.each([true, false])(
           shortSpellings: "[]",
           hitLimit: 2000,
           projectIds: null,
+          threadId: null,
           excludedThreadIds: "[]",
         })}`;
         assert.deepEqual(new Set(candidates.map((row) => row.threadId)), new Set([resume, marks]));
