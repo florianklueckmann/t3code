@@ -21,7 +21,7 @@ import {
 } from "../bots/homeReturn.ts";
 import { isActiveRun } from "./CommandPolicy.ts";
 import { EventSinkV2 } from "./EventSink.ts";
-import { hasLiveRun, OrchestratorProjectionError } from "./Orchestrator.ts";
+import { OrchestratorProjectionError } from "./Orchestrator.ts";
 import type { OrchestratorDispatchTools } from "./OrchestratorFork.ts";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 
@@ -82,7 +82,8 @@ export const restrictedRunMessage = (
 export const make = Effect.fn("BotDispatch.make")(function* ({
   emit,
   mapDispatchError,
-}: Pick<OrchestratorDispatchTools, "emit" | "mapDispatchError">) {
+  hasLiveRun,
+}: Pick<OrchestratorDispatchTools, "emit" | "mapDispatchError" | "hasLiveRun">) {
   const eventSink = yield* EventSinkV2;
   const projectionStore = yield* ProjectionStoreV2;
 
@@ -200,9 +201,7 @@ export const make = Effect.fn("BotDispatch.make")(function* ({
   });
 
   /** "defer" leaves the command for a later retry; "dispose" accepts it without work. */
-  const botDispatchAdmission = Effect.fn("BotDispatch.admission")(function* (
-    command: OrchestrationV2ServerCommand,
-  ) {
+  const botDispatchAdmission = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
     const botAdmission =
       command.type === "bot-task.result.deliver" ? yield* botResultAdmission(command) : undefined;
     const idleGuarded =

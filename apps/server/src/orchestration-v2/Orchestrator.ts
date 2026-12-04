@@ -956,7 +956,7 @@ function isLiveRun(run: OrchestrationV2Run): boolean {
   return run.status === "preparing" || run.status === "starting" || run.status === "running";
 }
 
-export function hasLiveRun(projection: Pick<OrchestrationV2ThreadProjection, "runs">): boolean {
+function hasLiveRun(projection: Pick<OrchestrationV2ThreadProjection, "runs">): boolean {
   return projection.runs.some(isLiveRun);
 }
 
@@ -16037,6 +16037,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     mapDispatchError,
     nextTurnItemOrdinal,
     loadProjectionForCommand,
+    hasLiveRun,
     readHandoffItems,
   });
 

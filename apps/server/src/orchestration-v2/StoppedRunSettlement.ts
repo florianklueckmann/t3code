@@ -1,5 +1,6 @@
 import type {
   OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
   OrchestrationV2RunAttempt,
   RunId,
   ThreadId,
@@ -10,10 +11,11 @@ import * as Effect from "effect/Effect";
 
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { NON_COMPLETING_TERMINAL_RUN_STATUSES } from "./ProviderTurnStartService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
-export const make = Effect.fn("StoppedRunSettlement.make")(function* () {
+export const make = Effect.fn("StoppedRunSettlement.make")(function* (
+  nonCompletingTerminalStatuses: ReadonlySet<OrchestrationV2Run["status"]>,
+) {
   const eventSink = yield* EventSink.EventSinkV2;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -32,7 +34,7 @@ export const make = Effect.fn("StoppedRunSettlement.make")(function* () {
     Effect.fn("ProviderTurnStartService.settleStoppedProviderThread")(
       function* (status: OrchestrationV2ProviderThread["status"]) {
         const run = yield* projectionStore.getRun(input.threadId, input.runId);
-        if (run === undefined || !NON_COMPLETING_TERMINAL_RUN_STATUSES.has(run.status)) return;
+        if (run === undefined || !nonCompletingTerminalStatuses.has(run.status)) return;
         const { thread, providerThreads, providerTurns } = yield* projectionStore.getThreadRecords(
           input.threadId,
           ["providerThreads", "providerTurns"],
