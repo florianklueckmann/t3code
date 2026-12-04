@@ -584,12 +584,12 @@ const makeThreadWorld = Effect.gen(function* () {
         }),
     }),
     Layer.mock(BotTaskAcceptance.BotTaskEvidence)({
-      check: ({ items }) =>
+      check: ({ items, reply }) =>
         Ref.get(existingEvidence).pipe(
           Effect.map((existing) =>
             items.map((item) =>
               "target" in item
-                ? existing.has(item.target)
+                ? (item.kind === "reply" ? reply.includes(item.target) : existing.has(item.target))
                   ? "found"
                   : "missing"
                 : item.kind === "link"
@@ -4737,6 +4737,11 @@ it.effect.each([
     name: "names no evidence",
     text: `Prepared the notes.\n${report({ evidence: [] })}`,
     acceptance: { state: "needs_you", missing: ["The result names no evidence."], checks: [] },
+  },
+  {
+    name: "is the reply it names",
+    text: `moin\n${report({ evidence: ["reply: moin"] })}`,
+    acceptance: { state: "done", missing: [], checks: ["found"] },
   },
   {
     name: "names a branch that does not exist",

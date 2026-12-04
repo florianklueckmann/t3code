@@ -1969,14 +1969,17 @@ const make = Effect.gen(function* () {
       { projectId, workThreadId: ThreadId.make(row.work_thread_id) },
       runId,
     );
-    const { report } =
-      saved.state === "available" ? Acceptance.readResultReport(saved.text) : { report: null };
+    const { report, text } =
+      saved.state === "available"
+        ? Acceptance.readResultReport(saved.text)
+        : { report: null, text: "" };
     const checks =
       report === null
         ? []
         : yield* evidence.check({
             projectId,
             worktreePath,
+            reply: text,
             items: report.evidence.map(Acceptance.classifyEvidence),
           });
     return Acceptance.decideAcceptance(report, checks);

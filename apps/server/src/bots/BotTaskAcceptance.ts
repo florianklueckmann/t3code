@@ -72,21 +72,27 @@ export function readResultReport(text: string): {
 }
 
 export type EvidenceItem =
-  | { readonly kind: "branch" | "commit" | "file"; readonly target: string }
+  | { readonly kind: "branch" | "commit" | "file" | "reply"; readonly target: string }
   | { readonly kind: "link" | "other" };
 
 const KIND_PREFIX = /^(branch|commit|file|link)\s*[:=]\s*(.+)$/i;
+// A reply can quote several lines.
+const REPLY = /^reply\s*[:=]\s*(.+)$/is;
 const URL = /^https?:\/\/\S+$/i;
 // `file: src/a.ts:42`, `src/a.ts:10-20` and `src/a.ts#L42` name the file.
 const LINE_SUFFIX = /(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$/;
+const QUOTES = /^["'`“”„‘’]+|["'`“”„‘’]+$/g;
+const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /** What one evidence item names, from the kind it starts with. */
 export function classifyEvidence(text: string): EvidenceItem {
+  const reply = REPLY.exec(text.trim());
+  if (reply !== null) return { kind: "reply", target: reply[1]!.trim().replace(QUOTES, "") };
   const match = KIND_PREFIX.exec(text.trim());
   if (match === null) return URL.test(text.trim()) ? { kind: "link" } : { kind: "other" };
   const kind = match[1]!.toLowerCase() as "branch" | "commit" | "file" | "link";
-  const target = match[2]!.trim().replace(/^`+|`+$/g, "");
   if (kind === "link") return { kind: "link" };
+  const target = match[2]!.trim().replace(/^`+|`+$/g, "");
   return { kind, target: kind === "file" ? target.replace(LINE_SUFFIX, "") : target };
 }
 
@@ -151,7 +157,7 @@ export function waitingText(
 export const resultInstructions: ReadonlyArray<string> = [
   "- The brief says what counts as done. If it does not, decide from the brief what would, and say so in the result.",
   `- End your final message with a ${RESULT_MARKER} line as its very last line, after your answer: ${RESULT_MARKER} {"result": "<what you did or found, in one or two sentences>", "status": "<done, partial or blocked>", "evidence": ["<each thing that shows the result>"], "openQuestions": ["<each question only the user can answer, one sentence each>"]}`,
-  '- Write each evidence item as "branch: <name>", "commit: <sha>", "file: <path>" or "link: <url>": the branch and commit with your changes, files you wrote or read your findings from, or a link to what you made. T3 Code checks that each branch, commit and file exists. A result with no evidence, or naming one that does not exist, is shown to the user as not done.',
+  '- Write each evidence item as "branch: <name>", "commit: <sha>", "file: <path>" or "link: <url>": the branch and commit with your changes, files you wrote or read your findings from, or a link to what you made. When your answer itself is the whole result, such as a reply, an answer or a finding that changed nothing and comes from no file, write "reply: <the words of your answer that are the result>" instead. T3 Code checks that each branch, commit and file exists and that each reply appears in your answer. A result with no evidence, or naming one that does not exist, is shown to the user as not done.',
   '- Use "done" only when what counts as done is met. Use "partial" or "blocked" otherwise, and put what you need from the user in openQuestions. Use an empty list when there is nothing to ask.',
 ];
 
@@ -160,11 +166,14 @@ export class BotTaskEvidence extends Context.Service<
   {
     /**
      * Whether each item exists, in the work thread's worktree, or the project folder when the task
-     * had none. Reads only Git refs, objects and file paths; never fetches a link.
+     * had none, or for a reply, in the result. Reads only Git refs, objects and file paths; never
+     * fetches a link.
      */
     readonly check: (input: {
       readonly projectId: ProjectId;
       readonly worktreePath: string | null;
+      /** The result without its report line. */
+      readonly reply: string;
       readonly items: ReadonlyArray<EvidenceItem>;
     }) => Effect.Effect<ReadonlyArray<BotTaskEvidenceCheck>>;
   }
@@ -201,6 +210,12 @@ export const layer = Layer.effect(
         return yield* Effect.forEach(input.items, (item): Effect.Effect<BotTaskEvidenceCheck> => {
           if (!("target" in item))
             return Effect.succeed(item.kind === "link" ? "link" : "unchecked");
+          if (item.kind === "reply")
+            return Effect.succeed(
+              collapse(item.target) !== "" && collapse(input.reply).includes(collapse(item.target))
+                ? "found"
+                : "missing",
+            );
           if (cwd === null || item.target === "" || item.target.startsWith("-"))
             return Effect.succeed("missing");
           const found =

@@ -143,7 +143,7 @@ export class BotTurnContext extends Context.Service<
   }
 >()("t3/bots/BotTurnContext") {}
 
-function buildBotInstructions(input: {
+export function buildBotInstructions(input: {
   readonly botId: string;
   readonly botName: string;
   readonly botInstructions: string;
