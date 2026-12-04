@@ -46,6 +46,7 @@ export interface OrchestratorDispatchTools {
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) => Effect.Effect<ProjectionRecords<K>, OrchestratorProjectionError>;
+  readonly hasLiveRun: (projection: Pick<OrchestrationV2ThreadProjection, "runs">) => boolean;
   readonly readHandoffItems: (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId | null>,

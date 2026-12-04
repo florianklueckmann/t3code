@@ -129,8 +129,12 @@ class WorktreeSetupScriptFailedError extends Schema.TaggedError<WorktreeSetupScr
 }
 
 /** Runs that ended without completing: their provider turn may still project as running. */
-export const NON_COMPLETING_TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> =
-  new Set(["failed", "interrupted", "cancelled", "rolled_back"]);
+const NON_COMPLETING_TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
+  "failed",
+  "interrupted",
+  "cancelled",
+  "rolled_back",
+]);
 
 export function abandonedProviderTurns(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">,
@@ -462,7 +466,7 @@ export const layer: Layer.Layer<
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const botTurnContext = yield* BotTurnContext.BotTurnContext;
     const freshConversation = yield* FreshConversationSummary.make();
-    const stoppedRuns = yield* StoppedRunSettlement.make();
+    const stoppedRuns = yield* StoppedRunSettlement.make(NON_COMPLETING_TERMINAL_RUN_STATUSES);
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1133,8 +1137,17 @@ export const layer: Layer.Layer<
         .pipe(Effect.result);
       if (resolvedPolicy._tag === "Failure") {
         const error = resolvedPolicy.failure;
-        if (error._tag === "RuntimePolicyResolveError") return yield* error;
-        yield* settleStartFailure(RuntimePolicyRefusal.startFailure(error, run));
+        if (error._tag !== "RuntimePolicyAboveCeilingError") {
+          if (error._tag === "RuntimePolicyResolveError") return yield* error;
+          yield* settleStartFailure(RuntimePolicyRefusal.startFailure(error, run));
+          return;
+        }
+        yield* settleStartFailure({
+          signal: "runtime-mode-above-ceiling",
+          title: "Thread mode is above the policy limit",
+          error,
+          message: error.message,
+        });
         return;
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
