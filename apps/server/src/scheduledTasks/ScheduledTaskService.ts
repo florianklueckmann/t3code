@@ -784,7 +784,7 @@ export const layer = Layer.effect(
           project_id,
           thread_id,
           thread_mode,
-            workspace_strategy_json,
+          workspace_strategy_json,
           model_selection_json,
           runtime_mode,
           interaction_mode,
