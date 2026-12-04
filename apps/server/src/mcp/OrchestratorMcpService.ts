@@ -1,5 +1,4 @@
 import {
-  type BotId,
   CommandId,
   ProviderDriverKind,
   type RunId,
@@ -125,17 +124,12 @@ import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTit
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as BotService from "../bots/BotService.ts";
+import * as BotRoutineMcp from "./BotRoutineMcp.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
-import {
-  BOT_ROUTINE_RUNTIME_MODE,
-  BotRoutineTarget,
-  WATCH_NEEDS_RECURRING,
-} from "../scheduledTasks/BotRoutineTarget.ts";
-import { isSameSchedule } from "../scheduledTasks/Schedule.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -155,10 +149,6 @@ import {
   taskPrompt,
 } from "./delegatedTaskModes.ts";
 import {
-  assertManagesScheduledTask,
-  isBotRoutine,
-  scheduledTaskAccess,
-  scheduledTaskFailure,
   assertTargetWithinLimits,
   isLiveCallerShell,
   readableDelegatedTaskId,
@@ -331,24 +321,6 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function normalizeBrief(prompt: string): string {
-  return prompt.trim().replace(/\s+/g, " ");
-}
-
-/** Reads times as the scheduler stores them: an offset-free time is UTC, not local time. */
-function sameInstant(a: string | null, b: string | null): boolean {
-  if (a === null || b === null) return a === b;
-  const [x, y] = [DateTime.make(a), DateTime.make(b)];
-  return (
-    Option.isSome(x) &&
-    Option.isSome(y) &&
-    DateTime.toEpochMillis(x.value) === DateTime.toEpochMillis(y.value)
-  );
-}
-
-const WATCH_NEEDS_NO_CHANGES =
-  "A watch reads and reports only, so it cannot have allowChanges. Leave allowChanges off, or drop watch.";
-
 function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): OrchestratorMcpScheduledTask {
   return {
     scheduledTaskId: task.id,
@@ -358,14 +330,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     projectId: task.projectId,
     boundThreadId: task.threadId,
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
-    ...(task.bot === undefined
-      ? {}
-      : {
-          botId: task.bot.botId,
-          allowChanges: task.bot.allowChanges ?? false,
-          ...(task.bot.watch === true ? { watch: true } : {}),
-        }),
-    ...(task.bot?.sessionAt == null ? {} : { sessionAt: task.bot.sessionAt }),
+    ...BotRoutineMcp.summaryFields(task),
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus: task.lastRunStatus,
@@ -1510,8 +1475,7 @@ const make = Effect.gen(function* () {
     return selection;
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
-  const botRoutines = yield* BotRoutineTarget;
-  const scheduledTaskOwners = { bots: yield* BotService.BotService, scheduledTasks };
+  const botRoutines = yield* BotRoutineMcp.make();
 
   const requireCapability = (scope: McpInvocationScope) =>
     scope.capabilities.has("orchestration")
@@ -2588,90 +2552,15 @@ const make = Effect.gen(function* () {
     return task;
   });
 
-  /**
-   * A live routine of this Bot and project with the same brief, schedule, start time and
-   * changes setting, so an agent that schedules a routine twice gets the first one back.
-   */
-  const findScheduledBotRoutine = Effect.fn("OrchestratorMcpService.findScheduledBotRoutine")(
-    function* (routine: {
-      readonly projectId: ProjectId;
-      readonly botId: BotId;
-      readonly prompt: string;
-      readonly schedule: OrchestratorMcpScheduleTaskInput["schedule"];
-      readonly sessionAt: string | null;
-      readonly allowChanges: boolean;
-      readonly watch: boolean;
-    }) {
-      const { schedule } = routine;
-      if (schedule.type === "webhook") return undefined;
-      const { tasks } = yield* scheduledTasks
-        .list()
-        .pipe(
-          Effect.mapError((error) =>
-            failure("orchestration_error", `Could not load scheduled tasks: ${error.message}`),
-          ),
-        );
-      const brief = normalizeBrief(routine.prompt);
-      return tasks.find(
-        (task) =>
-          // Deleted routines are gone from the list; a paused or used-up one has no next run.
-          task.nextRunAt !== null &&
-          task.projectId === routine.projectId &&
-          task.bot?.botId === routine.botId &&
-          (task.bot.allowChanges ?? false) === routine.allowChanges &&
-          (task.bot.watch ?? false) === routine.watch &&
-          sameInstant(task.bot.sessionAt ?? null, routine.sessionAt) &&
-          (schedule.type === "once"
-            ? task.schedule.type === "once" && sameInstant(task.schedule.runAt, schedule.runAt)
-            : isSameSchedule(task.schedule, schedule)) &&
-          normalizeBrief(task.prompt) === brief,
-      );
-    },
-  );
-
   return OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
-      yield* assertManagesScheduledTask(scheduledTaskOwners, scope, {
-        botId: input.botId,
-      });
+      yield* botRoutines.assertManages(scope, { botId: input.botId });
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
-      if (ScheduledTaskService.isRefusedBotHomeSchedule(projectId, input.botId)) {
-        return yield* failure("invalid_request", ScheduledTaskService.BOT_HOME_SCHEDULE_ERROR);
-      }
+      yield* BotRoutineMcp.refuseHomeSchedule(projectId, input.botId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
       const project = yield* requireProject(projectId);
-      if (input.sessionAt !== undefined && input.botId === undefined) {
-        return yield* failure("invalid_request", "sessionAt needs botId.");
-      }
-      if (input.allowChanges !== undefined && input.botId === undefined) {
-        return yield* failure("invalid_request", "allowChanges needs botId.");
-      }
-      if (input.watch !== undefined && input.botId === undefined) {
-        return yield* failure("invalid_request", "watch needs botId.");
-      }
-      if (input.watch === true && input.allowChanges === true) {
-        return yield* failure("invalid_request", WATCH_NEEDS_NO_CHANGES);
-      }
-      if (input.watch === true && input.schedule.type === "once") {
-        return yield* failure("invalid_request", WATCH_NEEDS_RECURRING);
-      }
-      if (
-        input.botId !== undefined &&
-        (input.freshSession === true || input.bindToCurrentThread === true)
-      ) {
-        return yield* failure("invalid_request", "Bot routines need a new thread for each run.");
-      }
-      // A routine runs in full access, so only a caller with full access may set one up.
-      if (
-        input.botId !== undefined &&
-        runtimeModeRank(BOT_ROUTINE_RUNTIME_MODE) > runtimeModeRank(limits.runtimeMode)
-      ) {
-        return yield* failure(
-          "invalid_request",
-          "Bot routines run in full access, which is above this thread's mode.",
-        );
-      }
+      yield* BotRoutineMcp.refuseSchedule(input, limits.runtimeMode);
       const bindToCurrentThread =
         input.botId === undefined &&
         (input.bindToCurrentThread ??
@@ -2684,29 +2573,15 @@ const make = Effect.gen(function* () {
             : "bindToCurrentThread binds to this thread, which belongs to a different project.",
         );
       }
-      // A routine runs on its Bot's model, so it needs no caller or project model.
       const modelSelection =
-        input.botId !== undefined
-          ? (yield* botRoutines
-              .requireRunnable({ botId: input.botId, projectId })
-              .pipe(Effect.mapError((message) => failure("invalid_request", message))))
-              .modelSelection
-          : (parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project)));
+        (yield* botRoutines.modelSelection(input.botId, projectId)) ??
+        parent?.thread.modelSelection ??
+        (yield* projectDefaultModelSelection(project));
       const derivedTitle = promptTitle(input.prompt);
-      if (input.botId !== undefined && input.enabled !== false) {
-        const scheduled = yield* findScheduledBotRoutine({
-          projectId,
-          botId: input.botId,
-          prompt: input.prompt,
-          schedule: input.schedule,
-          sessionAt: input.sessionAt ?? null,
-          allowChanges: input.allowChanges ?? false,
-          watch: input.watch ?? false,
-        });
-        if (scheduled !== undefined) {
-          const summary = yield* summarizeScheduledTask(scope, { parent, limits }, scheduled);
-          return { ...summary, alreadyScheduled: true as const };
-        }
+      const scheduled = yield* botRoutines.alreadyScheduled(projectId, input);
+      if (scheduled !== undefined) {
+        const summary = yield* summarizeScheduledTask(scope, { parent, limits }, scheduled);
+        return { ...summary, alreadyScheduled: true as const };
       }
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
@@ -2738,16 +2613,7 @@ const make = Effect.gen(function* () {
         interactionMode: limits.interactionMode,
         createdBy: "agent",
         creationSource: "mcp",
-        ...(input.botId === undefined
-          ? {}
-          : {
-              bot: {
-                botId: input.botId,
-                sessionAt: input.sessionAt ?? null,
-                allowChanges: input.allowChanges ?? false,
-                watch: input.watch ?? false,
-              },
-            }),
+        ...BotRoutineMcp.scheduleBotField(input),
         ...(commandId === undefined ? {} : { commandId }),
       };
       // A replayed key rewrites the task it created, which its user may since have raised or
@@ -2768,9 +2634,13 @@ const make = Effect.gen(function* () {
         .upsert(
           upsertInput,
           parent === undefined ? undefined : { createdByThreadId: parent.thread.id },
-          scheduledTaskAccess(scheduledTaskOwners, scope),
+          botRoutines.access(scope),
         )
-        .pipe(Effect.mapError((error) => scheduledTaskFailure(error, "Could not schedule task: ")));
+        .pipe(
+          Effect.mapError((error) =>
+            BotRoutineMcp.scheduledTaskFailure(error, "Could not schedule task: "),
+          ),
+        );
       return yield* summarizeScheduledTask(scope, { parent, limits }, task);
     }),
     listScheduledTasks: Effect.fn("OrchestratorMcpService.listScheduledTasks")(
@@ -2799,32 +2669,9 @@ const make = Effect.gen(function* () {
       function* (scope, input) {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
-        yield* assertManagesScheduledTask(scheduledTaskOwners, scope, {
-          botId: existing.bot?.botId,
-          id: existing.id,
-        });
+        yield* botRoutines.assertManages(scope, { botId: existing.bot?.botId, id: existing.id });
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
-        if (
-          existing.bot !== undefined &&
-          (input.freshSession === true || input.bindToCurrentThread === true)
-        ) {
-          return yield* failure("invalid_request", "Bot routines need a new thread for each run.");
-        }
-        if (input.allowChanges !== undefined && existing.bot === undefined) {
-          return yield* failure("invalid_request", "allowChanges needs a Bot routine.");
-        }
-        if (input.watch !== undefined && existing.bot === undefined) {
-          return yield* failure("invalid_request", "watch needs a Bot routine.");
-        }
-        if (
-          input.watch === true &&
-          (input.allowChanges ?? existing.bot?.allowChanges ?? false) === true
-        ) {
-          return yield* failure("invalid_request", WATCH_NEEDS_NO_CHANGES);
-        }
-        if (input.watch === true && (input.schedule ?? existing.schedule).type === "once") {
-          return yield* failure("invalid_request", WATCH_NEEDS_RECURRING);
-        }
+        yield* BotRoutineMcp.refuseUpdate(input, existing);
         if (
           input.bindToCurrentThread === true &&
           (parent === undefined || parent.thread.projectId !== existing.projectId)
@@ -2886,23 +2733,13 @@ const make = Effect.gen(function* () {
           interactionMode: existing.interactionMode,
           createdBy: existing.createdBy,
           creationSource: existing.creationSource,
-          ...(existing.bot === undefined
-            ? {}
-            : {
-                // An omitted watch is left to the save, which ends it when the routine becomes one-time.
-                bot: {
-                  botId: existing.bot.botId,
-                  sessionAt: existing.bot.sessionAt ?? null,
-                  allowChanges: input.allowChanges ?? existing.bot.allowChanges ?? false,
-                  ...(input.watch === undefined ? {} : { watch: input.watch }),
-                },
-              }),
+          ...BotRoutineMcp.updateBotField(input, existing),
         };
         const { task } = yield* scheduledTasks
-          .upsert(upsertInput, undefined, scheduledTaskAccess(scheduledTaskOwners, scope))
+          .upsert(upsertInput, undefined, botRoutines.access(scope))
           .pipe(
             Effect.mapError((error) =>
-              scheduledTaskFailure(error, "Could not update scheduled task: "),
+              BotRoutineMcp.scheduledTaskFailure(error, "Could not update scheduled task: "),
             ),
           );
         return scheduledTaskSummary(task, false);
@@ -2912,24 +2749,19 @@ const make = Effect.gen(function* () {
       function* (scope, input) {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
-        yield* assertManagesScheduledTask(scheduledTaskOwners, scope, {
-          botId: existing.bot?.botId,
-          id: existing.id,
-        });
+        yield* botRoutines.assertManages(scope, { botId: existing.bot?.botId, id: existing.id });
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
         yield* scheduledTasks
-          .delete({ id: existing.id }, scheduledTaskAccess(scheduledTaskOwners, scope))
+          .delete({ id: existing.id }, botRoutines.access(scope))
           .pipe(
             Effect.mapError((error) =>
-              scheduledTaskFailure(error, "Could not delete scheduled task: "),
+              BotRoutineMcp.scheduledTaskFailure(error, "Could not delete scheduled task: "),
             ),
           );
         return { scheduledTaskId: existing.id, deleted: true };
       },
     ),
-    isBotRoutine: Effect.fn("OrchestratorMcpService.isBotRoutine")((id) =>
-      isBotRoutine(scheduledTasks, id),
-    ),
+    isBotRoutine: Effect.fn("OrchestratorMcpService.isBotRoutine")(botRoutines.isBotRoutine),
     requestSecret: Effect.fn("OrchestratorMcpService.requestSecret")(function* (scope, input) {
       const { scope: threadScope, parent } = yield* loadThreadCaller(scope, "request_secret");
       const threadId = threadScope.thread.threadId;
