@@ -333,7 +333,7 @@ describe("work-thread Bot identity", () => {
       for (const { environmentId, bots } of environments.filter(
         (entry) => entry.environmentId !== "unsupported",
       )) {
-        const atom = atoms.workThreadBot({ environmentId, id: THREAD });
+        const atom = atoms.threadBot({ environmentId, id: THREAD });
         yield* Effect.acquireRelease(
           Effect.sync(() => registry.mount(atom)),
           (unmount) => Effect.sync(unmount),
@@ -368,12 +368,12 @@ describe("work-thread Bot identity", () => {
       const { atoms, registry } = yield* makeHarness;
       expect(
         registry.get(
-          atoms.workThreadBot({ environmentId: EnvironmentId.make("unavailable"), id: "ordinary" }),
+          atoms.threadBot({ environmentId: EnvironmentId.make("unavailable"), id: "ordinary" }),
         ),
       ).toBeNull();
       expect(
         registry.get(
-          atoms.workThreadBot({ environmentId: EnvironmentId.make("unsupported"), id: THREAD }),
+          atoms.threadBot({ environmentId: EnvironmentId.make("unsupported"), id: THREAD }),
         ),
       ).toBeNull();
     }).pipe(Effect.scoped),

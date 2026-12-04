@@ -17,6 +17,7 @@ import {
   RunId,
   RuntimeRequestId,
   ServerConfig,
+  type BotId,
   ThreadId,
   TurnItemId,
   WS_METHODS,
@@ -111,13 +112,17 @@ export const CLAUDE_PROVIDER = {
 const decodeServerConfig = Schema.decodeUnknownSync(ServerConfig);
 const makeServerConfig = (
   providers: ReadonlyArray<unknown>,
-  supportsIssues = false,
+  supports: { readonly issues?: boolean; readonly bots?: boolean } = {},
   settings: Record<string, unknown> = {},
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
       ...descriptor,
-      capabilities: { ...descriptor.capabilities, issues: supportsIssues },
+      capabilities: {
+        ...descriptor.capabilities,
+        issues: supports.issues === true,
+        bots: supports.bots === true,
+      },
     },
     auth,
     cwd: "/workspace/render",
@@ -238,6 +243,10 @@ export interface FakeThread {
   readonly providerSubagentOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
+  /** Makes this a thread of that Bot and turns on the environment's Bot support. */
+  readonly botId?: BotId;
+  /** Defaults to the render project. */
+  readonly projectId?: ProjectId;
   readonly id: ThreadId;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
@@ -326,8 +335,9 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
     id: thread.id,
-    projectId: PROJECT_ID,
+    projectId: thread.projectId ?? PROJECT_ID,
     title: thread.title,
+    ...(thread.botId === undefined ? {} : { botId: thread.botId }),
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: "full-access",
@@ -658,7 +668,10 @@ export function installFakeEnvironment(
   baseServerConfig = {
     ...makeServerConfig(
       options?.providers ?? [CODEX_PROVIDER],
-      fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
+      {
+        issues: fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
+        bots: fixtures.some((thread) => thread.botId !== undefined),
+      },
       options?.settings,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
