@@ -128,6 +128,8 @@ import {
   PROVIDER_RETRY_BUDGET_MS,
 } from "@t3tools/provider-core/server/failure";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
+import * as ClaudeBot from "./claudeBotLoad.ts";
+import * as ClaudeBotInstructions from "./claudeBotInstructions.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import { ClaudeOrchestratorReplayHarness } from "./ClaudeAdapterV2.testkit.ts";
@@ -2073,10 +2075,10 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
           });
           assert.isTrue(Exit.isSuccess(exit));
           const options = opened[0] ?? assert.fail("Claude did not open");
-          assert.deepEqual(options.tools, [...ClaudeAdapterV2.CLAUDE_SEALED_TOOLS]);
+          assert.deepEqual(options.tools, [...ClaudeBot.CLAUDE_SEALED_TOOLS]);
           assert.equal(options.permissionMode, "dontAsk");
           assert.isUndefined(options.allowDangerouslySkipPermissions);
-          assert.deepEqual(options.allowedTools, [...ClaudeAdapterV2.CLAUDE_SEALED_TOOLS]);
+          assert.deepEqual(options.allowedTools, [...ClaudeBot.CLAUDE_SEALED_TOOLS]);
           // Whatever Claude still asks about, an ask rule say, is refused rather than approved.
           const canUseTool = options.canUseTool ?? assert.fail("no permission callback");
           for (const tool of ["Bash", "Write", "mcp__t3-code__t3_thread_send"]) {
@@ -2138,11 +2140,11 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
           );
           assert.isTrue(Exit.isSuccess(exit));
           const options = opened[0] ?? assert.fail("Claude did not open");
-          assert.deepEqual(options.tools, [...ClaudeAdapterV2.CLAUDE_SEALED_TOOLS]);
+          assert.deepEqual(options.tools, [...ClaudeBot.CLAUDE_SEALED_TOOLS]);
           assert.equal(options.permissionMode, "dontAsk");
           assert.isUndefined(options.allowDangerouslySkipPermissions);
           assert.deepEqual(options.allowedTools, [
-            ...ClaudeAdapterV2.CLAUDE_SEALED_TOOLS,
+            ...ClaudeBot.CLAUDE_SEALED_TOOLS,
             "mcp__t3-code__t3_bot",
             "mcp__t3-code__t3_thread_read",
             "mcp__t3-code__schedule_task",
@@ -2222,7 +2224,7 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
           assert.deepEqual(options.tools, []);
           assert.equal(options.permissionMode, "dontAsk");
           assert.isUndefined(options.allowDangerouslySkipPermissions);
-          assert.deepEqual(options.allowedTools, [...ClaudeAdapterV2.CLAUDE_HOME_SEAL_TOOLS]);
+          assert.deepEqual(options.allowedTools, [...ClaudeBot.CLAUDE_HOME_SEAL_TOOLS]);
           assert.deepEqual(Object.keys(options.mcpServers ?? {}), ["t3-code"]);
           const t3Server = options.mcpServers?.["t3-code"] as { headers?: Record<string, string> };
           assert.equal(t3Server.headers?.["t3-sealed-load"], "1");
@@ -2238,7 +2240,10 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
               ),
             ),
           );
-          assert.include(JSON.stringify(promptContext), ClaudeAdapterV2.CLAUDE_HOME_SEAL_TURN_NOTE);
+          assert.include(
+            JSON.stringify(promptContext),
+            ClaudeBotInstructions.CLAUDE_HOME_SEAL_TURN_NOTE,
+          );
           assert.deepEqual(Object.keys(options.extraArgs ?? {}).sort(), [
             "fallback-model",
             "thinking-display",
@@ -2275,7 +2280,7 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
                     .hookSpecificOutput?.permissionDecision,
               ),
             );
-          for (const tool of ClaudeAdapterV2.CLAUDE_HOME_SEAL_TOOLS)
+          for (const tool of ClaudeBot.CLAUDE_HOME_SEAL_TOOLS)
             assert.isUndefined(yield* decide(tool), tool);
           for (const tool of [
             "Bash",
@@ -2425,8 +2430,8 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
   );
 
   it("sends a Bot's lasting instructions once per native history and its turn context per prompt", async () => {
-    const delivery = ClaudeAdapterV2.makeClaudeBotInstructionDelivery();
-    const hooks = ClaudeAdapterV2.claudeBotInstructionHooks(delivery);
+    const delivery = ClaudeBotInstructions.makeClaudeBotInstructionDelivery();
+    const hooks = ClaudeBotInstructions.claudeBotInstructionHooks(delivery);
     const fire = async (input: Record<string, unknown>) => {
       const outputs = await Promise.all(
         hooks.map((hook) =>
@@ -2457,8 +2462,8 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
       "\n",
     );
     const offer = (instructions: { lasting: string; turn: string }) =>
-      ClaudeAdapterV2.prepareClaudeBotInstructions(delivery, instructions);
-    const answered = () => ClaudeAdapterV2.confirmClaudeBotInstructions(delivery);
+      ClaudeBotInstructions.prepareClaudeBotInstructions(delivery, instructions);
+    const answered = () => ClaudeBotInstructions.confirmClaudeBotInstructions(delivery);
     const turn = async () => {
       const sent = await prompt();
       answered();
@@ -5431,7 +5436,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
         }
         // The key names the load by id and revision only.
-        const { key } = ClaudeAdapterV2.claudeGrantLoad(load("token-3", 4), undefined);
+        const { key } = ClaudeBot.claudeGrantLoad(load("token-3", 4), undefined);
         assert.equal(key, `${privateMail}@4,${workMail}@1,${MAC_CALENDAR_CONNECTION_ID}@1`);
       }).pipe(
         Effect.provideService(HostProcess.Platform, "darwin"),
@@ -5531,7 +5536,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const options = harness.getOpenedOptions() ?? assert.fail("Claude did not open");
         assert.deepEqual(Object.keys(options.mcpServers ?? {}), ["t3-code", mailServer]);
         assert.deepEqual(options.allowedTools, [
-          ...ClaudeAdapterV2.CLAUDE_SEALED_TOOLS,
+          ...ClaudeBot.CLAUDE_SEALED_TOOLS,
           ...ClaudeAdapterV2.CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS,
         ]);
         const guard = options.hooks?.PreToolUse?.[0]?.hooks[0] ?? assert.fail("no tool guard");
@@ -5658,7 +5663,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           turn.seal === "t3BotOnly"
             ? []
             : turn.seal === "readOnly"
-              ? [...ClaudeAdapterV2.CLAUDE_SEALED_TOOLS]
+              ? [...ClaudeBot.CLAUDE_SEALED_TOOLS]
               : options.tools,
           `turn ${index + 1}`,
         );

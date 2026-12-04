@@ -9,7 +9,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as ClaudeBot from "../orchestration-v2/Adapters/claudeBotLoad.ts";
 import * as CodexAdapterV2 from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -43,7 +43,7 @@ export const restrictionUnenforceable = Effect.fn("BotRuntimePolicy.restrictionU
     const platform = yield* HostProcess.Platform;
     const measured =
       driver === "claudeAgent"
-        ? ClaudeAdapterV2.claudeSealPlatformSupported(platform)
+        ? ClaudeBot.claudeSealPlatformSupported(platform)
         : CodexAdapterV2.codexSealPlatformSupported(platform);
     return measured ? undefined : ("platform" as const);
   },
@@ -196,7 +196,7 @@ export const layer: Layer.Layer<
         const codex = driver === "codex";
         const grantsVerified =
           driver === "claudeAgent"
-            ? ClaudeAdapterV2.claudeMcpGrantsPlatformSupported(platform)
+            ? ClaudeBot.claudeMcpGrantsPlatformSupported(platform)
             : driver === "pi"
               ? piMcpGrantsPlatformSupported(platform)
               : CodexAdapterV2.codexMcpGrantsPlatformSupported(platform);
