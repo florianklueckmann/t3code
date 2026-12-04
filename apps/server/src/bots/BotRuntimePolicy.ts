@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ClaudeBot from "../orchestration-v2/Adapters/claudeBotLoad.ts";
-import * as CodexAdapterV2 from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as CodexBotConfig from "../orchestration-v2/Adapters/codexBotThreadConfig.ts";
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -44,7 +44,7 @@ export const restrictionUnenforceable = Effect.fn("BotRuntimePolicy.restrictionU
     const measured =
       driver === "claudeAgent"
         ? ClaudeBot.claudeSealPlatformSupported(platform)
-        : CodexAdapterV2.codexSealPlatformSupported(platform);
+        : CodexBotConfig.codexSealPlatformSupported(platform);
     return measured ? undefined : ("platform" as const);
   },
 );
@@ -199,7 +199,7 @@ export const layer: Layer.Layer<
             ? ClaudeBot.claudeMcpGrantsPlatformSupported(platform)
             : driver === "pi"
               ? piMcpGrantsPlatformSupported(platform)
-              : CodexAdapterV2.codexMcpGrantsPlatformSupported(platform);
+              : CodexBotConfig.codexMcpGrantsPlatformSupported(platform);
         if (!grantsVerified && mcpConnections.length > 0) {
           return yield* refuseMcp(
             `${botName} uses only the MCP connections granted to it, which ${codex ? "is only verified on macOS and Linux" : `on ${driver === "pi" ? "Pi" : "Claude"} is only verified on macOS`}, so nothing ran.`,

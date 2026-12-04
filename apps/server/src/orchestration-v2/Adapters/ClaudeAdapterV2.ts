@@ -7,7 +7,7 @@ import {
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { repeatsAttachmentPrompt } from "./promptSuggestion.ts";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
-import { unwrapBotLoadRefusal } from "./botLoadRefusal.ts";
+import { optionalMcpConnectionDelivery, unwrapBotLoadRefusal } from "./botLoad.ts";
 import * as ClaudeBot from "./claudeBotLoad.ts";
 import {
   dynamicToolTitle,
@@ -6440,7 +6440,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-  const mcpConnectionDelivery = yield* ClaudeBot.optionalMcpConnectionDelivery;
+  const mcpConnectionDelivery = yield* optionalMcpConnectionDelivery;
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
   const loadModelCatalog = (
     adapterOptions.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)

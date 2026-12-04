@@ -89,6 +89,7 @@ import { codexStoreStartPermit } from "../../provider/Drivers/CodexHomeLayout.ts
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
+import * as CodexBotConfig from "./codexBotThreadConfig.ts";
 import { withCodexReplayChildMetadata } from "./CodexAdapterV2.testkit.ts";
 import * as CodexAdapterV2Testkit from "./CodexAdapterV2.testkit.ts";
 
@@ -200,7 +201,7 @@ describe("CodexAdapterV2 runtime policy", () => {
     ["dev", false],
     [undefined, false],
   ] as const)("gates seals and grants on Codex %s: %s", (version, supported) => {
-    assert.equal(CodexAdapterV2.codexSealVersionSupported(version), supported);
+    assert.equal(CodexBotConfig.codexSealVersionSupported(version), supported);
   });
 
   it.effect.each([undefined, false, true])(

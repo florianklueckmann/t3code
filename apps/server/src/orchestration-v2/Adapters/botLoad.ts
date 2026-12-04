@@ -1,7 +1,11 @@
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-const isBotLoadRefusal = Schema.is(
+import * as McpConnectionDelivery from "../../mcpConnections/McpConnectionDelivery.ts";
+
+export const isBotLoadRefusal = Schema.is(
   Schema.Union([
     ProviderAdapter.ProviderAdapterSealRefusedError,
     ProviderAdapter.ProviderAdapterMcpConnectionsRefusedError,
@@ -14,3 +18,8 @@ const isBotLoadRefusal = Schema.is(
  */
 export const unwrapBotLoadRefusal = <E extends { readonly cause?: unknown }>(error: E) =>
   isBotLoadRefusal(error.cause) ? error.cause : error;
+
+/** Without it, every grant load is refused. */
+export const optionalMcpConnectionDelivery = Effect.serviceOption(
+  McpConnectionDelivery.McpConnectionDelivery,
+).pipe(Effect.map(Option.getOrUndefined));

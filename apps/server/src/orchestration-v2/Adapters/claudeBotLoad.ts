@@ -15,7 +15,6 @@ import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -566,11 +565,6 @@ export const verifyClaudeSealedProcess = Effect.fn("ClaudeAdapterV2.verifySealed
 );
 
 type McpConnectionDeliveryService = McpConnectionDelivery.McpConnectionDelivery["Service"];
-
-/** Without it, every grant load is refused. */
-export const optionalMcpConnectionDelivery = Effect.serviceOption(
-  McpConnectionDelivery.McpConnectionDelivery,
-).pipe(Effect.map(Option.getOrUndefined));
 
 /** What a turn's Bot policy asks one Claude process to load. */
 export interface ClaudeBotLoad {
