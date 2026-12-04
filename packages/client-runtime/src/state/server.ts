@@ -1940,6 +1940,14 @@ export function createServerEnvironmentAtoms<R, E>(
         : botOfWorkThread(bots.bots, tasks.tasks, threadId);
     }).pipe(Atom.withLabel(`environment-data:server:bots:work-thread:${key}`));
   });
+  const botByIdFamily = Atom.family((key: string) => {
+    const [environmentId, botId] = JSON.parse(key) as [EnvironmentId, BotId];
+    return Atom.make((get): BotSummary | null => {
+      if (get(configValueAtom(environmentId))?.environment.capabilities.bots !== true) return null;
+      const bots = AsyncResult.getOrElse(get(botsLive({ environmentId, input: {} })), () => null);
+      return bots?.bots.find((bot) => bot.id === botId && bot.archivedAt === null) ?? null;
+    }).pipe(Atom.withLabel(`environment-data:server:bots:by-id:${key}`));
+  });
 
   // Reads only the admitted task, so an archived Bot or detached project keeps the restriction.
   const workThreadChangesFamily = Atom.family((key: string) => {
@@ -1976,8 +1984,18 @@ export function createServerEnvironmentAtoms<R, E>(
     /** Whether a Bot work thread's finished run may be announced yet. */
     workThreadWatch: (thread: { readonly environmentId: EnvironmentId; readonly id: string }) =>
       workThreadWatchFamily(JSON.stringify([thread.environmentId, thread.id])),
-    workThreadBot: (thread: { readonly environmentId: EnvironmentId; readonly id: string }) =>
-      workThreadBotFamily(JSON.stringify([thread.environmentId, thread.id])),
+    /**
+     * The active Bot whose Home, conversation or task work thread this is. A task work thread is
+     * proven by the Bot's task list; ordinary threads never load Bot data.
+     */
+    threadBot: (thread: {
+      readonly environmentId: EnvironmentId;
+      readonly id: string;
+      readonly botId?: BotId;
+    }) =>
+      thread.botId === undefined || mayBeBotWorkThreadId(thread.id)
+        ? workThreadBotFamily(JSON.stringify([thread.environmentId, thread.id]))
+        : botByIdFamily(JSON.stringify([thread.environmentId, thread.botId])),
     /** "none" while the thread runs a No changes routine task; its mode cannot lift that. */
     workThreadChanges: (thread: { readonly environmentId: EnvironmentId; readonly id: string }) =>
       workThreadChangesFamily(JSON.stringify([thread.environmentId, thread.id])),

@@ -22566,6 +22566,7 @@
     ]
   ],
   "9a6c786fc98fa900": ["Task of ", ["bot"]],
+  "91e0ff20ea80c1e4": ["Conversation with ", ["bot"]],
   "5b43574dce682f85": "Wystąpił błąd",
   "f923e3ed6cf7fd31": "Uśpij wątek",
   "9440a93941cd8f94": "Konfigurowanie",
@@ -22628,6 +22629,13 @@
   "b0b811c800c8af57": "Odepnij wątek",
   "4851fe12e61ec84b": "Ukryj powiadomienie o obudzeniu",
   "4fca00950ff1db87": "Ponowne generowanie tytułu",
+  "bc20660150dac67a": [
+    "Conversation with the Bot ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "dfb1a102cc4a9b88": [
     "Task of the Bot ",
     {

@@ -9,7 +9,9 @@ export function useWorkThreadBot(thread: {
   readonly environmentId: EnvironmentId;
   readonly id: string;
 }): BotSummary | null {
-  return useAtomValue(serverEnvironment.workThreadBot(thread));
+  return useAtomValue(
+    serverEnvironment.threadBot({ environmentId: thread.environmentId, id: thread.id }),
+  );
 }
 
 /** "none" while this thread runs a No changes routine task, whatever its mode. */
