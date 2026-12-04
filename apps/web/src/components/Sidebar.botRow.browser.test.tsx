@@ -76,6 +76,9 @@ it("shows the Bot on the rows of conversations started with it", async () => {
   await expect
     .element(row(inProject.title).getByText("Bartin · render", { exact: true }))
     .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /^Thread project-conversation, .*Bartin · render$/ }))
+    .toBeInTheDocument();
   // A conversation in the Bot's own Home has no project to name.
   await expect.element(row(noProject.title).getByText("Bartin", { exact: true })).toBeVisible();
 });

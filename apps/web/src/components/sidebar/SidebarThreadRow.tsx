@@ -1207,10 +1207,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </span>
     ) : null;
 
+  const projectNameLabel = [bot?.name, props.projectDisplayName].filter(Boolean).join(" · ");
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
     statusLabel: pendingSync ? gt`Pending` : (topStatus?.label ?? null),
-    projectDisplayName: props.projectDisplayName,
+    projectDisplayName: projectNameLabel || null,
     isActive: props.isActive,
   });
 
@@ -1432,7 +1433,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   ) : props.project ? (
     <ProjectFavicon project={props.project} className="size-4 shrink-0" />
   ) : null;
-  const projectNameLabel = [bot?.name, props.projectDisplayName].filter(Boolean).join(" · ");
   const compactEnvironment =
     props.environmentLabel === null ? null : (
       <SharedTooltipTrigger
