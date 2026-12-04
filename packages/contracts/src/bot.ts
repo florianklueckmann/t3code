@@ -651,8 +651,9 @@ export const BotTaskReportStatus = Schema.Literals(["done", "partial", "blocked"
 export type BotTaskReportStatus = typeof BotTaskReportStatus.Type;
 
 /**
- * Whether the server found what one evidence item names: a branch, commit or file is `found` or
- * `missing`; a `link` is accepted as given; anything else is `unchecked`.
+ * Whether the server found what one evidence item names: a branch, commit or file, or a reply
+ * quoted from the result, is `found` or `missing`; a `link` is accepted as given; anything else
+ * is `unchecked`.
  */
 export const BotTaskEvidenceCheck = Schema.Literals(["found", "missing", "link", "unchecked"]);
 export type BotTaskEvidenceCheck = typeof BotTaskEvidenceCheck.Type;

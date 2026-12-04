@@ -78,7 +78,7 @@ describe("waitingText", () => {
 });
 
 describe("classifyEvidence", () => {
-  it("names a branch, commit, file or link by its prefix, and anything else as unchecked", () => {
+  it("names a branch, commit, file, link or reply by its prefix, and anything else as unchecked", () => {
     assert.deepEqual(
       [
         "branch: bot/fix",
@@ -87,6 +87,8 @@ describe("classifyEvidence", () => {
         "file: src/a.ts#L4",
         "link: https://example.com",
         "https://example.com/pr/1",
+        "Reply: „moin“",
+        "branch: bot/fix\nHandoff notes",
         "The session log",
       ].map(Acceptance.classifyEvidence),
       [
@@ -96,6 +98,8 @@ describe("classifyEvidence", () => {
         { kind: "file", target: "src/a.ts" },
         { kind: "link" },
         { kind: "link" },
+        { kind: "reply", target: "moin" },
+        { kind: "other" },
         { kind: "other" },
       ],
     );
@@ -103,7 +107,7 @@ describe("classifyEvidence", () => {
 });
 
 it.layer(gitLayer)("BotTaskEvidence", (it) => {
-  it.effect("finds branches, commits and files that exist in the worktree, never others", () =>
+  it.effect("finds branches, commits and files in the worktree and replies in the answer", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -148,6 +152,10 @@ it.layer(gitLayer)("BotTaskEvidence", (it) => {
         "file: notes.md:2",
         "file: missing.md",
         "link: https://example.com",
+        "reply: 17 times 23 is 391.",
+        "reply: 392",
+        "reply: 17 times 23\nis 392.",
+        'reply: " "',
         "The session log",
       ].map(Acceptance.classifyEvidence);
       const expected: ReadonlyArray<BotTaskEvidenceCheck> = [
@@ -163,12 +171,20 @@ it.layer(gitLayer)("BotTaskEvidence", (it) => {
         "found",
         "missing",
         "link",
+        "found",
+        "missing",
+        "missing",
+        "missing",
         "unchecked",
       ];
       const projectId = ProjectId.make("project");
+      const reply = "17 times 23\nis 391.";
       // A released worktree is gone; the project folder answers instead.
       for (const worktreePath of [root, path.join(root, "gone")])
-        assert.deepEqual(yield* evidence.check({ projectId, worktreePath, items }), expected);
+        assert.deepEqual(
+          yield* evidence.check({ projectId, worktreePath, reply, items }),
+          expected,
+        );
     }).pipe(Effect.scoped),
   );
 });
