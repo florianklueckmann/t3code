@@ -500,9 +500,11 @@ def continue_(_args):
 def vp(state, step, *args):
     """Runs vp with its output on the terminal; returns (passed, seconds)."""
     print(f"\n$ vp {' '.join(args)}", flush=True)
+    # macOS's TMPDIR is a symlink; upstream tests that compare real paths fail under it.
+    env = {**os.environ, "TMPDIR": os.path.realpath(tempfile.gettempdir())}
     timer = Timer(state, step)
     with timer:
-        result = subprocess.run(["vp", *args])
+        result = subprocess.run(["vp", *args], env=env)
     return result.returncode == 0, timer.seconds
 
 
