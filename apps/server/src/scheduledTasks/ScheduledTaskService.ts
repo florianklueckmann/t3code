@@ -1,7 +1,5 @@
 import {
-  botHomeProjectId,
   CommandId,
-  isBotHomeProjectId,
   MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
@@ -26,7 +24,6 @@ import {
   type ScheduledTaskSetEnabledInput,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
-  type ScheduledTaskBotTarget,
   type BotId,
   managedPolicyDeniedMessage,
   scheduledTaskThreadMode,
@@ -66,12 +63,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
-import {
-  BOT_ROUTINE_RUNTIME_MODE,
-  type BotRoutineOccurrence,
-  BotRoutineTarget,
-  WATCH_NEEDS_RECURRING,
-} from "./BotRoutineTarget.ts";
+import * as BotRoutineTasks from "./BotRoutineTasks.ts";
 import {
   currentFixedTimeSlot,
   isMissedFixedTimeRun,
@@ -286,18 +278,7 @@ interface WebhookDeliveryRow {
   readonly error: string | null;
 }
 
-export const BOT_HOME_SCHEDULE_ERROR =
-  "This project holds a Bot's own Home, which runs only that Bot's routines. Pass that Bot's botId, or the projectId of another project.";
-
-/** A Bot's own Home runs that Bot's routines and nothing else. */
-export const isRefusedBotHomeSchedule = (projectId: ProjectId, botId: BotId | undefined) =>
-  isBotHomeProjectId(projectId) && (botId === undefined || botHomeProjectId(botId) !== projectId);
-
-export type ScheduledTaskAccess = (task: {
-  readonly id: ScheduledTaskId;
-  readonly botId: BotId | undefined;
-  readonly createdByThreadId: ThreadId | null;
-}) => Effect.Effect<void, ScheduledTaskError>;
+export type ScheduledTaskAccess = BotRoutineTasks.ScheduledTaskAccess;
 
 export class ScheduledTaskService extends Context.Service<
   ScheduledTaskService,
@@ -498,17 +479,7 @@ const decodeRow = Effect.fnUntraced(
       lastRunError: row.last_run_error,
       runCount: row.run_count,
       ...(webhook === undefined ? {} : { webhook }),
-      ...(routine?.bot_id == null
-        ? {}
-        : {
-            bot: {
-              botId: routine.bot_id,
-              sessionAt: routine.bot_session_at,
-              allowChanges: routine.bot_allow_changes === 1,
-              // Older servers saved one-time watches; those run as plain routines.
-              ...(routine.bot_watch === 1 && schedule.type !== "once" ? { watch: true } : {}),
-            },
-          }),
+      ...BotRoutineTasks.routineBotField(routine, schedule),
     });
   },
   (effect, row, _origin?, _cached?) =>
@@ -579,15 +550,6 @@ export const layer = Layer.effect(
     const secretRequests = yield* SecretRequests.SecretRequests;
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
-    const botTarget = yield* BotRoutineTarget;
-    const requireBotRunnable = (
-      bot: ScheduledTaskBotTarget,
-      projectId: ProjectId,
-      taskId: ScheduledTaskId,
-    ) =>
-      botTarget
-        .requireRunnable({ botId: bot.botId, projectId, allowChanges: bot.allowChanges })
-        .pipe(Effect.mapError((message) => taskError(message, { taskId })));
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
@@ -1078,91 +1040,8 @@ export const layer = Layer.effect(
         Effect.logWarning("Could not bind a scheduled task to its first thread.", cause),
       ),
     );
-    /**
-     * Hands one occurrence to the Bot task admission. Its key comes from the routine, its
-     * revision and the due instant, so a retry or a crash replay admits the same task.
-     */
-    const dispatchRoutine = Effect.fn("ScheduledTaskService.dispatchRoutine")(function* (
-      task: ScheduledTask,
-      bot: ScheduledTaskBotTarget,
-      occurrence: {
-        readonly trigger: "scheduled" | "manual" | "webhook";
-        readonly startedAt: DateTime.DateTime;
-        readonly dueAt: DateTime.DateTime;
-        readonly requestedBy: BotRoutineOccurrence["requestedBy"];
-      },
-    ) {
-      const revision = yield* routines
-        .get(task.id)
-        .pipe(
-          Effect.mapError((cause) =>
-            taskError("Could not load schedule task.", { taskId: task.id, cause }),
-          ),
-        );
-      const occurrenceKey =
-        occurrence.trigger === "scheduled"
-          ? `${task.id}:${revision?.schedule_revision ?? 0}:${DateTime.toEpochMillis(occurrence.dueAt)}`
-          : `${task.id}:manual:${DateTime.toEpochMillis(occurrence.startedAt)}`;
-      const admission = yield* botTarget
-        .admit({
-          scheduledTaskId: task.id,
-          occurrenceKey,
-          dueAt: iso(occurrence.dueAt),
-          sessionAt: bot.sessionAt ?? null,
-          allowChanges: bot.allowChanges ?? false,
-          // A watch stays quiet unattended, which only a sealed No changes run may.
-          watch: bot.watch === true && bot.allowChanges !== true,
-          botId: bot.botId,
-          projectId: task.projectId,
-          title: task.title,
-          prompt: task.prompt,
-          ...(occurrence.requestedBy === undefined ? {} : { requestedBy: occurrence.requestedBy }),
-        })
-        .pipe(Effect.mapError((message) => taskError(message, { taskId: task.id })));
-      if (admission._tag === "inactive") {
-        yield* pauseRoutines({ taskId: task.id });
-        return yield* taskError(`${admission.reason} The routine is paused until you resume it.`, {
-          taskId: task.id,
-        });
-      }
-      return admission._tag === "admitted" ? admission.workThreadId : null;
-    });
-
-    /** Pauses matching routines; their pending occurrences go with `next_run_at`. */
-    const pauseRoutines = Effect.fn("ScheduledTaskService.pauseRoutines")(function* (
-      target:
-        | { readonly taskId: ScheduledTaskId }
-        | { readonly botId: BotId; readonly projectId?: ProjectId | undefined },
-    ) {
-      const now = iso(yield* localNow);
-      const taskId = "taskId" in target ? target.taskId : null;
-      const botId = "botId" in target ? target.botId : null;
-      const projectId = "botId" in target ? (target.projectId ?? null) : null;
-      const matching = (yield* listRows().pipe(
-        Effect.mapError((cause) => taskError("Could not list Bot routines.", { cause })),
-      )).filter(
-        (task) =>
-          task.bot !== undefined &&
-          task.enabled &&
-          (taskId === null || task.id === taskId) &&
-          (botId === null || task.bot.botId === botId) &&
-          (projectId === null || task.projectId === projectId),
-      );
-      const paused = yield* Effect.forEach(matching, (task) =>
-        routines
-          .mutate(
-            sql<{ readonly task_id: string }>`
-        UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL, updated_at = ${now}
-        WHERE task_id = ${task.id} RETURNING task_id
-      `,
-            { taskId: task.id, target: task.bot, bump: true },
-          )
-          .pipe(
-            Effect.mapError((cause) => taskError("Could not pause the Bot's routines.", { cause })),
-          ),
-      );
-      if (paused.length > 0) yield* notifyChanged;
-    });
+    const { dispatchRoutine, pauseRoutines, requireBotRunnable, resolveUpsertBot } =
+      yield* BotRoutineTasks.make({ listRows, notifyChanged });
 
     // A dispatch is recorded once accepted; the turn can still fail, so follow it (from the
     // pending_outcome columns again after a restart). A one-time task whose turn completed at
@@ -1281,7 +1160,7 @@ export const layer = Layer.effect(
       },
       occurrence?: {
         readonly dueAt?: DateTime.DateTime;
-        readonly requestedBy?: BotRoutineOccurrence["requestedBy"];
+        readonly requestedBy?: BotRoutineTasks.BotRoutineOccurrence["requestedBy"];
         readonly authorize?: ScheduledTaskAccess | undefined;
       },
     ) {
@@ -1905,8 +1784,8 @@ export const layer = Layer.effect(
       const existingTask = yield* findTask(id);
       // An older editor can omit the Bot and send a generic destination its routine never uses.
       const requestedBot = input.bot ?? existingTask?.bot;
-      if (isRefusedBotHomeSchedule(input.projectId, requestedBot?.botId)) {
-        return yield* taskError(BOT_HOME_SCHEDULE_ERROR, { taskId: id });
+      if (BotRoutineTasks.isRefusedBotHomeSchedule(input.projectId, requestedBot?.botId)) {
+        return yield* taskError(BotRoutineTasks.BOT_HOME_SCHEDULE_ERROR, { taskId: id });
       }
       const threadMode =
         requestedBot === undefined ? resolveThreadMode(input, existingTask) : "new_thread";
@@ -1931,55 +1810,7 @@ export const layer = Layer.effect(
           ? managedRuntimeModeDenial(managedPolicy.summary, input.runtimeMode)
           : undefined;
       if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
-      const bot: ScheduledTaskBotTarget | undefined =
-        requestedBot === undefined
-          ? undefined
-          : {
-              botId: requestedBot.botId,
-              allowChanges: requestedBot.allowChanges ?? existingTask?.bot?.allowChanges ?? false,
-              // A kept watch flag ends when the routine becomes one-time; asking for one is refused below.
-              watch:
-                input.schedule.type !== "once" &&
-                (requestedBot.watch ?? existingTask?.bot?.watch ?? false),
-              sessionAt:
-                requestedBot.sessionAt == null
-                  ? null
-                  : iso(DateTime.makeUnsafe(requestedBot.sessionAt)),
-            };
-      if (bot !== undefined) {
-        if (input.threadMode !== undefined && input.threadMode !== "new_thread") {
-          return yield* taskError("Bot routines need a new thread for each run.", { taskId: id });
-        }
-        if (input.schedule.type === "webhook") {
-          return yield* taskError("Bot routines run on a time schedule, not a webhook.", {
-            taskId: id,
-          });
-        }
-        if (input.bot?.watch === true && input.schedule.type === "once") {
-          return yield* taskError(WATCH_NEEDS_RECURRING, { taskId: id });
-        }
-        if (
-          bot.sessionAt != null &&
-          (input.schedule.type !== "once" ||
-            Date.parse(input.schedule.runAt) > Date.parse(bot.sessionAt))
-        ) {
-          return yield* taskError("An event time needs a one-time run at or before it.", {
-            taskId: id,
-          });
-        }
-        if (input.enabled) {
-          const routineDenial = managedRuntimeModeDenial(
-            managedPolicy.summary,
-            BOT_ROUTINE_RUNTIME_MODE,
-          );
-          if (routineDenial !== undefined) return yield* taskError(routineDenial, { taskId: id });
-        }
-      }
-      // Runs use the Bot's model at that time; storing it keeps the saved routine truthful.
-      const botModel =
-        bot !== undefined && input.enabled
-          ? (yield* requireBotRunnable(bot, input.projectId, id)).modelSelection
-          : undefined;
+      const { bot, botModel } = yield* resolveUpsertBot(input, requestedBot, existingTask, id);
       // Keep the existing next_run_at when the schedule itself is untouched:
       // editing a title or prompt must not postpone (or resurrect) a due
       // run — only schedule/enabled changes restart the clock.
@@ -2071,7 +1902,8 @@ export const layer = Layer.effect(
         threadMode: bot === undefined ? threadMode : "new_thread",
         workspaceStrategy: bot === undefined ? workspaceStrategy : { type: "root" },
         modelSelection: botModel ?? input.modelSelection,
-        runtimeMode: bot === undefined ? input.runtimeMode : BOT_ROUTINE_RUNTIME_MODE,
+        runtimeMode:
+          bot === undefined ? input.runtimeMode : BotRoutineTasks.BOT_ROUTINE_RUNTIME_MODE,
         interactionMode: input.interactionMode,
         createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
         creationSource: input.creationSource ?? "web",

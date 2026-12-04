@@ -19,6 +19,7 @@ import {
   WATCH_NEEDS_RECURRING,
 } from "../scheduledTasks/BotRoutineTarget.ts";
 import { isSameSchedule } from "../scheduledTasks/Schedule.ts";
+import * as BotRoutineTasks from "../scheduledTasks/BotRoutineTasks.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { runtimeModeRank } from "./delegatedTaskModes.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
@@ -64,74 +65,70 @@ export const summaryFields = (task: ScheduledTask) => ({
 });
 
 export const refuseHomeSchedule = (projectId: ProjectId, botId: BotId | undefined) =>
-  ScheduledTaskService.isRefusedBotHomeSchedule(projectId, botId)
-    ? Effect.fail(invalid(ScheduledTaskService.BOT_HOME_SCHEDULE_ERROR))
+  BotRoutineTasks.isRefusedBotHomeSchedule(projectId, botId)
+    ? Effect.fail(invalid(BotRoutineTasks.BOT_HOME_SCHEDULE_ERROR))
     : Effect.void;
 
-export const refuseSchedule = (
+export const refuseSchedule = Effect.fn("BotRoutineMcp.refuseSchedule")(function* (
   input: OrchestratorMcpScheduleTaskInput,
   runtimeMode: RuntimeMode,
-) => {
+) {
   if (input.sessionAt !== undefined && input.botId === undefined) {
-    return Effect.fail(invalid("sessionAt needs botId."));
+    return yield* invalid("sessionAt needs botId.");
   }
   if (input.allowChanges !== undefined && input.botId === undefined) {
-    return Effect.fail(invalid("allowChanges needs botId."));
+    return yield* invalid("allowChanges needs botId.");
   }
   if (input.watch !== undefined && input.botId === undefined) {
-    return Effect.fail(invalid("watch needs botId."));
+    return yield* invalid("watch needs botId.");
   }
   if (input.watch === true && input.allowChanges === true) {
-    return Effect.fail(invalid(WATCH_NEEDS_NO_CHANGES));
+    return yield* invalid(WATCH_NEEDS_NO_CHANGES);
   }
   if (input.watch === true && input.schedule.type === "once") {
-    return Effect.fail(invalid(WATCH_NEEDS_RECURRING));
+    return yield* invalid(WATCH_NEEDS_RECURRING);
   }
   if (
     input.botId !== undefined &&
     (input.freshSession === true || input.bindToCurrentThread === true)
   ) {
-    return Effect.fail(invalid("Bot routines need a new thread for each run."));
+    return yield* invalid("Bot routines need a new thread for each run.");
   }
   // A routine runs in full access, so only a caller with full access may set one up.
   if (
     input.botId !== undefined &&
     runtimeModeRank(BOT_ROUTINE_RUNTIME_MODE) > runtimeModeRank(runtimeMode)
   ) {
-    return Effect.fail(
-      invalid("Bot routines run in full access, which is above this thread's mode."),
-    );
+    return yield* invalid("Bot routines run in full access, which is above this thread's mode.");
   }
-  return Effect.void;
-};
+});
 
-export const refuseUpdate = (
+export const refuseUpdate = Effect.fn("BotRoutineMcp.refuseUpdate")(function* (
   input: OrchestratorMcpUpdateScheduledTaskInput,
   existing: ScheduledTask,
-) => {
+) {
   if (
     existing.bot !== undefined &&
     (input.freshSession === true || input.bindToCurrentThread === true)
   ) {
-    return Effect.fail(invalid("Bot routines need a new thread for each run."));
+    return yield* invalid("Bot routines need a new thread for each run.");
   }
   if (input.allowChanges !== undefined && existing.bot === undefined) {
-    return Effect.fail(invalid("allowChanges needs a Bot routine."));
+    return yield* invalid("allowChanges needs a Bot routine.");
   }
   if (input.watch !== undefined && existing.bot === undefined) {
-    return Effect.fail(invalid("watch needs a Bot routine."));
+    return yield* invalid("watch needs a Bot routine.");
   }
   if (
     input.watch === true &&
     (input.allowChanges ?? existing.bot?.allowChanges ?? false) === true
   ) {
-    return Effect.fail(invalid(WATCH_NEEDS_NO_CHANGES));
+    return yield* invalid(WATCH_NEEDS_NO_CHANGES);
   }
   if (input.watch === true && (input.schedule ?? existing.schedule).type === "once") {
-    return Effect.fail(invalid(WATCH_NEEDS_RECURRING));
+    return yield* invalid(WATCH_NEEDS_RECURRING);
   }
-  return Effect.void;
-};
+});
 
 export const scheduleBotField = (input: OrchestratorMcpScheduleTaskInput) =>
   input.botId === undefined
@@ -219,7 +216,7 @@ export const make = Effect.fn("BotRoutineMcp.make")(function* () {
     /** A routine runs on its Bot's model; undefined for a plain task. */
     modelSelection: (botId: BotId | undefined, projectId: ProjectId) =>
       botId === undefined
-        ? Effect.succeed(undefined)
+        ? Effect.undefined
         : botRoutines.requireRunnable({ botId, projectId }).pipe(
             Effect.map((runnable) => runnable.modelSelection),
             Effect.mapError(invalid),
@@ -227,7 +224,7 @@ export const make = Effect.fn("BotRoutineMcp.make")(function* () {
     /** The routine an enabled Bot routine request repeats, if it is already scheduled. */
     alreadyScheduled: (projectId: ProjectId, input: OrchestratorMcpScheduleTaskInput) =>
       input.botId === undefined || input.enabled === false
-        ? Effect.succeed(undefined)
+        ? Effect.undefined
         : findScheduledBotRoutine({
             projectId,
             botId: input.botId,

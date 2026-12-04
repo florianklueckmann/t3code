@@ -137,7 +137,7 @@ export const make = Effect.fn("FreshConversationSummary.make")(function* () {
       "thread" | "runs" | "contextHandoffs"
     >;
     readonly providerThread: OrchestrationV2ProviderThread;
-    readonly cwd: string | undefined;
+    readonly cwd: string | null | undefined;
     readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
     readonly coveredRunOrdinals: OrchestrationV2ContextHandoff["coveredRunOrdinals"];
     readonly contextBoundary: number;
