@@ -331,7 +331,7 @@ type ThreadListV2ConnectionStatus = "connecting" | "reconnecting" | "offline";
 
 /** What a thread asks of the user, or null; a connection state is the machine's, not the thread's. */
 export type ThreadListV2Attention =
-  | Exclude<ThreadListV2Status, "waiting" | "ready" | ThreadListV2ConnectionStatus>
+  | Exclude<ThreadListV2Status, "waiting" | "ready" | "preparing" | ThreadListV2ConnectionStatus>
   | "done";
 
 export function resolveThreadListV2Attention(
@@ -342,6 +342,8 @@ export function resolveThreadListV2Attention(
   switch (status) {
     case "ready":
       return hasUnseenCompletion(thread) ? "done" : null;
+    case "preparing":
+      return "working";
     case "waiting":
     case "connecting":
     case "reconnecting":

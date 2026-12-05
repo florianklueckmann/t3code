@@ -744,7 +744,9 @@ it.effect("runs two history reads at a time, so a burst leaves SQLite readers fo
     expect(mostRunning).toBe(2);
   }).pipe(
     Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccessClient),
-    Effect.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+    Effect.provide(
+      Layer.mergeAll(Layer.mock(ThreadManagement.ThreadManagementService)({}), layerCallerChanges),
+    ),
   ),
 );
 

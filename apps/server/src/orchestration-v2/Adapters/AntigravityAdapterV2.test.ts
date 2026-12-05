@@ -58,6 +58,7 @@ import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import * as BotHomes from "../../bots/BotHomes.ts";
 import * as EventSink from "../EventSink.ts";
 import * as EventStore from "../EventStore.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
@@ -3184,6 +3185,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
               IdAllocator.layer,
               ThreadCommandExecutor.layer,
               git,
+              Layer.mock(BotHomes.BotHomes)({ isHome: () => Effect.succeed(false) }),
             ),
           ),
         ),

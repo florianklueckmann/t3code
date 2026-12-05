@@ -942,12 +942,10 @@ export function resolveSidebarFolderDot(
 
 /** A Bot's face for one of its conversations. A usage limit shares the attention dot, but
  * nothing there is for the user to answer, so the Bot keeps its idle face. */
-export function resolveBotThreadMood(
-  thread: ThreadStatusInput & SidebarThreadStatusInput,
-): BotMood {
+export function resolveBotThreadMood(thread: ThreadStatusInput & ThreadListStatusInput): BotMood {
   switch (resolveSidebarFolderDot([thread])) {
     case "attention":
-      return resolveSidebarRowStatus(thread) === "limited" ? "idle" : "attention";
+      return resolveThreadListRowStatus(thread) === "limited" ? "idle" : "attention";
     case "failed":
       return "failed";
     case "unread":

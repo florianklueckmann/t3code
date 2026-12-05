@@ -50,7 +50,11 @@ import {
   THREAD_LIST_SETTLED_INITIAL_COUNT,
   THREAD_LIST_SETTLED_PAGE_COUNT,
 } from "@t3tools/client-runtime/state/thread-list";
-import { activeThreadSortKey, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  activeThreadSortKey,
+  sortActiveThreadsByOrderKey,
+  sortSettledThreads,
+} from "@t3tools/client-runtime/state/thread-sort";
 import {
   nextShownOrder,
   threadSearchMatchKey,
@@ -445,7 +449,7 @@ function resolveDraggedOrders(input: {
           botFocus,
         ).map(threadShellKey)
       : botFocus !== null
-        ? Fork.botFocusThreadsFirst(sortThreadsForSidebar(droppedActive), botFocus).map(
+        ? Fork.botFocusThreadsFirst(sortActiveThreadsByOrderKey(droppedActive), botFocus).map(
             threadShellKey,
           )
         : undefined,
