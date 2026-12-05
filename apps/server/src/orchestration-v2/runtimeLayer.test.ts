@@ -2288,7 +2288,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         effectTypes: ["provider-turn.start"],
         reason: "provider start not under test",
       });
-      const queuedRunStarted = yield* orchestrator.streamDomainEvents.pipe(
+      // Read from here, so a start written before the forked stream subscribes still counts.
+      const afterSequence = yield* eventSink.latestSequence();
+      const queuedRunStarted = yield* eventSink.stream({ afterSequence }).pipe(
+        Stream.map((stored) => stored.event),
         Stream.filter(
           (event) =>
             event.type === "run.updated" &&
