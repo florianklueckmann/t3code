@@ -101,7 +101,6 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import {
-  hasUnseenCompletion,
   resolveThreadListRowStatus,
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";
