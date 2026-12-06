@@ -1,7 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
   BotId,
-  CommandId,
   ContextTransferId,
   EnvironmentId,
   MessageId,

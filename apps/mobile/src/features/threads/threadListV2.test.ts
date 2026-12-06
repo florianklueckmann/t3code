@@ -12,11 +12,7 @@ import {
   type PendingThreadOrder,
 } from "./threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import {
-  canSnooze,
-  hasUnseenCompletion,
-  resolveSnoozePresets,
-} from "@t3tools/client-runtime/state/thread-settled";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-settled";
 import {
   BotId,
   CommandId,
@@ -38,19 +34,12 @@ import {
   buildThreadListV2ListItems,
   getThreadListV2OrderedSection,
   layoutThreadListV2RowMenuActions,
-  resolveThreadListV2SnoozeMenuSelection,
-  resolveThreadListV2SwipeActions,
   resolveThreadListV2Attention,
-  resolveThreadListV2SnoozePresets,
-  resolveThreadListV2SnoozePresetsByEnvironment,
   resolveThreadListV2RowStatus,
   resolveThreadListV2Status,
   resolveThreadListV2WokeAt,
   threadListV2AttentionUrgency,
   threadListV2ListItemsAreEqual,
-  threadListV2RowAccessibilityLabel,
-  threadListV2ShowMoreAccessibilityLabel,
-  type ThreadListV2ListItem,
 } from "./threadListV2";
 
 const environmentId = EnvironmentId.make("environment-1");

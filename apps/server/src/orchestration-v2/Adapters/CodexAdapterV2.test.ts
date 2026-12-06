@@ -66,8 +66,6 @@ import * as Cause from "effect/Cause";
 import * as PlatformError from "effect/PlatformError";
 import { TestClock } from "effect/testing";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import * as Scope from "effect/Scope";
-import { AgentScope, type AgentScopeShape } from "@t3tools/shared/AgentScope";
 
 import packageJson from "../../../package.json" with { type: "json" };
 import type * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";

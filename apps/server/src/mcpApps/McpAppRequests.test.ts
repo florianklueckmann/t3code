@@ -1,6 +1,5 @@
 import {
   McpConnectionId,
-  ProviderDriverKind,
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,

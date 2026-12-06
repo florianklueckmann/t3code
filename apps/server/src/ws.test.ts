@@ -1,4 +1,3 @@
-import * as BotProjectGuard from "./bots/BotProjectGuard.ts";
 import * as BotContinuation from "./bots/BotContinuation.ts";
 import * as McpConnectionOAuth from "./mcpConnections/McpConnectionOAuth.ts";
 import * as McpConnections from "./mcpConnections/McpConnections.ts";

@@ -277,19 +277,6 @@ it.effect.each(
   },
 );
 
-// Linux names an open, already-deleted file "<path> (deleted)" in /proc/self/fd.
-// SQLite names its temp files "etilqs_*" and, without TMPDIR, puts them in
-// /var/tmp while os.tmpdir() is /tmp, so match the name, not the directory.
-const openDeletedTempFiles = () =>
-  NodeFS.readdirSync("/proc/self/fd").flatMap((fd) => {
-    try {
-      const target = NodeFS.readlinkSync(`/proc/self/fd/${fd}`);
-      return target.includes("/etilqs_") && target.endsWith(" (deleted)") ? [target] : [];
-    } catch {
-      return [];
-    }
-  });
-
 it.effect("upgrades an existing database on a read-write worker connection", () => {
   const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-sqlite-upgrade-"));
   const dbPath = NodePath.join(tempDir, "state.sqlite");

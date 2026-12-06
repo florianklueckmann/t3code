@@ -16,7 +16,6 @@ import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import {
   canSnooze,
   effectiveSnoozed,
-  hasQueuedTurnStart,
   hasUnseenCompletion,
   hasUnseenRunFailure,
   resolveSnoozePresets,

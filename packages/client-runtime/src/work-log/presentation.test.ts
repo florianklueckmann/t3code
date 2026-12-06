@@ -8,7 +8,6 @@ import {
   resolveWorkEntryToolPresentation,
   summarizeToolGroup,
   systemNoticeLevel,
-  toolGroupSummaryKind,
   toolItemForDisplay,
   type WorkLogPresentationEntry,
   workEntryIndicatesToolFailure,

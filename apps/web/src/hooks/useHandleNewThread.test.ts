@@ -367,15 +367,6 @@ describe("useNewThreadHandler", () => {
   });
 });
 
-describe("useNewThreadHandler with an empty draft that has a model pick", () => {
-  const storedDraft = {
-    draftId: "draft-existing",
-    environmentId: "environment-ssh",
-    promotedTo: null,
-    threadId: "thread-existing",
-  };
-});
-
 describe("default project selection", () => {
   it("prefers the last used project in its environment and falls back when unavailable", () => {
     const projects = [
