@@ -382,7 +382,7 @@ const make = Effect.gen(function* () {
     if (Option.isNone(live)) return;
     const reconnect = live.value.mcpSignIn.reconnect;
     if (reconnect === undefined) return yield* reopenThroughGateway(input);
-    yield* reconnect({ providerThread: live.value.providerThread, server: input.server });
+    yield* reconnect({ providerThread: live.value.target.providerThread, server: input.server });
   });
 
   const complete = Effect.fn("McpSignIn.complete")(
