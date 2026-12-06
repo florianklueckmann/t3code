@@ -24,6 +24,10 @@ DRIVER = "t3-i18n"
 CATALOGS = "apps/*/src/i18n/translations/*.json"
 TEST = re.compile(r"\.test\.[cm]?[jt]sx?$")
 CODE = re.compile(r"\.(?:[cm]?[jt]sx?|astro)$")
+TEST_TITLE = re.compile(
+    r"""\b(?:it|test|describe)(?:\.\w+)*(?:\([^()]*\))?\(\s*(["'`])((?:\\.|(?!\1).)*)\1""",
+    re.S,
+)
 
 # Chunk (1-based) for a file that no chunk touched yet; the first matching prefix wins.
 PATH_RULES = [
@@ -532,6 +536,92 @@ def sibling_tests(files):
     return sorted(tests)
 
 
+def test_blocks(text):
+    """{title: text up to the next test title}, whitespace-collapsed; the first of equal titles wins."""
+    matches = list(TEST_TITLE.finditer(text))
+    blocks = {}
+    for match, following in zip(matches, matches[1:] + [None]):
+        block = text[match.start() : following.start() if following else len(text)]
+        blocks.setdefault(" ".join(match.group(2).split()), " ".join(block.split()))
+    return blocks
+
+
+def read_blobs(specs):
+    """Contents of rev:path specs from one git process; None where the path is missing."""
+    result = subprocess.run(
+        ["git", "cat-file", "--batch"], input="\n".join(specs).encode() + b"\n", capture_output=True
+    )
+    if result.returncode != 0:
+        raise Refusal(f"git cat-file failed:\n{result.stderr.decode().strip()}")
+    out, index, contents = result.stdout, 0, []
+    for _ in specs:
+        end = out.index(b"\n", index)
+        header = out[index:end].split()
+        index = end + 1
+        if header[-1] == b"missing":
+            contents.append(None)
+            continue
+        size = int(header[2])
+        contents.append(out[index : index + size].decode("utf-8", "replace"))
+        index += size + 1
+    return contents
+
+
+def title_findings(blocks, accepted):
+    """Test titles the sync must restore, drop or decide on; returns [(path::title, reason)].
+
+    blocks maps a test file to its test_blocks at (base, target, old fork, head). A test both
+    sides kept, or one side added, must stay; one either side deleted must be gone. A test
+    upstream deleted after the fork changed it needs a recorded decision either way.
+    """
+    in_head_anywhere = set().union(*(head.keys() for *_, head in blocks.values()))
+    findings = []
+    for path, (base, target, fork, head) in sorted(blocks.items()):
+        for title in sorted(base.keys() | target.keys() | fork.keys()):
+            key = f"{path}::{title}"
+            if key in accepted:
+                continue
+            if title not in base or (title in target and title in fork):
+                # A file upstream moved carries the title to another path.
+                if title not in head and title not in in_head_anywhere:
+                    side = "upstream" if title not in fork else "fork" if title not in target else "both"
+                    findings.append((key, f"lost, added or kept by {side}"))
+            elif title in fork and fork[title] != base[title]:
+                outcome = "kept" if title in head else "dropped"
+                findings.append((key, f"decide, upstream deleted it after the fork changed it ({outcome})"))
+            elif title in head:
+                findings.append((key, f"kept, deleted by {'fork' if title in target else 'upstream'}"))
+    return findings
+
+
+def title_guard(state):
+    """Prints test titles the sync lost or kept against both sides; returns whether none are left."""
+    revs = (state["base"], state["target"], state["old"], "HEAD")
+    pairs = ((revs[0], revs[1]), (revs[0], revs[2]), (revs[1], revs[3]))
+    paths = sorted(
+        {
+            path
+            for left, right in pairs
+            for path in lines(git("diff", "--name-only", "--no-renames", left, right))
+            if TEST.search(path)
+        }
+    )
+    blobs = read_blobs([f"{rev}:{path}" for path in paths for rev in revs])
+    blocks = {
+        path: [test_blocks(blob or "") for blob in blobs[index * 4 : index * 4 + 4]]
+        for index, path in enumerate(paths)
+    }
+    findings = title_findings(blocks, set(state.get("accepted_tests", [])))
+    print(f"\nTest titles in {len(paths)} changed test files")
+    for key, reason in findings:
+        print(f"  {reason}: {key}")
+    for key in state.get("accepted_tests", []):
+        print(f"  accepted: {key}")
+    if findings:
+        print('Restore or drop each one; record decisions and exceptions: check --accept "<path>::<title>"')
+    return not findings
+
+
 def affected_packages(files):
     with tempfile.NamedTemporaryFile("w", suffix=".txt") as paths:
         paths.write("\n".join(files) + "\n")
@@ -548,16 +638,23 @@ def affected_packages(files):
     return [] if names == "none" else names.split(", ")
 
 
-def check(_args):
+def check(args):
     state = load_state()
     require_clean()
     os.chdir(state["worktree"])
+    if args.accept:
+        state["accepted_tests"] = sorted(set(state.get("accepted_tests", [])) | set(args.accept))
+        save_state(state)
     files = state["conflicted"]
     print("Files that had a conflict:" if files else "No file had a conflict.")
     for path in files:
         print(f"  {path}")
 
-    results = {"install": vp(state, "check: install", "i")}
+    timer = Timer(state, "check: test titles")
+    with timer:
+        titles_ok = title_guard(state)
+    results = {"test titles": (titles_ok, timer.seconds)}
+    results["install"] = vp(state, "check: install", "i")
     results["i18n"] = vp(state, "check: i18n", "run", "i18n:check")
     packages = affected_packages(files) if files else []
     if packages:
@@ -599,6 +696,8 @@ def verify(_args):
     require_clean()
     os.chdir(state["worktree"])
     head = require_rebased_head(state)
+    if not title_guard(state):
+        return 1
     for step, *args in [("verify: install", "i"), ("verify: check:changed", "run", "check:changed")]:
         if not vp(state, step, *args)[0]:
             return 1
@@ -650,9 +749,16 @@ def main():
     start_parser = commands.add_parser("start", help="fetch, back up, fold and rebase onto upstream")
     start_parser.add_argument("--onto", help=f"upstream commit to rebase onto (default {UPSTREAM})")
     start_parser.set_defaults(run=start)
+    check_parser = commands.add_parser("check", help="test titles and fast checks for the conflicted files")
+    check_parser.add_argument(
+        "--accept",
+        action="append",
+        metavar="PATH::TITLE",
+        help="record a deliberate test title difference the title check should pass",
+    )
+    check_parser.set_defaults(run=check)
     for name, run, text in [
         ("continue", continue_, "continue the rebase after resolving conflicts"),
-        ("check", check, "fast checks for the files that had a conflict"),
         ("verify", verify, "vp run check:changed on the final commit"),
         ("push", push, "push the backup tag and replace t3bot"),
         ("status", status, "print the recorded sync state"),

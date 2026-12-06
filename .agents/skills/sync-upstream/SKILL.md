@@ -27,7 +27,7 @@ worktree's own copy, so run every later step through that copy:
 ```sh
 S="$(git rev-parse --path-format=absolute --git-common-dir)/sync-upstream/sync.py"
 python3 "$S" continue   # after resolving and staging a conflict
-python3 "$S" check      # fast: files that had a conflict, i18n:check
+python3 "$S" check      # fast: test titles, files that had a conflict, i18n:check
 python3 "$S" verify     # vp run check:changed on the final commit
 python3 "$S" push       # backup tag, then replaces t3bot
 python3 "$S" status     # recorded state and timings
@@ -51,10 +51,30 @@ python3 "$S" status     # recorded state and timings
 
 ## Checks and failures
 
-`check` runs `vp i`, `vp run i18n:check`, the typecheck of the packages the
-conflicted files belong to (and their dependents), and the tests beside those
-files. `verify` runs the broad `vp run check:changed` once and records the
-commit it passed on. `push` accepts only that exact commit.
+`check` runs the test title check, `vp i`, `vp run i18n:check`, the typecheck
+of the packages the conflicted files belong to (and their dependents), and the
+tests beside those files. `verify` runs the title check and the broad
+`vp run check:changed` once and records the commit it passed on. `push`
+accepts only that exact commit.
+
+### Test titles
+
+The title check compares every changed test file at base, target, old fork and
+HEAD. A conflict resolution drops or keeps whole tests silently, and typecheck
+and `check:changed` cannot see that. It reports:
+
+- `lost`: a test both sides kept, or one side added, is gone. Restore it.
+- `kept, deleted by ...`: a test one side deleted and the fork never changed is
+  still there. Drop it with the imports and helpers only it used.
+- `decide`: upstream deleted a test after the fork changed it. Read the fork's
+  change (`git diff <base> <old> -- <file>`). If it only adapted wiring
+  (layers, stubs, arguments), the test goes with upstream's deletion. If it
+  tests fork behavior, keep it and make it pass. The check names which way the
+  rebase went.
+
+Record each decision, and any deliberate exception, with
+`check --accept "<path>::<title>"` (repeatable). Name every accepted title in
+the report.
 
 If `i18n:check` fails because upstream deleted a key the fork still uses, run
 `vp run i18n:generate` in the app and copy the lost translations back from the

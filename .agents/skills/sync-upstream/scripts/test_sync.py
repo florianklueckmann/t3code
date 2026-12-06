@@ -1,6 +1,6 @@
 import unittest
 
-from sync import assign_chunks, merge_catalogs, merged_order, parse_catalog
+from sync import assign_chunks, merge_catalogs, merged_order, parse_catalog, test_blocks, title_findings
 
 BASE = """{
   "a": "A",
@@ -21,6 +21,48 @@ class AssignChunksTest(unittest.TestCase):
         self.assertEqual(groups[6], ["apps/server/src/ws.ts"])
         self.assertEqual(groups[1], ["README.md"])
         self.assertEqual(len(new_paths), 3)
+
+
+def tests(*bodies):
+    return "".join(f'it("{title}", () => {{ {body} }});\n' for title, body in bodies)
+
+
+class TitleFindingsTest(unittest.TestCase):
+    def findings(self, base, target, fork, head, accepted=(), elsewhere=""):
+        blocks = {"a.test.ts": [test_blocks(text) for text in (base, target, fork, head)]}
+        if elsewhere:
+            blocks["b.test.ts"] = [{}, test_blocks(elsewhere), {}, test_blocks(elsewhere)]
+        return title_findings(blocks, set(accepted))
+
+    def test_a_test_either_side_added_must_stay(self):
+        shared = ("shared", "a()")
+        fork = tests(shared, ("fork only", "f()"))
+        self.assertEqual(
+            self.findings(tests(shared), tests(shared, ("upstream only", "u()")), fork, tests(shared)),
+            [
+                ("a.test.ts::fork only", "lost, added or kept by fork"),
+                ("a.test.ts::upstream only", "lost, added or kept by upstream"),
+            ],
+        )
+        # Upstream moved the file; the rebase carried the fork's test along.
+        self.assertEqual(self.findings(tests(shared), "", fork, "", elsewhere=fork), [])
+
+    def test_a_test_upstream_deleted_and_the_fork_left_alone_must_go(self):
+        base = tests(("old", "a()"), ("kept", "b()"))
+        upstream = tests(("kept", "b()"))
+        self.assertEqual(self.findings(base, upstream, base, upstream), [])
+        kept = self.findings(base, upstream, base, base)
+        self.assertEqual(kept, [("a.test.ts::old", "kept, deleted by upstream")])
+
+    def test_a_test_upstream_deleted_after_the_fork_changed_it_needs_a_decision(self):
+        base = tests(("old", "a()"))
+        fork = tests(("old", "a(fork)"))
+        for head, outcome in ((fork, "kept"), ("", "dropped")):
+            self.assertEqual(
+                self.findings(base, "", fork, head),
+                [("a.test.ts::old", f"decide, upstream deleted it after the fork changed it ({outcome})")],
+            )
+            self.assertEqual(self.findings(base, "", fork, head, accepted=["a.test.ts::old"]), [])
 
 
 class CatalogMergeTest(unittest.TestCase):
