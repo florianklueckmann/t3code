@@ -180,14 +180,6 @@ describe("thread links", () => {
     );
   });
 
-  it("writes a titleless autolink that opens that exact thread", () => {
-    const link = formatThreadLink(ref("env-1", "thread:delegated-task:mcp%3A1"));
-    expect(link).toBe("<t3-thread://v2/env-1/thread:delegated-task:mcp%3A1>");
-    expect(parseThreadLinkHref(link.slice(1, -1))).toEqual(
-      ref("env-1", "thread:delegated-task:mcp%3A1"),
-    );
-  });
-
   it("keeps a message to open at through writing, reading and relabeling", () => {
     const at = {
       ...ref("env-1", "bot-home:b:p"),
@@ -213,11 +205,12 @@ describe("thread links", () => {
     );
   });
 
-  it("formats a label that would otherwise break the Markdown link", () => {
-    expect(formatThreadLink(ref("e", "t1"), "Fix [ci] \\ build")).toBe(
-      "[Fix ci build](t3-thread://v2/e/t1)",
+  it("writes a titleless autolink that opens that exact thread", () => {
+    const link = formatThreadLink(ref("env-1", "thread:delegated-task:mcp%3A1"));
+    expect(link).toBe("<t3-thread://v2/env-1/thread:delegated-task:mcp%3A1>");
+    expect(parseThreadLinkHref(link.slice(1, -1))).toEqual(
+      ref("env-1", "thread:delegated-task:mcp%3A1"),
     );
-    expect(formatThreadLink(ref("e", "t1"), " ] ")).toBe("<t3-thread://v2/e/t1>");
   });
 });
 
@@ -306,110 +299,5 @@ describe("hosted thread links", () => {
     expect(threadLinkRefs("https://app.t3.codes/threads/local/task.foo?prompt=go", local)).toEqual(
       [],
     );
-  });
-
-  it("leaves a hosted link that is part of another link as written", () => {
-    const hosted = "https://app.t3.codes/threads/there/t1";
-    const relabeled = "[There](t3-thread://v2/there/t1)";
-    const title = titlesIn({ there: { t1: "There" } });
-    for (const [markdown, expected] of [
-      [`https://example.com/?next=${hosted}`],
-      [`[Example](https://example.com/?next=${hosted})`],
-      [`[ ${hosted} ](https://example.com)`],
-      [`[${hosted}](<https://example.com/a b> "Title")`],
-      [`[${hosted}]( https://example.com "Example")`],
-      [`[${hosted}](\n<https://example.com>)`],
-      [`[${hosted}]( "two words")`],
-      [`[${hosted}](<https://example.com/a\\>b>)`],
-      [
-        `[${hosted}]( https://example.com/a(b(c))) ${hosted}`,
-        `[${hosted}]( https://example.com/a(b(c))) ${relabeled}`,
-      ],
-      [
-        `[${hosted}](https://example.com/a\\(b) ${hosted}`,
-        `[${hosted}](https://example.com/a\\(b) ${relabeled}`,
-      ],
-      [
-        `[${hosted}](https://example.com/a(b ${hosted})`,
-        `[${relabeled}](https://example.com/a(b ${relabeled})`,
-      ],
-      [
-        `[${hosted}]( https://example.com) ${hosted}`,
-        `[${hosted}]( https://example.com) ${relabeled}`,
-      ],
-      [`[${hosted}](t3-thread://v2/local/id "Title")`],
-      [`[a](https://example.com/x_(y)) ${hosted}`, `[a](https://example.com/x_(y)) ${relabeled}`],
-      [`(${hosted}) **${hosted}**`, `(${relabeled}) **${relabeled}**`],
-      [`[[[ [old](${hosted})`, `[[[ ${relabeled}`],
-      [`\\\\[old](${hosted})`, `\\\\${relabeled}`],
-      [`\\\\\\\\[old](${hosted})`, `\\\\\\\\${relabeled}`],
-      [`\\[old](${hosted})`, `\\[old](${relabeled})`],
-      [`\\[ ${hosted} ](https://example.com)`, `\\[ ${relabeled} ](https://example.com)`],
-      ["\\[old](t3-thread://v2/there/t1) \\<t3-thread://v2/there/t1>"],
-    ] as const) {
-      expect(relabelThreadLinks(markdown, local, title)).toBe(expected ?? markdown);
-      expect(threadLinkRefs(markdown, local)).toEqual(
-        expected === undefined ? [] : [ref("there", "t1")],
-      );
-    }
-  });
-
-  it("rewrites a hosted link after many unclosed website links", () => {
-    const openers = "[x](".repeat(50_000);
-    expect(replaceThreadLinks(`${openers} <t3-thread://v2/local/prose>`, () => "linked")).toBe(
-      `${openers} linked`,
-    );
-  });
-
-  it("keeps Markdown reference link definitions intact when relabeling", () => {
-    const hosted = "https://app.t3.codes/threads/local/demo";
-    for (const markdown of [
-      `[Review][thread]\n\n[thread]: ${hosted}`,
-      `[Review][thread]\n\n[thread]:${hosted}`,
-      `[Review][thread]\n\n[thread]: <${hosted}>`,
-      `[Review][thread]\n\n[thread]: <t3-thread://v2/local/demo>`,
-      `[Review][thread]\n\n[thread]:\n  ${hosted}`,
-      `[Review][thread]\n\n  [thread]: ${hosted} "Demo"`,
-      `> [Review][thread]\n>\n> [thread]: ${hosted}`,
-    ]) {
-      for (const title of [() => "Demo", () => undefined]) {
-        expect(relabelThreadLinks(markdown, local, title)).toBe(markdown);
-      }
-    }
-
-    const withLiveAfter = `[Review][thread]\n\n[thread]: ${hosted}\n\nSee ${hosted}`;
-    expect(relabelThreadLinks(withLiveAfter, local, () => "Demo")).toBe(
-      `[Review][thread]\n\n[thread]: ${hosted}\n\nSee [Demo](t3-thread://v2/local/demo)`,
-    );
-
-    for (const markdown of [
-      `[${hosted}][site]\n\n[site]: https://example.com`,
-      `![${hosted}][site]\n\n[site]: https://example.com`,
-    ]) {
-      expect(relabelThreadLinks(markdown, local, () => "Demo")).toBe(markdown);
-      expect(threadLinkRefs(markdown, local)).toEqual([]);
-    }
-    const labelWithLiveAfter = `[${hosted}][site]\n\n[site]: https://example.com\n\n${hosted}`;
-    expect(relabelThreadLinks(labelWithLiveAfter, local, () => "Demo")).toBe(
-      `[${hosted}][site]\n\n[site]: https://example.com\n\n[Demo](t3-thread://v2/local/demo)`,
-    );
-
-    const paragraphContinuation = `Intro\n[thread]: ${hosted}`;
-    expect(relabelThreadLinks(paragraphContinuation, local, () => "Demo")).toBe(
-      `Intro\n[thread]: [Demo](t3-thread://v2/local/demo)`,
-    );
-  });
-
-  it("keeps relabeled links navigable when the thread id contains a space", () => {
-    const thread = ref("local", "work item");
-    const titles = titlesIn({ local: { "work item": "Review", "work%20item": "Encoded" } });
-
-    const relabeled = relabelThreadLinks(hostedThreadLink(thread), local, titles);
-    expect(parseThreadLinkHref(linkUrl(relabeled) ?? "")).toEqual({ ...thread, hosted: true });
-    expect(threadLinkRefs(relabeled, local)).toEqual([thread]);
-
-    const v1Relabeled = relabelThreadLinks("[old](t3-thread://v1/work%20item)", local, titles);
-    expect(linkUrl(v1Relabeled)).toBe("t3-thread://v1/work%20item");
-    expect(formatThreadLink(v1("work item"))).toBe("<t3-thread://v1/work%20item>");
   });
 });

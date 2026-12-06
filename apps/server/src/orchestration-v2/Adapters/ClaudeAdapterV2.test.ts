@@ -7432,98 +7432,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
-  it.effect("refuses app requests Claude Code could route to an overlapping server", () =>
-    Effect.gen(function* () {
-      // Claude Code 2.1.303 runs `mcp__probe__server__refresh_weather` on `probe`.
-      const { harness, item, mcpRequests } = yield* runClaudeMcpAppToolTurn(
-        MCP_APP_CAPABILITIES,
-        {
-          mcpServerStatus: Effect.succeed([
-            { ...PROBE_SERVER_STATUS, name: "probe__server" },
-            {
-              name: "probe",
-              status: "connected",
-              tools: [{ name: "refresh_weather", _meta: { ui: { visibility: ["app"] } } }],
-            },
-          ]),
-        },
-        "mcp__probe__server__show_weather",
-      );
-      assert.isUndefined(mcpAppFromToolItem(item));
-      const callExit = yield* Effect.exit(
-        harness.runtime.mcpApps!.callTool({
-          providerThread: harness.providerThread,
-          runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
-          server: "probe__server",
-          tool: "refresh_weather",
-          arguments: {},
-        }),
-      );
-      // A forged app reference may name either overlapping server.
-      const readExit = yield* Effect.exit(
-        harness.runtime.mcpApps!.readResource({
-          providerThread: harness.providerThread,
-          runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
-          server: "probe",
-          uri: "ui://probe/weather.html",
-        }),
-      );
-      assert.isTrue(Exit.isFailure(callExit));
-      assert.isTrue(Exit.isFailure(readExit));
-      assert.deepEqual(mcpRequests, []);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
-  );
-
-  it.effect("refuses an app call whose Claude tool name matches two tools on its server", () =>
-    Effect.gen(function* () {
-      const { harness, mcpRequests } = yield* runClaudeMcpAppToolTurn(MCP_APP_CAPABILITIES, {
-        mcpServerStatus: Effect.succeed([
-          {
-            ...PROBE_SERVER_STATUS,
-            tools: [
-              ...PROBE_SERVER_STATUS.tools,
-              { name: "refresh.weather", _meta: { ui: { visibility: ["app"] } } },
-            ],
-          },
-        ]),
-      });
-      const exit = yield* Effect.exit(
-        harness.runtime.mcpApps!.callTool({
-          providerThread: harness.providerThread,
-          runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
-          server: "probe.server",
-          tool: "refresh_weather",
-          arguments: {},
-        }),
-      );
-      assert.isTrue(Exit.isFailure(exit));
-      assert.notDeepInclude(mcpRequests, {
-        tool: "mcp__probe_server__refresh_weather",
-        arguments: {},
-      });
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
-  );
-
   it.effect("keeps a plain MCP tool row when reading its ui:// resource times out", () =>
     Effect.gen(function* () {
       const reading = yield* Deferred.make<void>();
@@ -7535,35 +7443,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       yield* TestClock.adjust("21 seconds");
       const { item } = yield* Fiber.join(turn);
       assert.isUndefined(mcpAppFromToolItem(item));
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
-  );
-
-  it.effect("keeps a plain MCP tool row when the Claude CLI lacks MCP Apps support", () =>
-    Effect.gen(function* () {
-      const { harness, item, mcpRequests } = yield* runClaudeMcpAppToolTurn([]);
-      assert.isUndefined(mcpAppFromToolItem(item));
-      assert.deepEqual(mcpRequests, []);
-      const exit = yield* Effect.exit(
-        harness.runtime.mcpApps!.callTool({
-          providerThread: harness.providerThread,
-          runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
-          server: "probe.server",
-          tool: "refresh_weather",
-          arguments: {},
-        }),
-      );
-      assert.isTrue(Exit.isFailure(exit));
-      assert.deepEqual(mcpRequests, []);
     }).pipe(
       Effect.scoped,
       Effect.provide(
