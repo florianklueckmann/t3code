@@ -11,7 +11,6 @@ import {
   ArchiveIcon,
   FlaskConicalIcon,
   BotIcon,
-  PlugIcon,
   BotMessageSquareIcon,
   createLucideIcon,
   CalendarClockIcon,

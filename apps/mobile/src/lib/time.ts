@@ -1,4 +1,5 @@
 import { relativeTime as sharedRelativeTime } from "@t3tools/client-runtime/state/thread-list";
+import { msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../i18n/messages";
 

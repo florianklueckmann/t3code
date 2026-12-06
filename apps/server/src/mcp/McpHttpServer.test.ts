@@ -16,6 +16,7 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
+  DeviceOperationError,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -113,25 +114,6 @@ const layerTest = McpHttpServer.layerPreviewToolkit.pipe(
   Layer.provideMerge(PreviewAutomationBroker.layer),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-test-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
-const layerPullRequestsTest = McpHttpServer.layerPullRequestsToolkit.pipe(
-  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-  Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
-  Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
-  Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
-  Layer.provide(
-    Layer.mergeAll(
-      Layer.mock(ProjectService.ProjectService)({}),
-      Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-      Layer.mock(PullRequestService.PullRequestService)({}),
-      Layer.mock(GitManager.GitManager)({}),
-      Layer.mock(Orchestrator.OrchestratorV2)({}),
-      Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
-      ServerSettings.layerTest(),
-      NodeServices.layer,
-      NodeCrypto.layer,
-    ),
-  ),
 );
 
 const snapshotResult = {

@@ -48,6 +48,7 @@ import { layerCallerChangesAllowed, liveThreadShell } from "../../McpToolAccess.
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ProjectHandlers from "./handlers.ts";
 import { ProjectToolkit } from "./tools.ts";
+import * as Exit from "effect/Exit";
 
 const clientLaunchHarness = (input: {
   readonly runtimeModeCeiling: RuntimeMode;

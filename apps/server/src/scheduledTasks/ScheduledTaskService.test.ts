@@ -3,7 +3,7 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as NodeUtil from "node:util";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import {
   ProjectId,
   ProviderInstanceId,
@@ -35,6 +35,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as BotRoutineStore from "../bots/persistence/BotRoutineStore.ts";
+import * as Exit from "effect/Exit";
 
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 
@@ -1256,4 +1257,3 @@ it.effect.each([
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
-

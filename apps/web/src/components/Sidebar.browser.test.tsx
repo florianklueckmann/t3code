@@ -58,6 +58,7 @@ import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SidebarProvider } from "./ui/sidebar";
+import { createWorkspaceFocusController, workspaceAreaProps } from "../lib/workspaceFocus";
 
 vi.mock(import("../state/olderSettledShelf"), async (original) => {
   const actual = await original();

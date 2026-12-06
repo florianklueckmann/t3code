@@ -564,6 +564,7 @@ it.effect("a policy lock stops existing links from reading threads or probing pe
         Effect.provide(
           PeerForwarding.layer.pipe(
             Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+            Layer.provide(laptopBots),
           ),
         ),
       );

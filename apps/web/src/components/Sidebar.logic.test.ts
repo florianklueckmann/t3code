@@ -31,7 +31,6 @@ import {
   resolveOutOfScopeDot,
   resolveBotThreadMood,
   resolveSidebarFolderDot,
-  sidebarFolderExpansionKeys,
   withoutRemovedCheckout,
   filterSidebarV2VisibleThreads,
 } from "./Sidebar.logic";
@@ -122,30 +121,6 @@ describe("filterSidebarV2VisibleThreads", () => {
       filterSidebarV2VisibleThreads(threads, null, new Set()).map((thread) => thread.id),
     ).toEqual(["bot-work:bot-task:1", "thread-plain"]);
   });
-});
-
-describe("resolveWindowTitleThreadStatus & shouldRecedeThreadListRow", () => {
-  const runtime = {
-    status: "running" as const,
-    activeRunId: null,
-    providerInstanceId: ProviderInstanceId.make("codex"),
-    providerName: "Codex",
-    lastError: null,
-    updatedAt: "2026-03-09T10:00:00.000Z",
-  };
-
-  const idle = { hasPendingApprovals: false, hasPendingUserInput: false, runtime: null };
-});
-
-describe("resolveWorkingStartedAt", () => {
-  const runtime = {
-    status: "running" as const,
-    providerName: "Codex",
-    providerInstanceId: ProviderInstanceId.make("codex"),
-    activeRunId: RunId.make("turn-1"),
-    lastError: null,
-    updatedAt: "2026-03-09T10:02:00.000Z",
-  };
 });
 
 describe("resolveThreadStatusPill", () => {

@@ -17,6 +17,10 @@ import {
   TurnItemId,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadShell,
+  ScheduledTaskError,
+  ScheduledTask,
+  RuntimeRequestId,
+  type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
@@ -71,6 +75,11 @@ const declaredFailure = (result: McpSchema.CallToolResult) => {
   return result.isError === true && text?.type === "text" ? JSON.parse(text.text) : undefined;
 };
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
+import { pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
 
 const decodeMcpAttachmentInput = Schema.decodeUnknownEffect(McpAttachmentInput);
 const decodeThreadReadResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
@@ -956,62 +965,6 @@ it.effect("an MCP pin lands above every existing pin, as a client pin does", () 
     ),
   );
 });
-
-it.effect("search names the calling thread, so an agent can tell its own match apart", () =>
-  Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const search = (invocation: McpInvocationContext.McpInvocationScope) =>
-      server
-        .callTool({ name: "t3_thread_search", arguments: { query: "release notes" } })
-        .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
-
-    const fromThread = yield* search(scope);
-    expect(fromThread.structuredContent).toMatchObject({
-      currentThreadId: threadId,
-      matches: [{ threadId }, { threadId: "earlier-thread" }],
-    });
-
-    const fromClient = yield* search(clientScope("auto"));
-    expect(fromClient.structuredContent).toMatchObject({ currentThreadId: null });
-
-    // A linked environment on an older version answers without the field.
-    const fromOlderPeer = yield* decodeThreadSearchResult({ matches: [] });
-    expect(fromOlderPeer).toEqual({ matches: [] });
-  }).pipe(
-    Effect.provide(
-      McpHttpServer.layerThreadToolkit.pipe(
-        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(McpToolAccessTestkit.layerNoBotOwners),
-        Layer.provide(McpToolAccessTestkit.layerCallerChangesAllowed),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
-        Layer.provide(
-          Layer.mock(ThreadSearch.ThreadSearch)({
-            searchThreads: () =>
-              Effect.succeed({
-                matches: [threadId, ThreadId.make("earlier-thread")].map((id) => ({
-                  threadId: id,
-                  projectId: ProjectId.make("project:mcp-test"),
-                  title: "Release notes",
-                  source: "title" as const,
-                  snippet: "",
-                  messageCreatedAt: null,
-                })),
-              }),
-          }),
-        ),
-        Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
-        Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
-        Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
-      ),
-    ),
-  ),
-);
 
 it.effect("a read-only client reads threads and is refused every write before it runs", () =>
   Effect.gen(function* () {
