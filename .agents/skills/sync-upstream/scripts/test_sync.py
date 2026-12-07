@@ -1,6 +1,21 @@
+import os
+import subprocess
+import tempfile
 import unittest
 
-from sync import assign_chunks, merge_catalogs, merged_order, parse_catalog, test_blocks, title_findings
+from sync import (
+    Refusal,
+    assign_chunks,
+    fold,
+    fork_layout,
+    git,
+    merge_catalogs,
+    merged_order,
+    parse_catalog,
+    test_blocks,
+    title_findings,
+    tree_of,
+)
 
 BASE = """{
   "a": "A",
@@ -21,6 +36,43 @@ class AssignChunksTest(unittest.TestCase):
         self.assertEqual(groups[6], ["apps/server/src/ws.ts"])
         self.assertEqual(groups[1], ["README.md"])
         self.assertEqual(len(new_paths), 3)
+
+
+class FoldTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(scratch.name)
+        subprocess.run(["git", "init", "--quiet"], check=True)
+        for key, value in [("user.name", "Sync"), ("user.email", "sync@example.com"), ("commit.gpgsign", "false")]:
+            git("config", key, value)
+
+    def commit(self, subject, path, text):
+        with open(path, "w", encoding="utf-8") as file:
+            file.write(text)
+        git("add", path)
+        git("commit", "--quiet", "-m", subject)
+        return git("rev-parse", "HEAD")
+
+    def fork(self):
+        base = self.commit("upstream", "config.ts", "name\n")
+        for chunk in range(1, 11):
+            self.commit(f"feat(fork): {chunk}/10 area", f"chunk{chunk}.ts", f"{chunk}\n")
+        self.commit("feat(fork): F3 Code branding", "config.ts", "brand\n")
+        return base
+
+    def test_a_later_change_to_branding_lines_folds_after_moving_it_into_branding(self):
+        base = self.fork()
+        self.commit("chore: format", "config.ts", "brand formatted\n")
+        with self.assertRaisesRegex(Refusal, "start --from-head"):
+            fold(base, "HEAD", *fork_layout(base, "HEAD"))
+
+        self.commit("chore(fork): take the formatting out of the chunks", "config.ts", "brand\n")
+        head = self.commit("chore(fork): F3 Code formatting", "config.ts", "brand formatted\n")
+        folded = fold(base, head, *fork_layout(base, head))
+        self.assertEqual(tree_of(folded), tree_of(head))
+        self.assertEqual(git("show", f"{folded}^:config.ts"), "name")
 
 
 def tests(*bodies):

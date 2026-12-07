@@ -43,6 +43,12 @@ python3 "$S" status     # recorded state and timings
 `start` and `continue` exit 3 when the rebase stops on conflicts. Resolve,
 `git add`, run `continue`, and repeat until the rebase finishes. `start
 --onto <sha>` syncs onto an upstream commit other than `upstream/main`.
+`start --from-head` folds this worktree's HEAD, `origin/t3bot` plus local
+commits on top, instead of `origin/t3bot`. `push` still leases against
+`origin/t3bot`, and the backup tag points there.
+
+If git dies in the middle of a pick, for example on a stale lock, the stop
+names the pick. Resolve and stage, `git commit -C <pick>`, then `continue`.
 
 ## Resolving conflicts
 
@@ -107,8 +113,18 @@ It names the reason. Fix that and run the step again; never work around it.
 - Main checkout, `t3bot` checked out, dirty tree, or a rebase in progress:
   use the clean sync worktree, or finish with `continue` or
   `git rebase --abort` first. A new `start` replaces the old sync state.
-- `t3bot` does not have the chunk and branding layout, or reverting the
-  branding commit for the fold conflicts: the fork's shape needs a decision.
-  Stop and ask the user.
+- `t3bot` does not have the chunk and branding layout: the fork's shape needs
+  a decision. Stop and ask the user.
+- Reverting the branding commit for the fold conflicts: a later commit
+  without `F3 Code` in its subject changed lines the branding commit wrote.
+  Read that commit's change to the named files (`git log -p <branding>.. --
+  <file>`). If it only edits branding lines (format, wording, a value), it
+  belongs to the branding commit. Move it with two commits on top of
+  `origin/t3bot` in the sync worktree (`git checkout --detach origin/t3bot`):
+  `chore(fork): take <change> out of the chunks` restores the branding
+  commit's version of those lines, then `chore(fork): F3 Code <change>`
+  applies it again. Run `start --from-head`; the fold puts the pair where it
+  belongs and leaves the tree unchanged. Ask the user only if the change mixes
+  branding with fork behavior in the same lines.
 - `push` refuses without a `verify` pass on HEAD. A rejected lease means
   `t3bot` moved since `start`: run `start` again, which folds the new commits.

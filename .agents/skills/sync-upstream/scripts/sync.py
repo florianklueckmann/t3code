@@ -129,7 +129,8 @@ def revert_tree(commit, tree):
         files = "\n  ".join(output[1:])
         raise Refusal(
             f"Reverting branding commit {commit[:10]} for the fold conflicts in:\n  {files}\n"
-            "A later commit changed the same lines. Decide by hand which commit the change belongs to."
+            "A later commit changed the same lines. Move the change to the commit it belongs to with\n"
+            "two commits on top in this worktree, then run start --from-head (SKILL.md, fold conflicts)."
         )
     if result.returncode != 0:
         raise Refusal(f"git merge-tree failed:\n{result.stderr.strip()}")
@@ -189,8 +190,8 @@ def fold(base, old, chunks, branding, unfolded):
         raise Refusal("The rebuilt chunks do not match the fork without branding.")
     head = commit_like(target, head, branding[0])
     if tree_of(head) != target:
-        raise Refusal(f"The folded branch's tree differs from {FORK}.")
-    print(f"  tree identical to {FORK}: {target}")
+        raise Refusal(f"The folded branch's tree differs from the fork head {old[:10]}.")
+    print(f"  tree identical to the fork head {old[:10]}: {target}")
     return head
 
 
@@ -425,11 +426,26 @@ def report_stop(state):
     save_state(state)
     remaining = set(lines(git("rerere", "remaining")))
     subject = git_result("log", "-1", "--format=%h %s", "REBASE_HEAD").stdout.strip()
+    # git can die mid-pick (a stale lock) before it records REBASE_HEAD; continue then
+    # refuses the staged resolution, so that pick has to be committed by hand.
+    pick = None
+    if not subject:
+        done = git("rev-parse", "--path-format=absolute", "--git-path", "rebase-merge/done")
+        with open(done, encoding="utf-8") as file:
+            pick = lines(file.read())[-1].split()[1][:10]
+        subject = git("log", "-1", "--format=%h %s", pick)
     print(f"\nConflicts while applying {subject}:")
     for path in unmerged:
         note = "" if path in remaining else "  (rerere reused a resolution: compare before staging)"
         print(f"  {path}{note}")
-    print("\nResolve them, stage them with git add, then run: sync.py continue")
+    if pick:
+        print(
+            "\ngit stopped without recording the pick (see its output above)."
+            f"\nResolve and stage the changes, commit them with: git commit -C {pick}"
+            "\nthen run: sync.py continue"
+        )
+    else:
+        print("\nResolve them, stage them with git add, then run: sync.py continue")
     return CONFLICT_EXIT
 
 
@@ -459,7 +475,13 @@ def start(args):
     state = {"timings": [["fetch", round(time.monotonic() - started, 1)]]}
     configure_merge_tools()
 
-    old = git("rev-parse", FORK)
+    lease = git("rev-parse", FORK)
+    old = lease
+    if args.from_head:
+        old = git("rev-parse", "HEAD")
+        if not is_ancestor(lease, old):
+            raise Refusal(f"HEAD is not {FORK} plus commits on top. Rebase them onto {FORK} first.")
+        print(f"Folding HEAD: {FORK} plus {git('rev-list', '--count', f'{lease}..{old}')} local commits.")
     base = git("merge-base", old, UPSTREAM)
     target = git("rev-parse", f"{args.onto or UPSTREAM}^{{commit}}")
     if not is_ancestor(base, target):
@@ -475,6 +497,7 @@ def start(args):
         worktree=git("rev-parse", "--show-toplevel"),
         started_at=datetime.datetime.now().isoformat(timespec="seconds"),
         old=old,
+        lease=lease,
         base=base,
         target=target,
         conflicted=[],
@@ -482,8 +505,8 @@ def start(args):
         verified=None,
         pushed=False,
     )
-    state["tag"] = backup_tag(old)
-    print(f"Backup tag {state['tag']} -> {old[:10]} (local; push publishes it)")
+    state["tag"] = backup_tag(lease)
+    print(f"Backup tag {state['tag']} -> {lease[:10]} (local; push publishes it)")
 
     if unfolded:
         print(f"Folding {len(unfolded)} commits:")
@@ -718,12 +741,13 @@ def push(_args):
     head = require_rebased_head(state)
     if state["verified"] != head:
         raise Refusal("verify has not passed on the current HEAD. Run sync.py verify first.")
-    git("push", "origin", f"{state['old']}:refs/tags/{state['tag']}")
+    lease = state.get("lease", state["old"])
+    git("push", "origin", f"{lease}:refs/tags/{state['tag']}")
     print(f"Pushed backup tag {state['tag']}")
-    git("push", f"--force-with-lease=refs/heads/t3bot:{state['old']}", "origin", f"{head}:refs/heads/t3bot")
+    git("push", f"--force-with-lease=refs/heads/t3bot:{lease}", "origin", f"{head}:refs/heads/t3bot")
     state["pushed"] = True
     save_state(state)
-    print(f"Replaced t3bot: {state['old'][:10]} -> {head[:10]}")
+    print(f"Replaced t3bot: {lease[:10]} -> {head[:10]}")
     stale = stale_branches()
     print("Local branches on an old t3bot:" if stale else "No local branch is on an old t3bot.")
     for name, tag in stale.items():
@@ -748,7 +772,7 @@ def status(_args):
         return 0
     with open(state_path(), encoding="utf-8") as file:
         state = json.load(file)
-    for key in ("worktree", "started_at", "old", "base", "target", "folded", "tag", "verified", "pushed"):
+    for key in ("worktree", "started_at", "old", "lease", "base", "target", "folded", "tag", "verified", "pushed"):
         print(f"{key:>10}: {state.get(key)}")
     print(f"{'conflicted':>10}: {len(state['conflicted'])} files")
     for path in state["conflicted"]:
@@ -764,6 +788,11 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     start_parser = commands.add_parser("start", help="fetch, back up, fold and rebase onto upstream")
     start_parser.add_argument("--onto", help=f"upstream commit to rebase onto (default {UPSTREAM})")
+    start_parser.add_argument(
+        "--from-head",
+        action="store_true",
+        help=f"fold HEAD ({FORK} plus local commits on top) instead of {FORK}",
+    )
     start_parser.set_defaults(run=start)
     check_parser = commands.add_parser("check", help="test titles and fast checks for the conflicted files")
     check_parser.add_argument(
