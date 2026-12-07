@@ -5,8 +5,6 @@ import type { Nodes } from "mdast";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import type { M } from "gt-i18n";
-import remarkParse from "remark-parse";
-import { unified } from "unified";
 
 import {
   formatThreadLink,

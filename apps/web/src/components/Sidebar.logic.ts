@@ -9,6 +9,7 @@ import {
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import {
   filterVisibleThreadListThreads,
+  resolveProjectFolderDot as resolveSidebarFolderDot,
   type ThreadListSection,
   type VisibleThreadListThread,
 } from "@t3tools/client-runtime/state/thread-list";
@@ -913,7 +914,7 @@ export function resolveWindowTitleThreadStatus(
   }
 }
 
-export { resolveProjectFolderDot as resolveSidebarFolderDot } from "@t3tools/client-runtime/state/thread-list";
+export { resolveSidebarFolderDot };
 
 /** A Bot's face for one of its conversations. A usage limit shares the attention dot, but
  * nothing there is for the user to answer, so the Bot keeps its idle face. */

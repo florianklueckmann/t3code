@@ -345,6 +345,7 @@ it("keeps list layout, resolvers, and unaffected rows stable across 12 hosts bec
       snoozedShelfExpanded: false,
       settledShelfExpanded: false,
       selectedThreadKey: null,
+      botFocus: null,
     });
     useLayoutEffect(() => {
       seen.push({ list, snoozePresets, providerResolver, firstProvider });
@@ -550,6 +551,7 @@ it("computes per-row reorderSupported accurately across single pinned, active, s
       snoozedShelfExpanded: true,
       settledShelfExpanded: true,
       selectedThreadKey: null,
+      botFocus: null,
     });
     useLayoutEffect(() => {
       latest = result;
