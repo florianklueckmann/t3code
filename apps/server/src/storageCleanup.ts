@@ -850,7 +850,8 @@ const make = Effect.gen(function* () {
   // A worktree can outlive its project moving to another clone. Git removes a
   // worktree through the repository that registered it, not through the
   // project's current checkout, so resolve the owning repository first.
-  const { localChangesReason, submoduleRemoval } = yield* makeWorktreeRemovalChecks;
+  const { localChangesReason, nestedGitlinksOnly, submoduleRemoval } =
+    yield* makeWorktreeRemovalChecks;
 
   const worktreeRepository = Effect.fn("StorageCleanup.worktreeRepository")(function* (
     worktreePath: string,

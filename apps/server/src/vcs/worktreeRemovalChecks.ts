@@ -165,6 +165,8 @@ export const makeWorktreeRemovalChecks = Effect.gen(function* () {
   const localChangesReason = Effect.fn("WorktreeRemovalChecks.localChangesReason")(function* (
     cwd: string,
     rules: KeepRules,
+    /** Paths of checkouts inspected on their own; a gitlink there may differ only on disk. */
+    nestedCheckouts: ReadonlySet<string> = new Set(),
   ) {
     const status = yield* git.execute({
       operation: "WorktreeRemovalChecks.localChanges",
@@ -185,8 +187,10 @@ export const makeWorktreeRemovalChecks = Effect.gen(function* () {
     const records = status.stdout.split("\0").filter(Boolean);
     let count = 0;
     for (let i = 0; i < records.length; i++) {
+      const record = records[i]!;
+      if (record[0] === " " && nestedCheckouts.has(record.slice(3))) continue;
       count++;
-      if (/^[RC]|^.[RC]/.test(records[i]!)) i++;
+      if (/^[RC]|^.[RC]/.test(record)) i++;
     }
     if (count > 0) return `has uncommitted changes (${count} ${count === 1 ? "file" : "files"})`;
     const hidden = yield* hiddenTrackedChange(cwd);
@@ -204,6 +208,30 @@ export const makeWorktreeRemovalChecks = Effect.gen(function* () {
       .split("\0")
       .find((entry) => entry !== "" && !/(^|\/)node_modules\/$/.test(entry));
     return file === undefined ? null : `has ignored files (${file})`;
+  });
+
+  // Git removes a worktree whose nested checkout's gitlink is gone only with force. Force only
+  // then: status cannot see files inside any other gitlink directory.
+  const nestedGitlinksOnly = Effect.fn("WorktreeRemovalChecks.nestedGitlinksOnly")(function* (
+    cwd: string,
+    nestedCheckouts: ReadonlySet<string>,
+  ) {
+    if (nestedCheckouts.size === 0) return false;
+    const index = yield* git.execute({
+      operation: "WorktreeRemovalChecks.nestedGitlinks",
+      cwd,
+      args: ["ls-files", "--stage", "-z"],
+      maxOutputBytes: 16 * 1024 * 1024,
+    });
+    if (index.stdoutTruncated) return false;
+    let nested = false;
+    for (const entry of index.stdout.split("\0")) {
+      if (!entry.startsWith("160000 ")) continue;
+      const file = entry.slice(entry.indexOf("\t") + 1);
+      if (nestedCheckouts.has(file)) nested = true;
+      else if (yield* fs.exists(path.join(cwd, file))) return false;
+    }
+    return nested;
   });
 
   const submoduleRemoval = Effect.fn("WorktreeRemovalChecks.submoduleRemoval")(
@@ -324,5 +352,5 @@ export const makeWorktreeRemovalChecks = Effect.gen(function* () {
     Effect.orElseSucceed(() => ({ force: false, reason: "submodules could not be inspected" })),
   );
 
-  return { localChangesReason, submoduleRemoval };
+  return { localChangesReason, nestedGitlinksOnly, submoduleRemoval };
 });
