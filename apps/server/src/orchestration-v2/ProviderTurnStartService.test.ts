@@ -3518,7 +3518,7 @@ effectIt.effect.each([
       );
       expect(
         harness.prepareProviderHandoff.mock.calls.map(([handoff]) =>
-          handoff.items.map((item) => item.type),
+          handoff.items.map((item) => ("skipped" in item ? "skipped" : item.type)),
         ),
       ).toEqual(nativeId === "replacement-native" ? [["user_message", "assistant_message"]] : []);
       expect(projection.turnItems.filter((item) => item.type === "system_notice")).toMatchObject(

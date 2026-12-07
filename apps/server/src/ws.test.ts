@@ -1727,6 +1727,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
 );
 
 const layerConfigSources = Layer.mergeAll(
+  Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
   Keybindings.layer,
   AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
   WorkspacePreviewRevisions.layer,
@@ -5150,6 +5151,7 @@ const makeOmittableShellWireCaller = Effect.fn("test.makeOmittableShellWireCalle
 
 const layerOmittableShellTest = Layer.mergeAll(
   EventSink.layer.pipe(Layer.provideMerge(Layer.fresh(omittableShellStores))),
+  Layer.mock(BotHomeFolders.BotHomeFolders)({ root: "/bots" }),
   Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
   Layer.mock(ServerBrowser.ServerBrowser)({}),
 );
