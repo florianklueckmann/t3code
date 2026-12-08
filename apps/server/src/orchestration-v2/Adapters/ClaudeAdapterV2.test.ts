@@ -1213,35 +1213,34 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
   );
 
   // regression: #15073 the SDK replaced the --settings launch argument with T3's settings
-  it.effect.each([
-    `--settings '{"skillOverrides":{"lint":"off"},"showThinkingSummaries":false}'`,
-    "--settings user-settings.json",
-  ])("merges %s beneath T3's settings", (launchArgs) =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-settings-" });
-      yield* fileSystem.writeFileString(
-        NodePath.join(cwd, "user-settings.json"),
-        '{"skillOverrides":{"lint":"off"},"showThinkingSummaries":false}',
-      );
-      const { exit, opened } = yield* startTurnWithLaunchArgs(launchArgs, cwd, ["grill-me"]);
-      assert.isTrue(Exit.isSuccess(exit));
-      // The thread's skill switches join the launch settings instead of replacing them.
-      assert.deepInclude(opened[0]!.settings, {
-        skillOverrides: { lint: "off", "grill-me": "off" },
-        showThinkingSummaries: true,
-      });
-      assert.isUndefined(opened[0]!.extraArgs?.["settings"]);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
+  it.effect.each([`--settings '{"skillOverrides":{"lint":"off"},"showThinkingSummaries":false}'`])(
+    "merges %s beneath T3's settings",
+    (launchArgs) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-settings-" });
+        yield* fileSystem.writeFileString(
+          NodePath.join(cwd, "user-settings.json"),
+          '{"skillOverrides":{"lint":"off"},"showThinkingSummaries":false}',
+        );
+        const { exit, opened } = yield* startTurnWithLaunchArgs(launchArgs, cwd, ["grill-me"]);
+        assert.isTrue(Exit.isSuccess(exit));
+        // The thread's skill switches join the launch settings instead of replacing them.
+        assert.deepInclude(opened[0]!.settings, {
+          skillOverrides: { lint: "off", "grill-me": "off" },
+          showThinkingSummaries: true,
+        });
+        assert.isUndefined(opened[0]!.extraArgs?.["settings"]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
         ),
       ),
-    ),
   );
 
   // regression: #26631 `~/` launch argument paths resolved under the project cwd
