@@ -522,16 +522,18 @@ def vp(state, step, *args):
 
 
 def sibling_tests(files):
+    """Tests beside each file, matched by name without case, so a measured JSON value such as
+    agentContextBudget.json finds AgentContextBudget.test.ts."""
     tests = {path for path in files if TEST.search(path) and os.path.exists(path)}
     for path in files:
-        if not CODE.search(path) or TEST.search(path):
+        if not (CODE.search(path) or path.endswith(".json")) or TEST.search(path):
             continue
         directory, name = os.path.split(path)
-        prefix = CODE.sub("", name) + "."
+        prefix = os.path.splitext(name)[0].lower() + "."
         if not os.path.isdir(directory or "."):
             continue
         for entry in os.listdir(directory or "."):
-            if entry.startswith(prefix) and TEST.search(entry):
+            if entry.lower().startswith(prefix) and TEST.search(entry):
                 tests.add(os.path.join(directory, entry))
     return sorted(tests)
 
@@ -722,8 +724,22 @@ def push(_args):
     state["pushed"] = True
     save_state(state)
     print(f"Replaced t3bot: {state['old'][:10]} -> {head[:10]}")
-    print(f"Rebase an open branch with: git rebase --onto {FORK} {state['tag']} <branch>")
+    stale = stale_branches()
+    print("Local branches on an old t3bot:" if stale else "No local branch is on an old t3bot.")
+    for name, tag in stale.items():
+        print(f"  git rebase --onto {FORK} {tag} {name}")
     return 0
+
+
+def stale_branches():
+    """{branch: newest backup tag it builds on} for local branches with own commits on an old t3bot."""
+    stale = {}
+    for tag in lines(git("tag", "--list", f"{TAG_PREFIX}*", "--sort=-creatordate")):
+        for name in lines(git("for-each-ref", "--format=%(refname:short)", "--contains", tag, "refs/heads")):
+            if name in stale or name == "t3bot" or is_ancestor(name, tag) or is_ancestor(FORK, name):
+                continue
+            stale[name] = tag
+    return stale
 
 
 def status(_args):

@@ -54,13 +54,16 @@ python3 "$S" status     # recorded state and timings
   sure the reused resolution still fits.
 - Translation catalogs merge per key on their own. A conflict left in one means
   both sides changed the same key: keep the fork's translation.
+- Measured values such as `apps/server/src/provider/agentContextBudget.json`
+  have no right side to keep: add upstream's change in the value to the fork's
+  value. `check` runs the test that measures it.
 - Fixes after the rebase are normal commits on top. The next sync folds them.
 
 ## Checks and failures
 
 `check` runs the test title check, `vp i`, `vp run i18n:check`, the typecheck
 of the packages the conflicted files belong to (and their dependents), and the
-tests beside those files. `verify` runs the title check and the broad
+tests beside those files, matched by name without case. `verify` runs the title check and the broad
 `vp run check:changed` once and records the commit it passed on. `push`
 accepts only that exact commit.
 
@@ -92,7 +95,9 @@ Builds are not part of the sync. Build only when an install is wanted.
 ## After the push
 
 - Main checkout on `t3bot`: `git fetch origin && git reset --keep origin/t3bot`.
-- Open feature branch: `git rebase --onto origin/t3bot <backup-tag> <branch>`.
+- Open feature branches: `push` prints the `git rebase --onto` command for
+  every local branch with own commits on an old `t3bot`, with the backup tag it
+  builds on.
 - Keep the sync worktree for the next sync.
 
 ## When the script refuses
