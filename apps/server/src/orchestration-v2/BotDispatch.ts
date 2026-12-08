@@ -2,9 +2,11 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2InternalCommand,
+  type OrchestrationV2Run,
   type OrchestrationV2RunRestriction,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadProjection,
+  type RunId,
   isBotMaintenanceCompaction,
   isProviderNativeSubagentThread,
   mayBeBotHomeThreadId,
@@ -21,11 +23,15 @@ import {
 } from "../bots/homeReturn.ts";
 import { isActiveRun } from "./CommandPolicy.ts";
 import { EventSinkV2 } from "./EventSink.ts";
-import { OrchestratorProjectionError } from "./Orchestrator.ts";
+import { OrchestratorDispatchError, OrchestratorProjectionError } from "./Orchestrator.ts";
 import type { OrchestratorDispatchTools } from "./OrchestratorFork.ts";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 
-type MessageDispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> & {
+/** `message.dispatch` as the Orchestrator handles it, with the restriction a Bot's restricted run carries. */
+export type MessageDispatch = Extract<
+  OrchestrationV2Command,
+  { readonly type: "message.dispatch" }
+> & {
   readonly restriction?: OrchestrationV2RunRestriction;
 };
 
@@ -78,6 +84,80 @@ export const restrictedRunMessage = (
   dispatchMode: { type: "start_immediately" },
   restriction: command.restriction,
 });
+
+type CommandRef = Pick<OrchestrationV2ServerCommand, "commandId" | "type">;
+
+const refuse = (command: CommandRef, cause: string) =>
+  Effect.fail(
+    new OrchestratorDispatchError({
+      commandId: command.commandId,
+      commandType: command.type,
+      cause,
+    }),
+  );
+
+const isRestrictedRun = (runs: ReadonlyArray<OrchestrationV2Run>, runId: RunId | undefined) =>
+  runId !== undefined && runs.find((run) => run.id === runId)?.restriction !== undefined;
+
+/** A steer or edit never joins a Bot maintenance run. */
+export const refuseRestrictedTarget = (
+  command: CommandRef,
+  target: Pick<OrchestrationV2Run, "restriction"> | undefined,
+) =>
+  target?.restriction === undefined
+    ? Effect.void
+    : refuse(command, "Wait for the Bot's maintenance turn to finish; your message stays queued.");
+
+/** A manual continuation would replay a restricted prompt as an ordinary run. */
+export const refuseRestrictedRunResume = (
+  command: MessageDispatch,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+) =>
+  isRestrictedRun(runs, command.manualContinuationOfRunId)
+    ? refuse(command, "A Bot maintenance run cannot be resumed. Send a new message instead.")
+    : Effect.void;
+
+/**
+ * An automatic continuation of a restricted run is accepted without work, like a stale automatic
+ * continuation, so it is not retried.
+ */
+export const continuesRestrictedRun = (
+  command: MessageDispatch,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+) =>
+  isRestrictedRun(runs, command.restartContinuationOfRunId) ||
+  isRestrictedRun(runs, command.usageLimitContinuationOfRunId);
+
+/** Maintenance leaves a settled or snoozed Home as the user left it. */
+export const isMaintenanceMessage = (command: MessageDispatch) =>
+  command.restriction !== undefined ||
+  isBotMaintenanceCompaction({ ...command, id: command.messageId, role: "user" });
+
+/** Input never joins a restricted run; it waits and starts as an ordinary run. */
+export const queueInsteadOfRestrictedRun = <
+  Mode extends { readonly type: string; readonly targetRunId?: RunId },
+>(
+  mode: Mode,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): Mode | { readonly type: "queue_after_active" } =>
+  (mode.type === "steer_active" || mode.type === "restart_active") &&
+  isRestrictedRun(runs, mode.targetRunId)
+    ? { type: "queue_after_active" }
+    : mode;
+
+export const refuseQueuedRestrictedRun = (command: MessageDispatch) =>
+  command.restriction === undefined
+    ? Effect.void
+    : refuse(command, "A restricted run starts only on an idle thread.");
+
+/** A restricted run only reuses the Home's existing provider conversation. */
+export const refuseRestrictedRunWithoutConversation = (
+  command: MessageDispatch,
+  reusesConversation: boolean,
+) =>
+  command.restriction === undefined || reusesConversation
+    ? Effect.void
+    : refuse(command, "A restricted run needs the Home's existing provider conversation.");
 
 export const make = Effect.fn("BotDispatch.make")(function* ({
   emit,
@@ -217,5 +297,26 @@ export const make = Effect.fn("BotDispatch.make")(function* ({
     return botAdmission === "dispose" ? ("dispose" as const) : ("dispatch" as const);
   });
 
-  return { dispatchThreadBotStamp, botDispatchAdmission };
+  /** A Bot task archives its work thread only while the run it delivered is still the latest. */
+  // Untraced: it runs inside the archive's dispatch span, like the check it was inline.
+  const refuseArchiveAfterNewerRun = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.archive" }>,
+  ) {
+    if (command.ifLatestRunId === undefined) return;
+    const { runs } = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs"])
+      .pipe(mapDispatchError(command));
+    const latest = runs.reduce<OrchestrationV2Run | undefined>(
+      (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
+      undefined,
+    );
+    if (latest?.id !== command.ifLatestRunId) {
+      return yield* refuse(
+        command,
+        `Thread ${command.threadId} has a newer run than ${command.ifLatestRunId}.`,
+      );
+    }
+  });
+
+  return { dispatchThreadBotStamp, botDispatchAdmission, refuseArchiveAfterNewerRun };
 });
