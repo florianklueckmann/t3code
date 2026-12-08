@@ -13,13 +13,20 @@ only for conflicts and failing checks.
 
 ## Run order
 
-Work in a dedicated worktree, never in the main checkout:
+Work in the fixed sync worktree, never in the main checkout. Every sync reuses
+it, so `vp i` only refreshes `node_modules` instead of installing from scratch:
 
 ```sh
-git worktree add --detach ../t3code-worktrees/sync-<YYYYMMDD> origin/t3bot
-cd ../t3code-worktrees/sync-<YYYYMMDD>
+git worktree add --detach ../t3code-worktrees/sync origin/t3bot   # first sync only
+cd ../t3code-worktrees/sync
+python3 "$(git rev-parse --path-format=absolute --git-common-dir)/sync-upstream/sync.py" status
+git checkout --detach origin/t3bot
 python3 .agents/skills/sync-upstream/scripts/sync.py start
 ```
+
+If `status` shows `pushed: False`, the last sync stopped before its push and
+its work is still in this worktree. Do not check out over it: finish it, or ask
+the user before starting a new one.
 
 `start` copies the script to the git common dir. The rebase swaps the
 worktree's own copy, so run every later step through that copy:
@@ -86,14 +93,14 @@ Builds are not part of the sync. Build only when an install is wanted.
 
 - Main checkout on `t3bot`: `git fetch origin && git reset --keep origin/t3bot`.
 - Open feature branch: `git rebase --onto origin/t3bot <backup-tag> <branch>`.
-- Remove the sync worktree.
+- Keep the sync worktree for the next sync.
 
 ## When the script refuses
 
 It names the reason. Fix that and run the step again; never work around it.
 
 - Main checkout, `t3bot` checked out, dirty tree, or a rebase in progress:
-  use a clean dedicated worktree, or finish with `continue` or
+  use the clean sync worktree, or finish with `continue` or
   `git rebase --abort` first. A new `start` replaces the old sync state.
 - `t3bot` does not have the chunk and branding layout, or reverting the
   branding commit for the fold conflicts: the fork's shape needs a decision.
