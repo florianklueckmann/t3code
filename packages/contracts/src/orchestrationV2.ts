@@ -80,6 +80,8 @@ import {
   OrchestrationV2MessageSteerAcceptCommand,
   OrchestrationV2RestrictedRunStartCommand,
   OrchestrationV2RunRestriction,
+  type MessageSenderNames,
+  quotedSenderThread,
 } from "./orchestrationV2Fork.ts";
 import {
   ThreadLinkedPullRequest,
@@ -743,18 +745,6 @@ export function isCompactionCommandMessage(message: CompactionMessageFields): bo
 
 const LEADING_COMMAND = /^\s*(?:\/|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z])/u;
 
-/** Names of the thread whose agent sent a message, looked up when its turn starts or steers. */
-export interface MessageSenderNames {
-  readonly threadTitle?: string | undefined;
-  /** The Bot whose Home or work thread it is. */
-  readonly botName?: string | undefined;
-}
-
-const quotedThread = (threadId: ThreadId, title: string | undefined) =>
-  title === undefined
-    ? `T3 thread ${JSON.stringify(threadId)}`
-    : `T3 thread ${JSON.stringify(title)} (threadId ${JSON.stringify(threadId)})`;
-
 /**
  * Who sent a message, in a line the model reads before its text, or the text unchanged when a
  * person typed it. Providers parse slash commands and skill mentions such as `$deploy` from the
@@ -771,21 +761,20 @@ export function withMessageSenderNote(
   text: string,
   names: MessageSenderNames = {},
 ): string {
-  if (LEADING_COMMAND.test(text)) return text;
   const agent = message.createdBy === "agent";
   const note =
     agent && message.linkedSender !== undefined
-      ? `[T3 Code: the agent in ${quotedThread(message.linkedSender.threadId, message.linkedSender.title)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user.]`
+      ? `[T3 Code: the agent in ${quotedSenderThread(message.linkedSender.threadId, message.linkedSender.title)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user.]`
       : agent && message.senderThreadId !== undefined
         ? names.botName === undefined
-          ? `[T3 Code: the agent in ${quotedThread(message.senderThreadId, names.threadTitle)} sent this message, not the user.]`
-          : `[T3 Code: the Bot ${JSON.stringify(names.botName)}, from its ${quotedThread(message.senderThreadId, names.threadTitle)}, sent this message, not the user.]`
+          ? `[T3 Code: the agent in ${quotedSenderThread(message.senderThreadId, names.threadTitle)} sent this message, not the user.]`
+          : `[T3 Code: the Bot ${JSON.stringify(names.botName)}, from its ${quotedSenderThread(message.senderThreadId, names.threadTitle)}, sent this message, not the user.]`
         : message.scheduledTaskId !== undefined
           ? `[T3 Code: scheduled task ${JSON.stringify(message.scheduledTaskId)} sent this prompt, not the user typing in this chat.]`
           : agent && message.creationSource === "mcp"
             ? "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
             : undefined;
-  if (note === undefined) return text;
+  if (note === undefined || LEADING_COMMAND.test(text)) return text;
   return text === "" ? note : `${note}\n\n${text}`;
 }
 
