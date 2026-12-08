@@ -5,6 +5,7 @@ import {
   type BotFocus,
   botConversationForThread,
   botFocusBlocksFirst,
+  botFocusThreadsFirst,
   focusedFirst,
   isBotFocusHomeProject,
 } from "@t3tools/client-runtime/bots";
@@ -25,6 +26,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { adjacentGroupMembers } from "@t3tools/client-runtime/state/thread-groups";
 import { sortInboxThreadsByReturn } from "@t3tools/client-runtime/state/thread-inbox";
 import { sortActiveThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
@@ -46,7 +48,7 @@ import { m } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { buildProjectAreaMenu } from "../../projectAreas";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
-import { useServerConfigs } from "../../state/entities";
+import { readEnvironmentThreadGroupsEnabled, useServerConfigs } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
@@ -56,7 +58,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { useBotOwnHomeFolderGroups } from "./BotOwnHomeFolders";
 import { completeSidebarRouteReveal, type SidebarRouteReveal } from "./routeReveal";
 
-export { botFocusBlocksFirst, type BotFocus };
+export type { BotFocus };
 export { TagIcon as AreaScopeIcon } from "lucide-react";
 export { SidebarBotBar } from "../BotRail";
 export { SidebarBotFocusChip } from "./SidebarBotFocusChip";
@@ -115,16 +117,29 @@ export function resolveDraggedActiveOrder(input: {
   const dropped = applySidebarThreadDrop(thread, "active", drag.occurredAt);
   // A thread back from Snoozed or Settled keeps its group. One from Pinned takes the drop's group.
   const group =
-    thread.pinnedAt == null
+    thread.pinnedAt == null || !readEnvironmentThreadGroupsEnabled(thread.environmentId)
       ? (dropped.group ?? null)
       : (others.find((candidate) => candidate.group?.id === drag.targetGroup)?.group ?? null);
   const droppedActive = [...others, { ...dropped, group }];
+  // Grouped before the focus sort, as the list partition does.
   return botFocusBlocksFirst(
-    input.workingShelfEnabled
-      ? sortInboxThreadsByReturn(droppedActive, input.observedReturnAt)
-      : sortActiveThreadsByOrderKey(droppedActive),
+    adjacentGroupMembers(
+      input.workingShelfEnabled
+        ? sortInboxThreadsByReturn(droppedActive, input.observedReturnAt)
+        : sortActiveThreadsByOrderKey(droppedActive),
+    ),
     botFocus,
   ).map(threadKey);
+}
+
+/** Active with the focused Bot's threads first. Folders list no group headings, so no blocks. */
+export function botFocusActiveThreads(
+  threads: readonly EnvironmentThreadShell[],
+  input: { readonly botFocus: BotFocus | null; readonly sortActiveBySend: boolean },
+) {
+  return input.sortActiveBySend
+    ? botFocusThreadsFirst(threads, input.botFocus)
+    : botFocusBlocksFirst(threads, input.botFocus);
 }
 
 /** A filter row: all projects, an area (`area` set, `null` for "No area"), or a project group. */
