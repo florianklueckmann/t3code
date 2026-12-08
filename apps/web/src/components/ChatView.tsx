@@ -72,7 +72,7 @@ import {
 } from "./chat/preparingComposerImages";
 import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
 import { useWorktreeSetup } from "./chat/useWorktreeSetup";
-import { useConversationRecovery } from "./chat/useConversationRecovery";
+import * as Fork from "./chat/ChatViewFork";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
@@ -89,9 +89,6 @@ import {
   type AssistantCitation,
   type ResponseContextRecord,
   type ChatFileAttachment,
-  isBotHomeProjectId,
-  mayBeBotHomeThreadId,
-  mayBeBotWorkThreadId,
   type EnvironmentId,
   type MessageId,
   type ModelSelection,
@@ -335,8 +332,6 @@ import {
   buildComposerPromptHistoryEntries,
   type ComposerPromptHistory,
 } from "./chat/composerPromptHistory";
-import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
-import { BotConversationDraftHeadline } from "./chat/BotConversationDraftHeadline";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
@@ -389,8 +384,6 @@ import {
   shouldShowThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
-import { BotHomeCards } from "./chat/BotHomeCards";
-import { isBotConversationThread } from "./BotConversation.logic";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
@@ -643,7 +636,7 @@ export default function ChatView(props: ChatViewProps) {
   });
   const serverThreadProjection = useQuietThreadProjection(routeThreadDetailRef);
   const serverProjection = serverThreadProjection?.projection ?? null;
-  const conversationRecovery = useConversationRecovery(environmentId, serverProjection);
+  const conversationRecovery = Fork.useConversationRecovery(environmentId, serverProjection);
   // Only the shell-less fallback needs these; with a shell, the shell carries them.
   const fallbackDetailRef = serverThreadShell === null ? routeThreadDetailRef : null;
   const fallbackUpdatedAt = useThreadUpdatedAt(fallbackDetailRef);
@@ -1342,9 +1335,7 @@ export default function ChatView(props: ChatViewProps) {
       ? scopeProjectRef(activeThreadEnvironmentId, activeThreadProjectId)
       : null;
   const activeProject = useProject(activeProjectRef);
-  // A Bot's own Home runs in its hidden project's folder, which holds none of the user's work, so
-  // terminals, files, git, scripts and pull requests stay out.
-  const isBotOwnHomeThread = activeProject !== null && isBotHomeProjectId(activeProject.id);
+  const isBotOwnHomeThread = Fork.isBotOwnHomeProject(activeProject);
   const workspaceProject = isBotOwnHomeThread ? null : activeProject;
   const canMoveWorkspace = useAtomValue(canMoveThreadWorkspaceAtom(environmentId));
   const workspacePath = activeThread?.worktreePath ?? activeProject?.workspaceRoot;
@@ -2073,11 +2064,11 @@ export default function ChatView(props: ChatViewProps) {
     : (liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd));
   const isGitRepo = knownIsGitRepo ?? true;
   // A plain folder holding tracked repositories has turn diffs without being a Git repository.
-  const diffAvailable =
-    !isBotOwnHomeThread &&
-    (isGitRepo ||
-      (activeProject?.trackedFolders?.length ?? 0) > 0 ||
-      turnDiffSummaries.some((summary) => summary.repositories !== undefined));
+  const repositoryDiffAvailable =
+    isGitRepo ||
+    (activeProject?.trackedFolders?.length ?? 0) > 0 ||
+    turnDiffSummaries.some((summary) => summary.repositories !== undefined);
+  const diffAvailable = !isBotOwnHomeThread && repositoryDiffAvailable;
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
   const composerMounted = !showProviderSubagentBar;
@@ -2586,18 +2577,14 @@ export default function ChatView(props: ChatViewProps) {
   const worktreeRepositoryChoices = useWorktreeRepositoryChoices(activeProject, {
     revalidateOnReturn: isLocalDraftThread || canOverrideServerThreadEnvMode,
   });
-  // The server runs a Bot conversation in the project root, like its Home.
+  const projectOffersWorkspaceModes = offersWorkspaceModes({
+    isScratchProject: activeProjectIsScratch,
+    isGitRepo,
+    tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
+  });
   const workspaceModesOffered =
-    draftThread?.botId === undefined &&
-    // A task's work thread keeps its own worktree.
-    (!isServerThread ||
-      activeThread?.botId === undefined ||
-      mayBeBotWorkThreadId(activeThread.id)) &&
-    offersWorkspaceModes({
-      isScratchProject: activeProjectIsScratch,
-      isGitRepo,
-      tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
-    });
+    Fork.botAllowsWorkspaceModes({ draftThread, isServerThread, activeThread }) &&
+    projectOffersWorkspaceModes;
   const rememberedWorktreeRepositories = useRememberedWorktreeRepositories(activeProject ?? null);
   const sendEnvMode = resolveSendEnvMode({
     requestedEnvMode: envMode,
@@ -4146,20 +4133,12 @@ export default function ChatView(props: ChatViewProps) {
                             : undefined
                         }
                       >
-                        {draftId !== null && draftThread?.botId !== undefined ? (
-                          <BotConversationDraftHeadline
-                            draftId={draftId}
-                            environmentId={draftThread.environmentId}
-                            botId={draftThread.botId}
-                            projectId={draftThread.projectId}
-                          />
-                        ) : (
-                          <DraftHeroHeadline
-                            draftId={draftId}
-                            activeProjectRef={activeProjectRef}
-                            activeProjectTitle={activeProject?.title ?? null}
-                          />
-                        )}
+                        <Fork.DraftHeadline
+                          draftThread={draftThread}
+                          draftId={draftId}
+                          activeProjectRef={activeProjectRef}
+                          activeProjectTitle={activeProject?.title ?? null}
+                        />
                       </div>
                     </div>
                   ) : null}
@@ -4172,22 +4151,11 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
-                    {isServerThread &&
-                    activeThread &&
-                    (mayBeBotHomeThreadId(activeThread.id) ||
-                      isBotConversationThread(activeThread)) &&
-                    (serverConfig?.environment.capabilities.botRoutines === true ||
-                      serverConfig?.environment.capabilities.botLearningNotices === true) ? (
-                      <BotHomeCards
-                        environmentId={activeThread.environmentId}
-                        threadId={activeThread.id}
-                        thread={activeThread}
-                        tasks={serverConfig.environment.capabilities.botRoutines === true}
-                        learningNotices={
-                          serverConfig.environment.capabilities.botLearningNotices === true
-                        }
-                      />
-                    ) : null}
+                    <Fork.BotHomeCardsSlot
+                      isServerThread={isServerThread}
+                      thread={activeThread}
+                      capabilities={serverConfig?.environment.capabilities}
+                    />
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
