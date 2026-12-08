@@ -63,13 +63,21 @@ names the pick. Resolve and stage, `git commit -C <pick>`, then `continue`.
 - Measured values such as `apps/server/src/provider/agentContextBudget.json`
   have no right side to keep: add upstream's change in the value to the fork's
   value. `check` runs the test that measures it.
+- When upstream moved or restructured the block the fork edited, rebuild from
+  upstream's side: `git checkout --ours <file>` (during a rebase, "ours" is
+  upstream), re-apply the fork's hunks from `git diff <base> <old> -- <file>`,
+  then compare the fork's `+`/`-` lines before and after ignoring indentation.
+- A resolution that needs behavior neither side has (a new guard, a disabled
+  action, a changed order) is a product decision. Stop and ask the user.
 - Fixes after the rebase are normal commits on top. The next sync folds them.
 
 ## Checks and failures
 
 `check` runs the test title check, `vp i`, `vp run i18n:check`, the typecheck
 of the packages the conflicted files belong to (and their dependents), and the
-tests beside those files, matched by name without case. `verify` runs the title check and the broad
+tests beside those files, matched by name without case, and the test files
+upstream added or changed in this sync: a new upstream test can fail on fork
+code nowhere near a conflict. `verify` runs the title check and the broad
 `vp run check:changed` once and records the commit it passed on. `push`
 accepts only that exact commit.
 

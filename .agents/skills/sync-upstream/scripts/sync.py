@@ -561,6 +561,12 @@ def sibling_tests(files):
     return sorted(tests)
 
 
+def upstream_tests(state):
+    """Test files upstream added or changed in this sync that still exist here."""
+    changed = lines(git("diff", "--name-only", "--no-renames", "--diff-filter=AM", state["base"], state["target"]))
+    return [path for path in changed if TEST.search(path) and os.path.exists(path)]
+
+
 def test_blocks(text):
     """{title: text up to the next test title}, whitespace-collapsed; the first of equal titles wins."""
     matches = list(TEST_TITLE.finditer(text))
@@ -687,7 +693,7 @@ def check(args):
         results[f"typecheck ({len(packages)} packages)"] = vp(
             state, "check: typecheck", "run", "--cache", "--parallel", *filters, "typecheck"
         )
-    tests = sibling_tests(files)
+    tests = sorted(set(sibling_tests(files)) | set(upstream_tests(state)))
     node_tests = [path for path in tests if path.startswith(".github/scripts/")]
     vitest = [path for path in tests if path not in node_tests]
     if vitest:
