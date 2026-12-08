@@ -66,7 +66,21 @@ import {
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
-import { BotId, BotName, BotTaskId } from "./bot.ts";
+import { BotId } from "./bot.ts";
+import {
+  OrchestrationV2AttributedStop,
+  OrchestrationV2BotOrigin,
+  OrchestrationV2BotStampCommand,
+  OrchestrationV2BotTaskResultDeliverCommand,
+  OrchestrationV2ConversationRecovery,
+  OrchestrationV2ConversationRecoverCommand,
+  OrchestrationV2ConversationRecoveryMode,
+  OrchestrationV2ConversationSummary,
+  OrchestrationV2ConversationSummaryRecordCommand,
+  OrchestrationV2MessageSteerAcceptCommand,
+  OrchestrationV2RestrictedRunStartCommand,
+  OrchestrationV2RunRestriction,
+} from "./orchestrationV2Fork.ts";
 import {
   ThreadLinkedPullRequest,
   ThreadPullRequestLink,
@@ -154,17 +168,6 @@ export const OrchestrationV2DelegatedFrom = Schema.Struct({
   title: Schema.String,
 });
 export type OrchestrationV2DelegatedFrom = typeof OrchestrationV2DelegatedFrom.Type;
-
-/**
- * The Bot of another environment whose work a linked environment started here. Set with
- * `linkOrigin` and never changed; it holds the thread and its line to a Bot's limits there.
- */
-export const OrchestrationV2BotOrigin = Schema.Struct({
-  environmentId: EnvironmentId,
-  botId: BotId,
-  botName: BotName,
-});
-export type OrchestrationV2BotOrigin = typeof OrchestrationV2BotOrigin.Type;
 
 /**
  * The thread in a linked environment whose agent sent this message here, and its title
@@ -829,42 +832,6 @@ export function idleCompactionOf(
     : undefined;
 }
 
-export const botMaintenanceCompactionId = (home: string, sequence: number) =>
-  `bot-maintenance:compact:${home}:${sequence}`;
-
-export const BOT_HOME_CHECK_MESSAGE_ID_PREFIX = "bot-home-check:";
-export const BOT_EARLY_HOME_CHECK_MESSAGE_ID_PREFIX = "bot-home-check-early:";
-export const BOT_MAINTENANCE_NOTE_MESSAGE_ID_PREFIX = "bot-maintenance:note:";
-/** The server's report to a Bot's own Home that a task it started finished, failed or asks. */
-export const BOT_TASK_UPDATE_MESSAGE_ID_PREFIX = "bot-task-update:";
-
-/** A prompt the server wrote to start the Bot's own unattended run in its Home. */
-export function botHomeRunOf(message: {
-  readonly id?: string | undefined;
-  readonly createdBy?: OrchestrationV2Actor | undefined;
-  readonly creationSource?: OrchestrationV2CreationSource | undefined;
-}): "homeCheck" | "earlyHomeCheck" | "noteRefresh" | "taskUpdate" | undefined {
-  if (message.createdBy !== "agent" || message.creationSource !== "server") return undefined;
-  const id = message.id ?? "";
-  if (id.startsWith(BOT_HOME_CHECK_MESSAGE_ID_PREFIX)) return "homeCheck";
-  if (id.startsWith(BOT_EARLY_HOME_CHECK_MESSAGE_ID_PREFIX)) return "earlyHomeCheck";
-  if (id.startsWith(BOT_MAINTENANCE_NOTE_MESSAGE_ID_PREFIX)) return "noteRefresh";
-  if (id.startsWith(BOT_TASK_UPDATE_MESSAGE_ID_PREFIX)) return "taskUpdate";
-  return undefined;
-}
-
-/** Only the server authors `system` messages, so no client can send one of these. */
-export function isBotMaintenanceCompaction(
-  message: (CompactionMessageFields & { readonly id: string }) | undefined,
-) {
-  return (
-    message !== undefined &&
-    message.createdBy === "system" &&
-    message.id.startsWith("bot-maintenance:compact:") &&
-    isCompactionCommandMessage(message)
-  );
-}
-
 export const OrchestrationV2RunStatus = Schema.Literals([
   "preparing",
   "queued",
@@ -967,9 +934,6 @@ export const OrchestrationV2RunOutput = Schema.Struct({
   submittedAt: IsoDateTime,
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
-/** A server-started Bot Home run that may only save its own note, or only append Waiting items. */
-export const OrchestrationV2RunRestriction = Schema.Literals(["botNote", "botWaiting"]);
-export type OrchestrationV2RunRestriction = typeof OrchestrationV2RunRestriction.Type;
 
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
@@ -1414,45 +1378,6 @@ export const OrchestrationV2ProviderGoal = Schema.Struct({
   lastCheck: Schema.optional(Schema.String),
 });
 export type OrchestrationV2ProviderGoal = typeof OrchestrationV2ProviderGoal.Type;
-
-export const OrchestrationV2ConversationRecoveryMode = Schema.Literals(["rewind", "fresh"]);
-export type OrchestrationV2ConversationRecoveryMode =
-  typeof OrchestrationV2ConversationRecoveryMode.Type;
-
-/** A generated summary of a conversation's messages through a run; a later summary extends it. */
-export const OrchestrationV2ConversationSummary = Schema.Struct({
-  text: Schema.String,
-  throughRunOrdinal: PositiveInt,
-});
-
-/** What a fresh start prepared for its next turn: a summary, no need for one, or why it failed. */
-export const OrchestrationV2FreshConversationPreparation = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("summary"),
-    summary: OrchestrationV2ConversationSummary,
-  }),
-  Schema.Struct({ type: Schema.Literal("verbatim") }),
-  Schema.Struct({ type: Schema.Literal("failed"), reason: Schema.String }),
-]);
-export type OrchestrationV2FreshConversationPreparation =
-  typeof OrchestrationV2FreshConversationPreparation.Type;
-
-/** Applied by the next turn on this provider thread before it prompts. */
-export const OrchestrationV2ConversationRecovery = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("rewind"),
-    /** Native turns after this one are dropped; null drops them all. */
-    keepProviderTurnId: Schema.NullOr(ProviderTurnId),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("fresh"),
-    /** The recover command that asked for it; absent on fresh starts recorded before preparation. */
-    requestId: Schema.optional(CommandId),
-    /** Absent while the summary is still being prepared. */
-    prepared: Schema.optional(OrchestrationV2FreshConversationPreparation),
-  }),
-]);
-export type OrchestrationV2ConversationRecovery = typeof OrchestrationV2ConversationRecovery.Type;
 
 export const OrchestrationV2ProviderThread = Schema.Struct({
   id: ProviderThreadId,
@@ -2027,17 +1952,6 @@ export const OrchestrationV2ModelSwitch = Schema.Struct({
 export type OrchestrationV2ModelSwitch = typeof OrchestrationV2ModelSwitch.Type;
 
 const AssistantMessagePhase = Schema.Literals(["commentary", "partial_answer", "final_answer"]);
-
-/**
- * What a Stop found to end: a live run, the background work of a run that ended, or nothing,
- * when its request only fences the last run against late tool calls.
- */
-export const OrchestrationV2StopReach = Schema.Literals(["run", "background", "nothing"]);
-export type OrchestrationV2StopReach = typeof OrchestrationV2StopReach.Type;
-const OrchestrationV2AttributedStop = Schema.Struct({
-  commandId: CommandId,
-  reached: OrchestrationV2StopReach,
-});
 
 const OrchestrationV2TurnItemBaseFields = {
   /** Wire-only cursor for collapsed work; persisted items keep their complete history. */
@@ -4275,12 +4189,7 @@ export const OrchestrationV2Command = Schema.Union([
     scopeId: CheckpointScopeId,
     checkpointId: CheckpointId,
   }),
-  Schema.Struct({
-    type: Schema.Literal("thread.conversation.recover"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    mode: OrchestrationV2ConversationRecoveryMode,
-  }),
+  OrchestrationV2ConversationRecoverCommand,
   Schema.Struct({
     type: Schema.Literal("thread.fork"),
     ...OrchestrationV2CreationFields,
@@ -4371,30 +4280,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     runId: RunId,
     value: Schema.Json,
   }),
-  Schema.Struct({
-    type: Schema.Literal("bot-task.result.deliver"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    projectId: ProjectId,
-    botId: BotId,
-    taskId: BotTaskId,
-    sourceThreadId: ThreadId,
-    resultRunId: RunId,
-    homeRunId: RunId,
-    homeMessageId: MessageId,
-    messageId: MessageId,
-    text: Schema.String,
-  }),
-  /** Starts only while the Bot Home is idle and its event sequence is still `ifIdleAtSequence`. */
-  Schema.Struct({
-    type: Schema.Literal("restricted_run.start"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    messageId: MessageId,
-    text: Schema.String,
-    restriction: OrchestrationV2RunRestriction,
-    ifIdleAtSequence: NonNegativeInt,
-  }),
+  OrchestrationV2BotTaskResultDeliverCommand,
+  OrchestrationV2RestrictedRunStartCommand,
   // Guest share commands the server issues after checking T3 Connect and the guest token.
   Schema.Struct({
     type: Schema.Literal("thread.guest-share.open"),
@@ -4493,13 +4380,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
   }),
-  /** Records which Bot a Home or task work thread created before threads carried it belongs to. */
-  Schema.Struct({
-    type: Schema.Literal("thread.bot.stamp"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    botId: BotId,
-  }),
+  OrchestrationV2BotStampCommand,
   /**
    * Sets where a thread is in a move to a linked environment, or clears it
    * (`handoff: null`). Moving to `pending` or `departing` requires none in
@@ -4584,14 +4465,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     requestId: CommandId,
     message: TrimmedNonEmptyString,
   }),
-  /** Records what fresh start `requestId` prepared for its next turn. */
-  Schema.Struct({
-    type: Schema.Literal("thread.conversation.summary.record"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    requestId: CommandId,
-    prepared: OrchestrationV2FreshConversationPreparation,
-  }),
+  OrchestrationV2ConversationSummaryRecordCommand,
   /** Delivering the answer to request `requestId` failed on its last attempt. */
   Schema.Struct({
     type: Schema.Literal("runtime-request.delivery.fail"),
@@ -4599,13 +4473,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     requestId: RuntimeRequestId,
   }),
-  /** The provider took a steering message into its running turn. */
-  Schema.Struct({
-    type: Schema.Literal("message.steer.accept"),
-    commandId: CommandId,
-    threadId: ThreadId,
-    messageId: MessageId,
-  }),
+  OrchestrationV2MessageSteerAcceptCommand,
   /** Message `messageId` could not be delivered and will not be retried. */
   Schema.Struct({
     type: Schema.Literal("message.delivery.fail"),
