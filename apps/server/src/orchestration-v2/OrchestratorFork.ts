@@ -21,10 +21,28 @@ import type {
 
 export {
   botResultMessage,
+  continuesRestrictedRun,
+  isMaintenanceMessage,
+  queueInsteadOfRestrictedRun,
+  refuseQueuedRestrictedRun,
+  refuseRestrictedRunResume,
+  refuseRestrictedRunWithoutConversation,
+  refuseRestrictedTarget,
   restrictedRunMessage,
   yieldingMaintenanceCompaction,
 } from "./BotDispatch.ts";
+export type { MessageDispatch } from "./BotDispatch.ts";
 export { freshSummaryCancellation } from "./ConversationRecoveryDispatch.ts";
+
+/** Fork commands whose dispatch may plan no events without being refused. */
+export const mayPlanNoEvents = (command: OrchestrationV2ServerCommand) =>
+  command.type === "bot-task.result.deliver" ||
+  command.type === "message.steer.accept" ||
+  // A thread that already carries its Bot, or was deleted, keeps what it has.
+  command.type === "thread.bot.stamp" ||
+  // A second fresh start joins the one in preparation; a summary nobody waits for is dropped.
+  (command.type === "thread.conversation.recover" && command.mode === "fresh") ||
+  command.type === "thread.conversation.summary.record";
 
 /** The Orchestrator's own dispatch helpers, which fork command handlers share. */
 export interface OrchestratorDispatchTools {

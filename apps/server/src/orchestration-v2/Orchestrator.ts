@@ -28,7 +28,6 @@ import {
   type ChatAttachment,
   CommandId,
   type GuestMessageId,
-  isBotMaintenanceCompaction,
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
   isOrchestrationV2WorkActive,
@@ -61,7 +60,6 @@ import {
   type OrchestrationV2ModelSwitch,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
-  type OrchestrationV2RunRestriction,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2StoredEvent,
@@ -4897,25 +4895,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (command.type === "thread.archive") {
+      yield* refuseArchiveAfterNewerRun(command);
       const records = yield* projectionStore
-        .getThreadRecords(
-          command.threadId,
-          command.ifLatestRunId === undefined ? ["subagents"] : ["subagents", "runs"],
-        )
+        .getThreadRecords(command.threadId, ["subagents"])
         .pipe(mapDispatchError(command));
-      if (
-        command.ifLatestRunId !== undefined &&
-        records.runs.reduce<OrchestrationV2Run | undefined>(
-          (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
-          undefined,
-        )?.id !== command.ifLatestRunId
-      ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} has a newer run than ${command.ifLatestRunId}.`,
-        });
-      }
       if (hasRunningDelegatedTasks(records.subagents)) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -7043,13 +7026,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Target run ${input.targetRunId} was not found.`,
       });
     }
-    if (targetRun.restriction !== undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: input.command.commandId,
-        commandType: input.command.type,
-        cause: "Wait for the Bot's maintenance turn to finish; your message stays queued.",
-      });
-    }
+    yield* OrchestratorFork.refuseRestrictedTarget(input.command, targetRun);
     yield* ensureSteeringMessage(input.command, input);
     // An explicit restart already gives up the turn, so only steering holds commands back.
     if (!input.forceRestart && isSlashCommand(input)) {
@@ -7872,9 +7849,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> & {
-      readonly restriction?: OrchestrationV2RunRestriction;
-    },
+    command: OrchestratorFork.MessageDispatch,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
@@ -7932,23 +7907,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
     }
-    // A continuation would replay a restricted prompt as an ordinary run.
-    const continuesRestrictedRun = (runId: RunId | undefined) =>
-      runId !== undefined &&
-      projection.runs.find((run) => run.id === runId)?.restriction !== undefined;
-    if (continuesRestrictedRun(command.manualContinuationOfRunId)) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "A Bot maintenance run cannot be resumed. Send a new message instead.",
-      });
-    }
+    yield* OrchestratorFork.refuseRestrictedRunResume(command, projection.runs);
     if (
-      continuesRestrictedRun(command.restartContinuationOfRunId) ||
-      continuesRestrictedRun(command.usageLimitContinuationOfRunId) ||
+      OrchestratorFork.continuesRestrictedRun(command, projection.runs) ||
       (yield* isStaleQuestionWake(projection, command.messageId, command.notification))
     ) {
-      // Accepted without work, like a stale automatic continuation, so it is not retried.
       yield* emit(
         events,
         command,
@@ -8126,10 +8089,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : run.id === command.restartContinuationOfRunId,
     )?.delegatedTaskId;
 
-    // Maintenance leaves a settled or snoozed Home as the user left it.
-    const maintenance =
-      command.restriction !== undefined ||
-      isBotMaintenanceCompaction({ ...command, id: command.messageId, role: "user" });
+    const maintenance = OrchestratorFork.isMaintenanceMessage(command);
     if (projection.thread.settledOverride !== null && !maintenance) {
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {
@@ -8621,17 +8581,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: { ...sourcePlan, status: "completed" },
           });
 
-    // Input never joins a restricted run; it waits and starts as an ordinary run.
-    const steerTargetRunId =
-      dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active"
-        ? dispatchMode.targetRunId
-        : undefined;
-    if (
-      steerTargetRunId !== undefined &&
-      projection.runs.find((run) => run.id === steerTargetRunId)?.restriction !== undefined
-    ) {
-      dispatchMode = { type: "queue_after_active" };
-    }
+    dispatchMode = OrchestratorFork.queueInsteadOfRestrictedRun(dispatchMode, projection.runs);
     let steerWhenReadyRunId: RunId | undefined;
     if (dispatchMode.type === "steer_active") {
       const targetRunId = dispatchMode.targetRunId;
@@ -8795,13 +8745,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (shouldQueue) {
-      if (command.restriction !== undefined) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "A restricted run starts only on an idle thread.",
-        });
-      }
+      yield* OrchestratorFork.refuseQueuedRestrictedRun(command);
       if (pendingMergeBackTransfers.length > 0) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -9228,20 +9172,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const isProviderSwitch =
       activeProviderThread !== undefined &&
       activeProviderThread.providerInstanceId !== modelSelection.instanceId;
-    // A restricted run only reuses the Home's existing provider conversation.
-    if (
-      command.restriction !== undefined &&
-      (activeProviderThread === undefined ||
-        isProviderSwitch ||
-        pendingForkTransfer !== undefined ||
-        pendingMergeBackTransfer !== undefined)
-    ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "A restricted run needs the Home's existing provider conversation.",
-      });
-    }
+    yield* OrchestratorFork.refuseRestrictedRunWithoutConversation(
+      command,
+      activeProviderThread !== undefined &&
+        !isProviderSwitch &&
+        pendingForkTransfer === undefined &&
+        pendingMergeBackTransfer === undefined,
+    );
     // Account overlays share native history. Selection commands may already
     // have updated the app thread, so classify against the native thread's owner.
     const providerSwitchPlan = isProviderSwitch
@@ -13254,13 +13191,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? null
         : parsedGoalCommand;
     const target = projection.runs.find((run) => run.id === command.targetRunId);
-    if (target?.restriction !== undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "Wait for the Bot's maintenance turn to finish; your message stays queued.",
-      });
-    }
+    yield* OrchestratorFork.refuseRestrictedTarget(command, target);
     const targetMessage = projection.messages.find(
       (message) => message.id === target?.userMessageId,
     );
@@ -16451,6 +16382,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     dispatchMessageDeliveryFail,
     dispatchSteerAccept,
     dispatchThreadBotStamp,
+    refuseArchiveAfterNewerRun,
     settleFreshStart,
   } = yield* OrchestratorFork.make({
     emit,
@@ -17642,13 +17574,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .pipe(mapDispatchError(command));
             if (hasRunningDelegatedTasks(subagents)) continue;
           }
-          const sideChatCommand = {
-            ...command,
-            commandId: CommandId.make(`${command.commandId}:side-chat:${threadId}`),
-            threadId,
-          };
-          yield* dispatchThreadMutation(sideChatCommand, events, effects);
-          if (sideChatCommand.type === "thread.archive") {
+          yield* dispatchThreadMutation(
+            {
+              ...command,
+              commandId: CommandId.make(`${command.commandId}:side-chat:${threadId}`),
+              threadId,
+            },
+            events,
+            effects,
+          );
+          if (command.type === "thread.archive") {
+            const sideChatCommand = {
+              ...command,
+              commandId: CommandId.make(`${command.commandId}:side-chat:${threadId}`),
+              threadId,
+            };
             yield* settleFreshStart(sideChatCommand, events, () => "retire");
             archivedSideChatIds.push(threadId);
           }
@@ -18186,25 +18126,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A pending restart may already have a stop marker from another command.
           pendingRestartStop !== undefined ||
           isUnobservedAcknowledgement(command) ||
-          command.type === "bot-task.result.deliver" ||
+          OrchestratorFork.mayPlanNoEvents(command) ||
           command.type === "thread.background-work.settle" ||
           // A stale visit changes no read state.
           command.type === "thread.visit" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
           command.type === "thread.interrupt.unresponsive" ||
-          command.type === "message.steer.accept" ||
           command.type === "thread.stop" ||
           (command.type === "run.interrupt" && command.allowAlreadySettled === true) ||
           command.type === "subagent.stop" ||
-          // A thread that already carries its Bot, or was deleted, keeps what it has.
-          command.type === "thread.bot.stamp" ||
           // Closing a share again, or after it ended, is not an error.
           command.type === "thread.guest-share.close" ||
-          (command.type === "thread.delete" && command.onlyIfUnused === true) ||
-          // A second fresh start joins the one in preparation; a summary nobody waits for is dropped.
-          (command.type === "thread.conversation.recover" && command.mode === "fresh") ||
-          command.type === "thread.conversation.summary.record",
+          (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
             commandId: command.commandId,
