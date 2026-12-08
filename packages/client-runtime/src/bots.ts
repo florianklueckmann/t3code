@@ -52,9 +52,11 @@ import type {
   ScheduledTask,
   ScheduledTaskId,
   ScheduledTaskUpsertInput,
+  ThreadGroup,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { adjacentGroupMembers } from "./state/threadGroups.ts";
 
 /** The provider drivers a Bot's model picker offers. Servers that don't say run Bots on Codex only. */
 export function botProviderDrivers(
@@ -700,6 +702,17 @@ export function botFocusThreadsFirst<
   return focus === null
     ? threads
     : focusedFirst(threads, (thread) => isBotFocusThread(focus, thread));
+}
+
+/** `botFocusThreadsFirst` for a list with groups: a group the focus splits stays one block. */
+export function botFocusBlocksFirst<
+  T extends {
+    readonly environmentId: string;
+    readonly botId?: string | undefined;
+    readonly group?: ThreadGroup | null | undefined;
+  },
+>(threads: ReadonlyArray<T>, focus: BotFocus | null): ReadonlyArray<T> {
+  return focus === null ? threads : adjacentGroupMembers(botFocusThreadsFirst(threads, focus));
 }
 
 /** The focused items first, both parts in their given order; the same array when none moves. */

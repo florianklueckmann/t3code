@@ -747,7 +747,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     serverConfigs,
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
-  const activeThreads = Fork.botFocusThreadsFirst(partition.activeThreads, input.botFocus);
+  const activeThreads = Fork.botFocusBlocksFirst(partition.activeThreads, input.botFocus);
   return {
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
@@ -2449,8 +2449,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const outline = groupOutlines.get(activeKey);
     if (outline) {
       const pinned = target.section === "pinned";
-      // A Bot focus orders Active, so moving a group there would persist it as the manual order.
-      if (!pinned && activeTimeOrdered) return null;
       const order = pinned ? target.pinnedOrder : target.activeOrder;
       const current = pinned ? pinnedKeys : activeKeys;
       if (order.every((key, index) => key === current[index])) return null;
@@ -2461,6 +2459,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         target,
         keysById: pinned ? pinnedKeysById : activeKeysById,
         reorderableKeys,
+        activeTimeOrdered,
       });
       const thread = members[0];
       if (!assignments || !thread) return null;

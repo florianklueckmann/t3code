@@ -4,7 +4,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   type BotFocus,
   botConversationForThread,
-  botFocusThreadsFirst,
+  botFocusBlocksFirst,
   focusedFirst,
   isBotFocusHomeProject,
 } from "@t3tools/client-runtime/bots";
@@ -56,7 +56,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { useBotOwnHomeFolderGroups } from "./BotOwnHomeFolders";
 import { completeSidebarRouteReveal, type SidebarRouteReveal } from "./routeReveal";
 
-export { botFocusThreadsFirst, type BotFocus } from "@t3tools/client-runtime/bots";
+export { botFocusBlocksFirst, type BotFocus };
 export { TagIcon as AreaScopeIcon } from "lucide-react";
 export { SidebarBotBar } from "../BotRail";
 export { SidebarBotFocusChip } from "./SidebarBotFocusChip";
@@ -91,10 +91,15 @@ export const withoutBotHomeThreads = (threads: readonly EnvironmentThreadShell[]
 
 /**
  * The Active order a drag previews while a Bot is focused: the focus decides that order, so the
- * dropped thread sorts back in by time. Undefined without a focus, where upstream's order holds.
+ * dropped thread sorts back in by time, or into the block of the group it joins. Undefined without
+ * a focus, where upstream's order holds.
  */
 export function resolveDraggedActiveOrder(input: {
-  readonly drag: { readonly activeKey: string; readonly occurredAt: string };
+  readonly drag: {
+    readonly activeKey: string;
+    readonly occurredAt: string;
+    readonly targetGroup: string | null;
+  };
   readonly threadByKey: ReadonlyMap<string, EnvironmentThreadShell>;
   readonly activeThreads: readonly EnvironmentThreadShell[];
   readonly workingShelfEnabled: boolean;
@@ -106,11 +111,15 @@ export function resolveDraggedActiveOrder(input: {
   if (botFocus === null) return undefined;
   const thread = input.threadByKey.get(drag.activeKey);
   if (thread === undefined) return undefined;
-  const droppedActive = [
-    ...input.activeThreads.filter((candidate) => threadKey(candidate) !== drag.activeKey),
-    applySidebarThreadDrop(thread, "active", drag.occurredAt),
-  ];
-  return botFocusThreadsFirst(
+  const others = input.activeThreads.filter((candidate) => threadKey(candidate) !== drag.activeKey);
+  const dropped = applySidebarThreadDrop(thread, "active", drag.occurredAt);
+  // A thread back from Snoozed or Settled keeps its group. One from Pinned takes the drop's group.
+  const group =
+    thread.pinnedAt == null
+      ? (dropped.group ?? null)
+      : (others.find((candidate) => candidate.group?.id === drag.targetGroup)?.group ?? null);
+  const droppedActive = [...others, { ...dropped, group }];
+  return botFocusBlocksFirst(
     input.workingShelfEnabled
       ? sortInboxThreadsByReturn(droppedActive, input.observedReturnAt)
       : sortActiveThreadsByOrderKey(droppedActive),

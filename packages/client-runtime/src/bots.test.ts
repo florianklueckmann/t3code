@@ -8,6 +8,7 @@ import {
   botMaintenanceStatusLabel,
   canToggleBotMaintenance,
   botFocusThreadsFirst,
+  botFocusBlocksFirst,
   isBotFocusHomeProject,
 } from "./bots.ts";
 import {
@@ -1183,6 +1184,26 @@ describe("Bot focus", () => {
       "a",
       "c",
       "d",
+    ]);
+  });
+
+  it("keeps a group the focus would split as one block, at its first member's place", () => {
+    const grouped = (id: string, botId?: string) => ({
+      ...thread(id, "env-a", botId),
+      group: { id: "G", name: "G" },
+    });
+    // A thread dropped into Active from Pinned joins G and is the focused Bot's.
+    const threads = [thread("a", "env-a"), grouped("g1"), grouped("dropped", "bot-1")];
+
+    expect(botFocusThreadsFirst(threads, focus).map((entry) => entry.id)).toEqual([
+      "dropped",
+      "a",
+      "g1",
+    ]);
+    expect(botFocusBlocksFirst(threads, focus).map((entry) => entry.id)).toEqual([
+      "dropped",
+      "g1",
+      "a",
     ]);
   });
 
