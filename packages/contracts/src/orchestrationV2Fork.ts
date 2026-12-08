@@ -135,3 +135,16 @@ export const OrchestrationV2MessageSteerAcceptCommand = Schema.Struct({
   threadId: ThreadId,
   messageId: MessageId,
 });
+
+/** Names of the thread whose agent sent a message, looked up when its turn starts or steers. */
+export interface MessageSenderNames {
+  readonly threadTitle?: string | undefined;
+  /** The Bot whose Home or work thread it is. */
+  readonly botName?: string | undefined;
+}
+
+/** A sender thread in a message sender note, by title when it has one. */
+export const quotedSenderThread = (threadId: ThreadId, title: string | undefined) =>
+  title === undefined
+    ? `T3 thread ${JSON.stringify(threadId)}`
+    : `T3 thread ${JSON.stringify(title)} (threadId ${JSON.stringify(threadId)})`;
