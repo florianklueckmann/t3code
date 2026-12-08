@@ -70,15 +70,40 @@ openssl rand -hex 32
 
 Restart `vp run dev --share` and open its printed pairing URL once per browser profile. Never commit or publish the token or startup URLs. Desktop and non-dev servers ignore it; see [environment auth](../internals/04_environment-auth.md#reusable-dev-credential).
 
-## Local F3 Code signing on macOS
+## Local F3 Code build on macOS
 
 To keep macOS privacy grants across local F3 Code builds, set
 `F3CODE_MAC_SIGNING_IDENTITY` in the root `.env` to the SHA-1 fingerprint of an
 Apple Development identity from `security find-identity -v -p codesigning`.
-Run the usual `vp run dist:desktop:dmg` from the account that has the private key
-in its keychain. Use the same identity across builds. macOS may ask you to grant
-access again when you first replace an ad hoc build with a signed build.
-Release builds with `--signed` use the release signing configuration.
+Build from the account that has the private key in its keychain and use the same
+identity across builds. macOS may ask you to grant access again when you first
+replace an ad hoc build with a signed build. Release builds with `--signed` use
+the release signing configuration.
+
+Build from a clean checkout of `origin/t3bot`. A worktree needs the main
+checkout's `.env`; symlink it rather than copying it. The version is upstream's
+desktop version plus `-f3.<n>`, counting up from 1 per upstream version: read the
+installed one with `defaults read "/Applications/F3 Code.app/Contents/Info"
+CFBundleShortVersionString`.
+
+```sh
+env $(env | awk -F= '/^T3CODE_/ {print "-u", $1}') vp exec node scripts/build-desktop-artifact.ts \
+  --platform mac --target dmg --arch arm64 \
+  --build-version 0.1.15-f3.1 --output-dir release/f3-code-0.1.15-f3.1
+```
+
+`vp exec` runs the Node version the repository pins, which the shell's `node`
+may not be. The `env -u` list drops the `T3CODE_*` variables a T3 Code agent
+session sets, since the build reads its own options from that prefix. Check the
+result without installing it:
+
+```sh
+diskutil image attach release/f3-code-<version>/F3-Code-<version>-arm64.dmg
+codesign --verify --deep --strict "/Volumes/<volume>/F3 Code.app"
+codesign -dv --verbose=2 "/Volumes/<volume>/F3 Code.app" 2>&1 | grep -E 'Authority|TeamIdentifier'
+defaults read "/Volumes/<volume>/F3 Code.app/Contents/Info" CFBundleShortVersionString
+diskutil eject "/Volumes/<volume>"
+```
 
 ## macOS Calendar Helper
 
