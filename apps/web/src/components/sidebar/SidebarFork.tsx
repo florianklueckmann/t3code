@@ -4,6 +4,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   type BotFocus,
   botConversationForThread,
+  botFocusThreadsFirst,
   focusedFirst,
   isBotFocusHomeProject,
 } from "@t3tools/client-runtime/bots";
@@ -24,6 +25,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { sortInboxThreadsByReturn } from "@t3tools/client-runtime/state/thread-inbox";
+import { sortActiveThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   type ContextMenuSource,
@@ -48,7 +51,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { type SidebarAreaScope, useUiStateStore } from "../../uiStateStore";
-import { resolveOutOfScopeDot } from "../Sidebar.logic";
+import { applySidebarThreadDrop, resolveOutOfScopeDot } from "../Sidebar.logic";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { useBotOwnHomeFolderGroups } from "./BotOwnHomeFolders";
 import { completeSidebarRouteReveal, type SidebarRouteReveal } from "./routeReveal";
@@ -80,6 +83,39 @@ export function useBotFolderGroups(
       botFocus !== null &&
       isBotFocusHomeProject(botFocus, { environmentId: group.environmentId, projectId: group.id }),
   );
+}
+
+/** Bot Home conversations live in the Bot rail instead of the thread list. */
+export const withoutBotHomeThreads = (threads: readonly EnvironmentThreadShell[]) =>
+  threads.filter((thread) => !mayBeBotHomeThreadId(thread.id));
+
+/**
+ * The Active order a drag previews while a Bot is focused: the focus decides that order, so the
+ * dropped thread sorts back in by time. Undefined without a focus, where upstream's order holds.
+ */
+export function resolveDraggedActiveOrder(input: {
+  readonly drag: { readonly activeKey: string; readonly occurredAt: string };
+  readonly threadByKey: ReadonlyMap<string, EnvironmentThreadShell>;
+  readonly activeThreads: readonly EnvironmentThreadShell[];
+  readonly workingShelfEnabled: boolean;
+  readonly botFocus: BotFocus | null;
+  readonly observedReturnAt: (thread: EnvironmentThreadShell) => number | undefined;
+  readonly threadKey: (thread: EnvironmentThreadShell) => string;
+}): readonly string[] | undefined {
+  const { drag, botFocus, threadKey } = input;
+  if (botFocus === null) return undefined;
+  const thread = input.threadByKey.get(drag.activeKey);
+  if (thread === undefined) return undefined;
+  const droppedActive = [
+    ...input.activeThreads.filter((candidate) => threadKey(candidate) !== drag.activeKey),
+    applySidebarThreadDrop(thread, "active", drag.occurredAt),
+  ];
+  return botFocusThreadsFirst(
+    input.workingShelfEnabled
+      ? sortInboxThreadsByReturn(droppedActive, input.observedReturnAt)
+      : sortActiveThreadsByOrderKey(droppedActive),
+    botFocus,
+  ).map(threadKey);
 }
 
 /** A filter row: all projects, an area (`area` set, `null` for "No area"), or a project group. */
