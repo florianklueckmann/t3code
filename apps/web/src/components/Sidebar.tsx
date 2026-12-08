@@ -747,7 +747,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     serverConfigs,
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
-  const activeThreads = Fork.botFocusBlocksFirst(partition.activeThreads, input.botFocus);
+  const activeThreads = Fork.botFocusActiveThreads(partition.activeThreads, input);
   return {
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
