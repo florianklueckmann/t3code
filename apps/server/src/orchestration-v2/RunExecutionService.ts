@@ -2402,8 +2402,55 @@ export const layer: Layer.Layer<
           input.message.text.trim().toLowerCase() === "/compact";
         const { message: _message, ...resumeInput } = turnInput;
         const startTurn =
-          botBlock !== undefined
-            ? Effect.fail(
+          input.resume === true
+            ? (input.session.resumeTurn?.({ ...resumeInput, messageId: input.message.messageId }) ??
+              Effect.fail(
+                new ProviderAdapter.ProviderAdapterTurnStartError({
+                  driver: input.session.driver,
+                  threadId: input.run.threadId,
+                  providerThreadId: input.providerThread.id,
+                  runId: input.run.id,
+                  cause: new ProviderAdapter.ProviderResumeUnsupportedError({
+                    driver: input.session.driver,
+                    providerThreadId: input.providerThread.id,
+                  }),
+                }),
+              ))
+            : compact
+              ? (input.session.compactThread?.(turnInput) ??
+                Effect.fail(
+                  new ProviderAdapter.ProviderAdapterTurnStartError({
+                    driver: input.session.driver,
+                    threadId: input.run.threadId,
+                    providerThreadId: input.providerThread.id,
+                    runId: input.run.id,
+                    cause: new ProviderAdapter.ProviderCompactionUnsupportedError({
+                      driver: input.session.driver,
+                      providerThreadId: input.providerThread.id,
+                    }),
+                  }),
+                ))
+              : input.session
+                  .startTurn(turnInput)
+                  .pipe(
+                    Effect.catch((error) =>
+                      input.recoverLostNativeSession === undefined
+                        ? Effect.fail(error)
+                        : input
+                            .recoverLostNativeSession(turnInput, error)
+                            .pipe(
+                              Effect.flatMap((recovered) =>
+                                recovered === undefined
+                                  ? Effect.fail(error)
+                                  : Ref.set(latestProviderThread, recovered),
+                              ),
+                            ),
+                    ),
+                  );
+        const botBlockedStart =
+          botBlock === undefined
+            ? undefined
+            : Effect.fail(
                 new ProviderAdapter.ProviderAdapterTurnStartError({
                   driver: input.providerThread.driver,
                   threadId: input.run.threadId,
@@ -2411,56 +2458,8 @@ export const layer: Layer.Layer<
                   runId: input.run.id,
                   cause: botBlock,
                 }),
-              )
-            : input.resume === true
-              ? (input.session.resumeTurn?.({
-                  ...resumeInput,
-                  messageId: input.message.messageId,
-                }) ??
-                Effect.fail(
-                  new ProviderAdapter.ProviderAdapterTurnStartError({
-                    driver: input.session.driver,
-                    threadId: input.run.threadId,
-                    providerThreadId: input.providerThread.id,
-                    runId: input.run.id,
-                    cause: new ProviderAdapter.ProviderResumeUnsupportedError({
-                      driver: input.session.driver,
-                      providerThreadId: input.providerThread.id,
-                    }),
-                  }),
-                ))
-              : compact
-                ? (input.session.compactThread?.(turnInput) ??
-                  Effect.fail(
-                    new ProviderAdapter.ProviderAdapterTurnStartError({
-                      driver: input.session.driver,
-                      threadId: input.run.threadId,
-                      providerThreadId: input.providerThread.id,
-                      runId: input.run.id,
-                      cause: new ProviderAdapter.ProviderCompactionUnsupportedError({
-                        driver: input.session.driver,
-                        providerThreadId: input.providerThread.id,
-                      }),
-                    }),
-                  ))
-                : input.session
-                    .startTurn(turnInput)
-                    .pipe(
-                      Effect.catch((error) =>
-                        input.recoverLostNativeSession === undefined
-                          ? Effect.fail(error)
-                          : input
-                              .recoverLostNativeSession(turnInput, error)
-                              .pipe(
-                                Effect.flatMap((recovered) =>
-                                  recovered === undefined
-                                    ? Effect.fail(error)
-                                    : Ref.set(latestProviderThread, recovered),
-                                ),
-                              ),
-                      ),
-                    );
-        yield* Effect.andThen(shouldStart, startTurn).pipe(
+              );
+        yield* Effect.andThen(shouldStart, botBlockedStart ?? startTurn).pipe(
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>
