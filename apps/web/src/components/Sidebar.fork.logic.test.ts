@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  planSidebarGroupMove,
   resolveOutOfScopeDot,
   resolveBotThreadMood,
+  resolveSidebarDropTarget,
   resolveSidebarFolderDot,
   filterSidebarV2VisibleThreads,
+  type SidebarListItem,
+  type SidebarListMarker,
+  type SidebarSection,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
@@ -181,5 +186,60 @@ describe("resolveOutOfScopeDot", () => {
           "2026-03-09T10:06:00.000Z",
       }),
     ).toBeNull();
+  });
+});
+
+describe("group drops in a Bot focus", () => {
+  const marker = (name: SidebarListMarker): SidebarListItem => ({ kind: "marker", marker: name });
+  const heading = (group: string, section: SidebarSection): SidebarListItem => ({
+    kind: "group",
+    key: `heading:${group}`,
+    section,
+    group,
+  });
+  const member = (key: string, section: SidebarSection, group?: string): SidebarListItem => ({
+    kind: "thread",
+    key,
+    section,
+    ...(group === undefined ? {} : { group }),
+  });
+  // P and Q are pinned groups, G is in Active.
+  const items: readonly SidebarListItem[] = [
+    marker("pinned-header"),
+    heading("P", "pinned"),
+    member("p1", "pinned", "P"),
+    heading("Q", "pinned"),
+    member("q1", "pinned", "Q"),
+    marker("pinned-divider"),
+    member("a", "active"),
+    heading("G", "active"),
+    member("g1", "active", "G"),
+    member("b", "active"),
+  ];
+  const keysById = new Map([
+    ["p1", "d"],
+    ["q1", "m"],
+    ["a", "d"],
+    ["g1", "h"],
+    ["b", "p"],
+  ]);
+  const reorderableKeys = new Set(keysById.keys());
+
+  it("follows the thread rule: Active keeps the focus order, Pinned still reorders", () => {
+    // A group never leaves its section, so a pinned group cannot reach Active to be unpinned.
+    expect(resolveSidebarDropTarget(items, "heading:P", "a")).toBeNull();
+    const withinActive = resolveSidebarDropTarget(items, "heading:G", "b")!;
+    const move = (target: NonNullable<ReturnType<typeof resolveSidebarDropTarget>>) =>
+      planSidebarGroupMove({
+        members: target.section === "pinned" ? ["p1"] : ["g1"],
+        target,
+        keysById,
+        reorderableKeys,
+        activeTimeOrdered: true,
+      });
+    expect(move(withinActive)).toBeNull();
+    expect(move(resolveSidebarDropTarget(items, "heading:P", "q1")!)).toEqual([
+      { id: "p1", orderKey: expect.any(String) },
+    ]);
   });
 });

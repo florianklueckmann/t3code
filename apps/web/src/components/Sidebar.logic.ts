@@ -538,8 +538,11 @@ export function planSidebarGroupMove(input: {
   readonly target: Pick<SidebarDropTarget, "section" | "bounds">;
   readonly keysById: ReadonlyMap<string, string | null | undefined>;
   readonly reorderableKeys: ReadonlySet<string>;
+  /** See `planSidebarThreadDrop`. A group stays in its section, so a move in Active is a no-op. */
+  readonly activeTimeOrdered?: boolean;
 }): ReadonlyArray<{ readonly id: string; readonly orderKey: string }> | null {
   const { members, target } = input;
+  if (input.activeTimeOrdered && target.section === "active") return null;
   if (!target.bounds || members.some((key) => !input.reorderableKeys.has(key))) return null;
   const keys = orderKeysWithin(target.bounds, input.keysById, members.length, target.section);
   return keys && keys.map((orderKey, index) => ({ id: members[index]!, orderKey }));
