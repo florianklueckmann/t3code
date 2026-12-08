@@ -747,6 +747,9 @@ def push(_args):
     git("push", f"--force-with-lease=refs/heads/t3bot:{lease}", "origin", f"{head}:refs/heads/t3bot")
     state["pushed"] = True
     save_state(state)
+    record = {"date": state["started_at"][:10], "target": state["target"], "conflicted": state["conflicted"]}
+    with open(os.path.join(state_dir(), "history.jsonl"), "a", encoding="utf-8") as file:
+        file.write(json.dumps(record) + "\n")
     print(f"Replaced t3bot: {lease[:10]} -> {head[:10]}")
     stale = stale_branches()
     print("Local branches on an old t3bot:" if stale else "No local branch is on an old t3bot.")

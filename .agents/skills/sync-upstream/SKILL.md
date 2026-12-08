@@ -104,6 +104,9 @@ Builds are not part of the sync. Build only when an install is wanted.
 - Open feature branches: `push` prints the `git rebase --onto` command for
   every local branch with own commits on an old `t3bot`, with the backup tag it
   builds on.
+- `push` appends the sync's conflicted files to `sync-upstream/history.jsonl`
+  in the git common dir. It shows which upstream files keep conflicting and is
+  the measure for moving fork code out of them.
 - Keep the sync worktree for the next sync.
 
 ## When the script refuses
