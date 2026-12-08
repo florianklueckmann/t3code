@@ -32,7 +32,6 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
@@ -44,6 +43,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import { type ClaudeModelCatalog } from "../../provider/ClaudeModelCatalog.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { makeChangeSignal } from "./AdapterV2.fork.testkit.ts";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
 import * as ClaudeBot from "./claudeBotLoad.ts";
 import * as ClaudeBotInstructions from "./claudeBotInstructions.ts";
@@ -1036,21 +1036,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ? {}
         : { terminal_reason: input.terminalReason ?? "completed" }),
     });
-
-  // Harnesses notify after every recorded event, continuation, or prompt, so a
-  // wait re-checks exactly when the state it reads changes. Subscribing before
-  // the first check means a change that lands in between is not lost.
-  const makeChangeSignal = Effect.gen(function* () {
-    const changes = yield* PubSub.unbounded<void>();
-    const until = (predicate: () => boolean): Effect.Effect<void> =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const subscription = yield* PubSub.subscribe(changes);
-          while (!predicate()) yield* PubSub.take(subscription);
-        }),
-      );
-    return { notify: PubSub.publish(changes, undefined), until };
-  });
 
   const makeWakeHarnessWithOptions = (options?: {
     readonly close?: (sdkMessages: Queue.Queue<SDKMessage>) => Effect.Effect<void>;

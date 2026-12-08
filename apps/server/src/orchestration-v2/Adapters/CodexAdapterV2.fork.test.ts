@@ -36,7 +36,6 @@ import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as PubSub from "effect/PubSub";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -53,6 +52,7 @@ import * as McpConnectionDelivery from "../../mcpConnections/McpConnectionDelive
 import * as ServerConfig from "../../config.ts";
 import { codexStoreStartPermit } from "../../provider/Drivers/CodexHomeLayout.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
+import { makeChangeSignal } from "./AdapterV2.fork.testkit.ts";
 import * as CodexAdapterV2 from "./CodexAdapterV2.ts";
 import * as CodexBotConfig from "./codexBotThreadConfig.ts";
 import { withCodexReplayChildMetadata } from "./CodexAdapterV2.testkit.ts";
@@ -543,21 +543,6 @@ describe("CodexAdapterV2 store start permit", () => {
 });
 
 describe("CodexAdapterV2 post-settle continuation", () => {
-  // The harness notifies after every recorded event or continuation, so a wait
-  // re-checks exactly when the state it reads changes. Subscribing before the
-  // first check means a change that lands in between is not lost.
-  const makeChangeSignal = Effect.gen(function* () {
-    const changes = yield* PubSub.unbounded<void>();
-    const until = (predicate: () => boolean): Effect.Effect<void> =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const subscription = yield* PubSub.subscribe(changes);
-          while (!predicate()) yield* PubSub.take(subscription);
-        }),
-      );
-    return { notify: PubSub.publish(changes, undefined), until };
-  });
-
   const makeCodexReplayHarness = (
     transcript: CodexReplay.CodexAppServerReplayTranscript,
     onEvent: (event: ProviderAdapter.ProviderAdapterV2Event) => Effect.Effect<unknown> = () =>
