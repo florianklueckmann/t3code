@@ -44,7 +44,7 @@ function Shape({ shape }: { readonly shape: BotFigureShape }) {
 
 /**
  * Decorative: always render the Bot's name, and its status in words, next to it. Motion is
- * CSS only (`.bot-avatar` in index.css), so a mood change costs no script per avatar.
+ * CSS only (`.bot-avatar` in botMoods.css), so a mood change costs no script per avatar.
  */
 export function BotAvatar({
   appearance,
