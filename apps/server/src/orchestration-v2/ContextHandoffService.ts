@@ -467,7 +467,20 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
     );
 
     const prepareForkDelta = Effect.fn("orchestrationV2.contextHandoff.prepareForkDelta")(
-      function* (input: Parameters<ContextHandoffServiceV2Shape["prepareForkDelta"]>[0]) {
+      function* (input: {
+        readonly sourceThreadId: ThreadId;
+        readonly targetThreadId: ThreadId;
+        readonly targetRunId: RunId;
+        readonly transferId: OrchestrationV2ContextHandoff["transferId"];
+        readonly fromProviderThreadIds: ReadonlyArray<ProviderThreadId>;
+        readonly toProviderThreadId: ProviderThreadId;
+        readonly fromProviderInstanceId: ProviderInstanceId;
+        readonly toProviderInstanceId: ProviderInstanceId;
+        readonly coveredRunOrdinals: OrchestrationV2ContextHandoff["coveredRunOrdinals"];
+        readonly deltaItems: ReadonlyArray<OrchestrationV2TurnItem>;
+        readonly runs: ReadonlyArray<OrchestrationV2Run>;
+        readonly createdAt: DateTime.Utc;
+      }) {
         const handoffId = yield* idAllocator.allocate
           .contextHandoff({
             threadId: input.targetThreadId,
@@ -488,8 +501,8 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           );
         const coverage = handoffCoverage({
           threadId: input.sourceThreadId,
-          items: input.deltaItems,
           coveredRunOrdinals: input.coveredRunOrdinals,
+          items: input.deltaItems,
         });
         const selected = selectHistory({
           messages: providerHandoffMessages(input.deltaItems, input.runs),
@@ -523,7 +536,26 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
 
     const prepareProviderHandoff = Effect.fn(
       "orchestrationV2.contextHandoff.prepareProviderHandoff",
-    )(function* (input: Parameters<ContextHandoffServiceV2Shape["prepareProviderHandoff"]>[0]) {
+    )(function* (input: {
+      readonly threadId: ThreadId;
+      readonly sourceThreadId?: ThreadId;
+      readonly targetRunId: RunId;
+      readonly transferId: OrchestrationV2ContextHandoff["transferId"];
+      readonly fromProviderThreadIds: ReadonlyArray<ProviderThreadId>;
+      readonly toProviderThreadId: ProviderThreadId;
+      readonly fromProviderInstanceId: ProviderInstanceId;
+      readonly toProviderInstanceId: ProviderInstanceId;
+      readonly coveredRunOrdinals: OrchestrationV2ContextHandoff["coveredRunOrdinals"];
+      readonly runs?: ReadonlyArray<OrchestrationV2Run>;
+      readonly strategy: Extract<
+        OrchestrationV2ContextHandoff["strategy"],
+        "delta_since_target_last_seen" | "full_thread_summary"
+      >;
+      readonly items: ReadonlyArray<ProviderSwitchHistoryItem>;
+      readonly tokenCap?: number;
+      readonly summary?: HandoffConversationSummary;
+      readonly createdAt: DateTime.Utc;
+    }) {
       const handoffId = yield* idAllocator.allocate
         .contextHandoff({
           threadId: input.threadId,
