@@ -223,7 +223,7 @@ export const ProjectCreatePayload = Schema.Struct({
   trackedFolders: Schema.optional(ProjectAddedFolders),
   area: Schema.optional(
     Schema.NullOr(ProjectArea).annotate({
-      description: "Sidebar group for the project. One line, at most 40 characters.",
+      description: "Sidebar area for the project. One line, at most 40 characters.",
     }),
   ),
 });
@@ -251,7 +251,7 @@ export const ProjectUpdatePayload = Schema.Struct({
   ),
   area: Schema.optional(
     Schema.NullOr(ProjectArea).annotate({
-      description: "Sidebar group for the project. One line, at most 40 characters. null clears.",
+      description: "Sidebar area for the project. One line, at most 40 characters. null clears.",
     }),
   ),
 });
