@@ -34,10 +34,10 @@ worktree's own copy, so run every later step through that copy:
 ```sh
 S="$(git rev-parse --path-format=absolute --git-common-dir)/sync-upstream/sync.py"
 python3 "$S" continue   # after resolving and staging a conflict
-python3 "$S" check      # fast: test titles, files that had a conflict, i18n:check
-python3 "$S" verify     # vp run check:changed on the final commit
+python3 "$S" check      # fast gate: test titles, typecheck, tests at the conflicts
+python3 "$S" verify     # broad run, once per commit
 python3 "$S" push       # backup tag, then replaces t3bot
-python3 "$S" status     # recorded state and timings
+python3 "$S" status     # recorded state, baseline failures and timings
 ```
 
 `start` and `continue` exit 3 when the rebase stops on conflicts. Resolve,
@@ -73,13 +73,39 @@ names the pick. Resolve and stage, `git commit -C <pick>`, then `continue`.
 
 ## Checks and failures
 
-`check` runs the test title check, `vp i`, `vp run i18n:check`, the typecheck
-of the packages the conflicted files belong to (and their dependents), and the
-tests beside those files, matched by name without case, and the test files
-upstream added or changed in this sync: a new upstream test can fail on fork
-code nowhere near a conflict. `verify` runs the title check and the broad
-`vp run check:changed` once and records the commit it passed on. `push`
-accepts only that exact commit.
+`check` is the fast gate. It runs the test title check, `vp i`,
+`vp run i18n:check`, the typecheck of every package the fork changes (and their
+dependents), and the tests beside the files that had a conflict or changed
+after the rebase, matched by name without case. It records the commit it
+passed on.
+
+`verify` is the broad run and needs a `check` pass on the same commit. It first
+runs upstream's added or changed test files that `check:changed` does not
+select (a new upstream test can fail on fork code nowhere near a conflict),
+then `vp run check:changed <target>`. A fork regression in the first part skips
+the second. It runs once per commit and records the commit it passed on. `push` accepts only that exact commit, so any commit after `verify`
+(a fix, a rebase) needs `check` and `verify` again.
+
+### Baseline failures and fork regressions
+
+When a test fails in `check` or `verify`, the script runs the failed test files
+again on the sync target, pure upstream, in the baseline worktree
+(`<sync worktree>-baseline`, created on first use and kept for its
+`node_modules`), once per file and sync. A test that fails there too is a
+**baseline failure**: upstream's own, listed separately, and it does not block.
+A test that passes there, or that upstream does not have, is a **fork
+regression** and blocks. Any other failed step (lint, typecheck, knip, a
+timeout, errors outside a test) blocks too.
+
+- Never edit, skip or delete a test to get past a baseline failure. Name every
+  baseline failure in the report; `status` lists them and `push` records them in
+  `history.jsonl`.
+- A flaky test that failed here once also counts as a fork regression. If the
+  failure does not look related to the sync, run `verify` again on the same
+  commit; if it passes, name the flake in the report.
+- A busy machine turns browser tests into failures and `check:changed` steps
+  into its 900 s timeout. When many unrelated tests fail or a step times out,
+  check the load (`uptime`) before reading the failures as regressions.
 
 ### Test titles
 
@@ -115,7 +141,7 @@ Builds are not part of the sync. Build only when an install is wanted.
 - `push` appends the sync's conflicted files to `sync-upstream/history.jsonl`
   in the git common dir. It shows which upstream files keep conflicting and is
   the measure for moving fork code out of them.
-- Keep the sync worktree for the next sync.
+- Keep the sync worktree and its baseline worktree for the next sync.
 
 ## When the script refuses
 

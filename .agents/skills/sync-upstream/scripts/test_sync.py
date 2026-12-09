@@ -1,11 +1,15 @@
+import json
 import os
 import subprocess
 import tempfile
 import unittest
 
 from sync import (
+    FILE_FAILED,
     Refusal,
     assign_chunks,
+    check_changed_failures,
+    failed_tests,
     fold,
     fork_layout,
     git,
@@ -158,6 +162,59 @@ class CatalogMergeTest(unittest.TestCase):
         text, conflicted = merge_catalogs("", '{\n  "a": "A"\n}\n', '{\n  "b": "B"\n}\n')
         self.assertFalse(conflicted)
         self.assertEqual(parse_catalog(text).keys(), {"a", "b"})
+
+
+CHECK_CHANGED_OUTPUT = """\
+ ❯ |t3| src/orchestration-v2/ThreadStop.test.ts (54 tests | 1 failed) 7731ms
+   × Stop settles a delegated row 132ms
+stderr | src/orchestration-v2/ThreadStop.test.ts > Stop settles a delegated row
+ FAIL  |@t3tools/web (browser) (chromium)| src/components/ChatView.browser.test.tsx > a comment [draft] survives
+ FAIL  |t3| src/orchestration-v2/ThreadStop.test.ts > Stop > settles a delegated row
+ FAIL  |t3| src/vcs/Broken.test.ts [ src/vcs/Broken.test.ts ]
+ FAIL  |t3| src/Other.test.ts > ambiguous
+
+check:changed summary
+  pass  lint  7.3s
+  FAIL  test (314 files)  616.5s
+  TIMEOUT  react compiler (211 files)  900.0s
+"""
+
+
+class FailureReadingTest(unittest.TestCase):
+    def test_check_changed_output_names_failed_tests_and_steps(self):
+        tracked = [
+            "apps/web/src/components/ChatView.browser.test.tsx",
+            "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+            "apps/server/src/vcs/Broken.test.ts",
+            "apps/server/src/Other.test.ts",
+            "apps/mobile/src/Other.test.ts",
+        ]
+        failed, steps, unmatched = check_changed_failures(
+            "\x1b[31m" + CHECK_CHANGED_OUTPUT, tracked[:3], tracked
+        )
+        self.assertEqual(
+            failed,
+            {
+                "apps/web/src/components/ChatView.browser.test.tsx": {"a comment [draft] survives"},
+                "apps/server/src/orchestration-v2/ThreadStop.test.ts": {"Stop > settles a delegated row"},
+                "apps/server/src/vcs/Broken.test.ts": {FILE_FAILED},
+            },
+        )
+        self.assertEqual(steps, [("FAIL", "test (314 files)"), ("TIMEOUT", "react compiler (211 files)")])
+        self.assertEqual(unmatched, ["src/Other.test.ts"])
+
+    def test_a_json_report_names_failed_tests_and_files_that_failed_to_load(self):
+        with tempfile.TemporaryDirectory() as root:
+            report = os.path.join(root, "report.json")
+            test = lambda title, status, *ancestors: {"ancestorTitles": list(ancestors), "title": title, "status": status}
+            results = [
+                {"name": f"{root}/a.test.ts", "status": "failed", "assertionResults": [test("x", "failed", "Suite"), test("y", "passed")]},
+                {"name": f"{root}/b.test.ts", "status": "failed", "assertionResults": []},
+                {"name": f"{root}/c.test.ts", "status": "passed", "assertionResults": [test("z", "passed")]},
+            ]
+            with open(report, "w", encoding="utf-8") as file:
+                json.dump({"testResults": results}, file)
+            self.assertEqual(failed_tests(report, root), {"a.test.ts": {"Suite > x"}, "b.test.ts": {FILE_FAILED}})
 
 
 if __name__ == "__main__":
