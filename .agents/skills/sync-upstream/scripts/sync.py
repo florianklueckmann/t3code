@@ -28,6 +28,13 @@ TEST_TITLE = re.compile(
     r"""\b(?:it|test|describe)(?:\.\w+)*(?:\([^()]*\))?\(\s*(["'`])((?:\\.|(?!\1).)*)\1""",
     re.S,
 )
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# vitest's failure summary: " FAIL  |project| path > suite > test" or " FAIL  |project| path [ path ]".
+VITEST_FAIL = re.compile(r"^\s*FAIL\s+(?:\|[^|]+\|\s+)?(\S+?\.test\.[cm]?[jt]sx?)(?:\s+>\s+(.*\S))?(?:\s+\[.*\])?\s*$")
+UNHANDLED_ERRORS = re.compile(r"^\s*Errors\s+\d+ errors?\b", re.M)
+# A line of the check:changed summary: "  FAIL  test (309 files)  502.4s".
+STEP_RESULT = re.compile(r"^  (pass|FAIL|TIMEOUT)  (.+)  \S+$")
+FILE_FAILED = "(the file failed outside its tests)"
 
 # Chunk (1-based) for a file that no chunk touched yet; the first matching prefix wins.
 PATH_RULES = [
@@ -502,7 +509,9 @@ def start(args):
         target=target,
         conflicted=[],
         rebased=None,
+        checked=None,
         verified=None,
+        baseline_failures={},
         pushed=False,
     )
     state["tag"] = backup_tag(lease)
@@ -533,15 +542,155 @@ def continue_(_args):
     return rebase(state, "--continue")
 
 
-def vp(state, step, *args):
-    """Runs vp with its output on the terminal; returns (passed, seconds)."""
-    print(f"\n$ vp {' '.join(args)}", flush=True)
+def vp(state, step, *args, cwd=None, log=None):
+    """Runs vp with its output on the terminal, and in log if given; returns (passed, seconds)."""
+    print(f"\n$ vp {' '.join(args)}" + (f"  (in {cwd})" if cwd else ""), flush=True)
     # macOS's TMPDIR is a symlink; upstream tests that compare real paths fail under it.
     env = {**os.environ, "TMPDIR": os.path.realpath(tempfile.gettempdir())}
     timer = Timer(state, step)
     with timer:
-        result = subprocess.run(["vp", *args], env=env)
-    return result.returncode == 0, timer.seconds
+        if log is None:
+            code = subprocess.run(["vp", *args], env=env, cwd=cwd).returncode
+        else:
+            os.makedirs(os.path.dirname(log), exist_ok=True)
+            with open(log, "w", encoding="utf-8") as file, subprocess.Popen(
+                ["vp", *args],
+                env=env,
+                cwd=cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            ) as process:
+                for line in process.stdout:
+                    sys.stdout.write(line)
+                    file.write(line)
+            code = process.returncode
+    return code == 0, timer.seconds
+
+
+def failed_tests(report, root):
+    """{repo path: failed test titles} from a vitest JSON report; a file that failed to load lists FILE_FAILED."""
+    with open(report, encoding="utf-8") as file:
+        results = json.load(file)["testResults"]
+    root = os.path.realpath(root)
+    failed = {}
+    for result in results:
+        titles = {
+            " > ".join([*test["ancestorTitles"], test["title"]])
+            for test in result["assertionResults"]
+            if test["status"] == "failed"
+        }
+        if result["status"] == "failed" and not titles:
+            titles = {FILE_FAILED}
+        if titles:
+            failed[os.path.relpath(os.path.realpath(result["name"]), root)] = titles
+    return failed
+
+
+def unhandled_errors(output):
+    """Whether vitest reported errors outside any test; its JSON report leaves them out."""
+    return bool(UNHANDLED_ERRORS.search(ANSI.sub("", output)))
+
+
+def vitest(state, step, files, name, cwd=None):
+    """vp test run with a JSON report; returns (passed, seconds, {repo path: failed test titles},
+    whether it reported unhandled errors)."""
+    report = os.path.join(state_dir(), "reports", name + ".json")
+    log = os.path.join(state_dir(), "reports", name + ".log")
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    if os.path.exists(report):
+        os.remove(report)
+    passed, seconds = vp(
+        state,
+        step,
+        "test",
+        "run",
+        "--passWithNoTests",
+        "--reporter=default",
+        "--reporter=json",
+        f"--outputFile.json={report}",
+        *files,
+        cwd=cwd,
+        log=log,
+    )
+    if not os.path.exists(report):
+        raise Refusal(f"vitest wrote no report for {step}; see its output above.")
+    with open(log, encoding="utf-8") as file:
+        errors = unhandled_errors(file.read())
+    return passed, seconds, failed_tests(report, cwd or os.getcwd()), errors
+
+
+def baseline_worktree(state):
+    """A detached worktree on the sync target beside the sync worktree, kept for its node_modules."""
+    path = state["worktree"] + "-baseline"
+    if not os.path.exists(path):
+        git("worktree", "add", "--detach", path, state["target"])
+    elif git_result("-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip() != common_dir():
+        raise Refusal(f"{path} is not a worktree of this repository. Move it away.")
+    elif git("-C", path, "status", "--porcelain"):
+        raise Refusal(f"The baseline worktree {path} has changes. It only runs tests; reset it.")
+    else:
+        git("-C", path, "checkout", "--quiet", "--detach", state["target"])
+    if not vp(state, "baseline: install", "i", cwd=path)[0]:
+        raise Refusal(f"vp i failed in the baseline worktree {path}.")
+    return path
+
+
+def split_failures(state, failed):
+    """(fork regressions, baseline failures) as sorted "path::title" lists.
+
+    Runs the failed test files on the sync target, pure upstream, in the baseline worktree, once
+    per file and target. A test that fails there too is upstream's own failure; one that passes
+    there, or that upstream does not have, is a fork regression.
+    """
+    if not failed:
+        return [], []
+    runs = state.get("baseline_runs")
+    if not runs or runs["target"] != state["target"]:
+        runs = state["baseline_runs"] = {"target": state["target"], "files": {}}
+    todo = sorted(path for path in failed if path not in runs["files"])
+    if todo:
+        root = baseline_worktree(state)
+        present = [path for path in todo if os.path.exists(os.path.join(root, path))]
+        upstream = vitest(state, "baseline: test", present, "baseline", cwd=root)[2] if present else {}
+        for path in todo:
+            runs["files"][path] = sorted(upstream.get(path, ()))
+        save_state(state)
+    regressions, baseline = [], []
+    for path, titles in sorted(failed.items()):
+        for title in sorted(titles):
+            (baseline if title in runs["files"][path] else regressions).append(f"{path}::{title}")
+    return regressions, baseline
+
+
+def step_blockers(steps, failed, unmatched=(), errors=False):
+    """What blocks besides fork regressions. A failed test step passes only when its failed tests
+    can all be read and all fail upstream too; any other failed step, or a timeout, blocks."""
+    blockers = [f"{outcome}  {name}" for outcome, name in steps if outcome == "TIMEOUT" or not name.startswith("test (")]
+    blockers += [f"FAIL line names no single test file: {name}" for name in unmatched]
+    if errors:
+        blockers.append("vitest reported errors outside any test; see its output")
+    if any(name.startswith("test (") for _, name in steps) and not failed:
+        blockers.append("a test step failed without naming a failed test; see its output")
+    return blockers
+
+
+def baseline_failures(state):
+    """The baseline failures check and verify recorded for the current HEAD."""
+    return sorted(set().union(*state.get("baseline_failures", {}).values()))
+
+
+def print_failures(state, regressions, baseline):
+    target = state["target"][:10]
+    if regressions:
+        print(f"\nFork regressions: fail here, pass on (or are missing from) upstream {target}")
+        for key in regressions:
+            print(f"  {key}")
+    if baseline:
+        print(f"\nBaseline failures: fail on upstream {target} too; upstream's own, leave them as they are")
+        for key in baseline:
+            print(f"  {key}")
 
 
 def sibling_tests(files):
@@ -565,6 +714,60 @@ def upstream_tests(state):
     """Test files upstream added or changed in this sync that still exist here."""
     changed = lines(git("diff", "--name-only", "--no-renames", "--diff-filter=AM", state["base"], state["target"]))
     return [path for path in changed if TEST.search(path) and os.path.exists(path)]
+
+
+def fork_files(state):
+    """Files the fork changes against the sync target, what check:changed compares."""
+    return lines(git("diff", "--name-only", "--no-renames", state["target"], "HEAD"))
+
+
+def check_changed_tests(files):
+    """The test files check:changed selects for these files (scripts/check-changed.ts): changed tests
+    and the tests beside changed code, matched by exact name. Missing a file here only runs it twice."""
+    present = [path for path in files if CODE.search(path) and os.path.exists(path)]
+    tests = {path for path in present if TEST.search(path)}
+    for path in present:
+        directory, name = os.path.split(path)
+        prefix = CODE.sub("", name) + "."
+        for entry in os.listdir(directory or "."):
+            if entry.startswith(prefix) and TEST.search(entry):
+                tests.add(os.path.join(directory, entry))
+    return tests
+
+
+def resolve_test_path(name, selected, tracked):
+    """The one repo path a project-relative vitest path names, preferring the files check:changed ran."""
+    for candidates in (selected, tracked):
+        paths = [path for path in candidates if path == name or path.endswith("/" + name)]
+        if paths:
+            return paths[0] if len(paths) == 1 else None
+    return None
+
+
+def check_changed_failures(output, selected, tracked):
+    """Reads a check:changed run: ({repo path: failed test titles}, failed steps, unresolved FAIL paths).
+
+    vitest prints test paths relative to their project's root, so each is matched to a repo path.
+    Its FAIL lines join suite and test titles with " > ", as failed_tests does.
+    """
+    failed, unmatched, steps, in_summary = {}, set(), [], False
+    for line in ANSI.sub("", output).split("\n"):
+        if line.startswith("check:changed summary"):
+            in_summary = True
+            continue
+        step = STEP_RESULT.match(line) if in_summary else None
+        if step and step.group(1) != "pass":
+            steps.append((step.group(1), step.group(2)))
+        match = VITEST_FAIL.match(line)
+        if not match or in_summary:
+            continue
+        name, title = match.groups()
+        path = resolve_test_path(name, selected, tracked)
+        if path is None:
+            unmatched.add(name)
+        else:
+            failed.setdefault(path, set()).add(title or FILE_FAILED)
+    return failed, steps, sorted(unmatched)
 
 
 def test_blocks(text):
@@ -670,9 +873,11 @@ def affected_packages(files):
 
 
 def check(args):
+    """The fast gate before the broad run: test titles, typecheck, and the tests at the conflicts."""
     state = load_state()
     require_clean()
     os.chdir(state["worktree"])
+    head = require_rebased_head(state)
     if args.accept:
         state["accepted_tests"] = sorted(set(state.get("accepted_tests", [])) | set(args.accept))
         save_state(state)
@@ -680,6 +885,11 @@ def check(args):
     print("Files that had a conflict:" if files else "No file had a conflict.")
     for path in files:
         print(f"  {path}")
+    fixes = lines(git("diff", "--name-only", "--no-renames", state["rebased"], head))
+    if fixes:
+        print("Files changed after the rebase:")
+        for path in fixes:
+            print(f"  {path}")
 
     timer = Timer(state, "check: test titles")
     with timer:
@@ -687,30 +897,42 @@ def check(args):
     results = {"test titles": (titles_ok, timer.seconds)}
     results["install"] = vp(state, "check: install", "i")
     results["i18n"] = vp(state, "check: i18n", "run", "i18n:check")
-    packages = affected_packages(files) if files else []
+    # The packages check:changed typechecks; with --cache its own typecheck then replays this one.
+    changed = fork_files(state)
+    packages = affected_packages(changed) if changed else []
     if packages:
         filters = [arg for name in packages for arg in ("--filter", name)]
         results[f"typecheck ({len(packages)} packages)"] = vp(
             state, "check: typecheck", "run", "--cache", "--parallel", *filters, "typecheck"
         )
-    tests = sorted(set(sibling_tests(files)) | set(upstream_tests(state)))
+    tests = sibling_tests(sorted(set(files) | set(fixes)))
     node_tests = [path for path in tests if path.startswith(".github/scripts/")]
-    vitest = [path for path in tests if path not in node_tests]
-    if vitest:
-        results[f"test ({len(vitest)} files)"] = vp(
-            state, "check: test", "test", "run", "--passWithNoTests", *vitest
-        )
+    vitest_tests = [path for path in tests if path not in node_tests]
+    regressions, baseline = [], []
+    if vitest_tests:
+        ok, seconds, failed, errors = vitest(state, "check: test", vitest_tests, "check")
+        regressions, baseline = split_failures(state, failed)
+        only_baseline = bool(failed) and not regressions and not errors
+        results[f"test ({len(vitest_tests)} files)"] = (ok or only_baseline, seconds)
     if node_tests:
         results[f"node --test ({len(node_tests)} files)"] = vp(
             state, "check: node test", "exec", "node", "--test", *node_tests
         )
 
+    print_failures(state, regressions, baseline)
     print("\ncheck summary")
     for name, (ok, seconds) in results.items():
         print(f"  {'pass' if ok else 'FAIL'}  {name}  {seconds}s")
+    if baseline and not regressions:
+        print(f"  {len(baseline)} baseline failures, listed above, do not block")
     if not all(ok for ok, _ in results.values()):
         return 1
-    print("Next: sync.py verify")
+    if git("rev-parse", "HEAD") != head:
+        raise Refusal("HEAD moved while check ran. Run sync.py check again.")
+    state["checked"] = head
+    state["baseline_failures"] = {"check": baseline}
+    save_state(state)
+    print(f"Checked {head[:10]}. Next: sync.py verify")
     return 0
 
 
@@ -723,18 +945,61 @@ def require_rebased_head(state):
 
 
 def verify(_args):
+    """The broad run, once per commit: upstream's changed tests, then check:changed against the target."""
     state = load_state()
     require_clean()
     os.chdir(state["worktree"])
     head = require_rebased_head(state)
-    if not title_guard(state):
+    if state["verified"] == head:
+        print(f"verify already passed on {head[:10]}; the broad run does not repeat on the same commit.")
+        return 0
+    if state.get("checked") != head:
+        raise Refusal("check has not passed on the current HEAD. Run sync.py check first.")
+    if not vp(state, "verify: install", "i")[0]:
         return 1
-    for step, *args in [("verify: install", "i"), ("verify: check:changed", "run", "check:changed")]:
-        if not vp(state, step, *args)[0]:
-            return 1
+
+    summary, regressions, baseline, blockers = [], [], [], []
+
+    def judge(name, ok, failed, steps, unmatched=(), errors=False):
+        found = split_failures(state, failed)
+        regressions.extend(found[0])
+        baseline.extend(found[1])
+        blockers.extend(step_blockers(steps, failed, unmatched, errors))
+        summary.append(f"  {'pass' if ok else 'FAIL'}  {name}")
+
+    selected = check_changed_tests(fork_files(state))
+    # Upstream's changed tests that check:changed does not select run first: they caught the last
+    # syncs' fork regressions, and a regression there skips the longer check:changed.
+    extra = sorted(set(upstream_tests(state)) - selected)
+    if extra:
+        ok, _, failed, errors = vitest(state, "verify: upstream tests", extra, "upstream-tests")
+        steps = [] if ok else [("FAIL", f"test (upstream's {len(extra)} files)")]
+        judge(f"upstream's changed tests beyond check:changed ({len(extra)} files)", ok, failed, steps, (), errors)
+    if regressions or blockers:
+        summary.append("  skipped  check:changed: fix the fork regressions first")
+    else:
+        log = os.path.join(state_dir(), "reports", "check-changed.log")
+        ok = vp(state, "verify: check:changed", "run", "check:changed", state["target"], log=log)[0]
+        with open(log, encoding="utf-8") as file:
+            output = file.read()
+        failed, steps, unmatched = check_changed_failures(output, sorted(selected), lines(git("ls-files")))
+        if not ok and not steps:
+            steps = [("FAIL", "check:changed, without a summary")]
+        judge(f"check:changed against {state['target'][:10]}", ok, failed, steps, unmatched, unhandled_errors(output))
+
+    print_failures(state, regressions, baseline)
+    print(f"\nverify summary for {head[:10]}")
+    print("\n".join(summary))
+    for blocker in blockers:
+        print(f"  blocks: {blocker}")
+    print(f"  {len(regressions)} fork regressions, {len(baseline)} baseline failures")
+    state["baseline_failures"] = {**state.get("baseline_failures", {}), "verify": baseline}
+    save_state(state)
+    if regressions or blockers:
+        return 1
     require_clean()
     if git("rev-parse", "HEAD") != head:
-        raise Refusal("HEAD moved while verify ran. Run sync.py verify again.")
+        raise Refusal("HEAD moved while verify ran. Run sync.py check and verify again.")
     state["verified"] = head
     save_state(state)
     print(f"\nVerified {head[:10]}. Next: sync.py push")
@@ -753,7 +1018,12 @@ def push(_args):
     git("push", f"--force-with-lease=refs/heads/t3bot:{lease}", "origin", f"{head}:refs/heads/t3bot")
     state["pushed"] = True
     save_state(state)
-    record = {"date": state["started_at"][:10], "target": state["target"], "conflicted": state["conflicted"]}
+    record = {
+        "date": state["started_at"][:10],
+        "target": state["target"],
+        "conflicted": state["conflicted"],
+        "baseline_failures": baseline_failures(state),
+    }
     with open(os.path.join(state_dir(), "history.jsonl"), "a", encoding="utf-8") as file:
         file.write(json.dumps(record) + "\n")
     print(f"Replaced t3bot: {lease[:10]} -> {head[:10]}")
@@ -781,11 +1051,16 @@ def status(_args):
         return 0
     with open(state_path(), encoding="utf-8") as file:
         state = json.load(file)
-    for key in ("worktree", "started_at", "old", "lease", "base", "target", "folded", "tag", "verified", "pushed"):
+    keys = ("worktree", "started_at", "old", "lease", "base", "target", "folded", "tag", "checked", "verified", "pushed")
+    for key in keys:
         print(f"{key:>10}: {state.get(key)}")
     print(f"{'conflicted':>10}: {len(state['conflicted'])} files")
     for path in state["conflicted"]:
         print(f"            {path}")
+    baseline = baseline_failures(state)
+    print(f"  baseline: {len(baseline)} tests also fail on upstream {state['target'][:10]}")
+    for key in baseline:
+        print(f"            {key}")
     print("   timings:")
     for step, seconds in state["timings"]:
         print(f"            {step}: {seconds}s")
