@@ -627,9 +627,9 @@ def baseline_worktree(state):
     if not os.path.exists(path):
         git("worktree", "add", "--detach", path, state["target"])
     elif git_result("-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip() != common_dir():
-        raise Refusal(f"{path} is not a worktree of this repository. Move it away.")
+        raise Refusal(f"{path} is not a worktree of this repository (SKILL.md, When the script refuses).")
     elif git("-C", path, "status", "--porcelain"):
-        raise Refusal(f"The baseline worktree {path} has changes. It only runs tests; reset it.")
+        raise Refusal(f"The baseline worktree {path} has changes (SKILL.md, When the script refuses).")
     else:
         git("-C", path, "checkout", "--quiet", "--detach", state["target"])
     if not vp(state, "baseline: install", "i", cwd=path)[0]:

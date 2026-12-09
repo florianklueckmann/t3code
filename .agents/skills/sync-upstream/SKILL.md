@@ -152,6 +152,10 @@ It names the reason. Fix that and run the step again; never work around it.
   `git rebase --abort` first. A new `start` replaces the old sync state.
 - `t3bot` does not have the chunk and branding layout: the fork's shape needs
   a decision. Stop and ask the user.
+- The baseline worktree `<sync worktree>-baseline` has changes, or that path is
+  not a worktree of this repository: the script only checks it out and runs
+  tests there, so something else wrote to it. Stop and ask the user; do not
+  clean or move it yourself.
 - Reverting the branding commit for the fold conflicts: a later commit
   without `F3 Code` in its subject changed lines the branding commit wrote.
   Read that commit's change to the named files (`git log -p <branding>.. --
