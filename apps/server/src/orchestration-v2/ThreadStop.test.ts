@@ -37,6 +37,7 @@ import { McpSchema, McpServer } from "effect/ai";
 
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as HandoffTestkit from "../peer/handoff/ThreadHandoff.testkit.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
@@ -2044,6 +2045,8 @@ it.effect.each([
         Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
         Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
         Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+        Layer.provide(McpToolAccessTestkit.layerNoBotOwners),
+        Layer.provideMerge(McpToolAccessTestkit.layerCallerChangesAllowed),
         Layer.provide(NodeCrypto.layer),
         Layer.provideMerge(layerLive),
       );

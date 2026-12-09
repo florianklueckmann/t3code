@@ -136,9 +136,10 @@ const claudeAdapter = {
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 
 interface HarnessOptions {
-  readonly databaseLayer?: NonNullable<
-    Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2]
-  >["databaseLayer"];
+  readonly databaseLayer?: Layer.Layer<
+    Layer.Success<typeof SqlitePersistence.layerMemory>,
+    Layer.Error<ReturnType<typeof SqlitePersistence.layerFromPath>>
+  >;
   readonly closeTerminal?: TerminalManager.TerminalManager["Service"]["close"];
   readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>;
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
