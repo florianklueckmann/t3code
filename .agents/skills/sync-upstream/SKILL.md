@@ -47,6 +47,10 @@ python3 "$S" status     # recorded state, baseline failures and timings
 commits on top, instead of `origin/t3bot`. `push` still leases against
 `origin/t3bot`, and the backup tag points there.
 
+`check` takes 1 to 10 minutes, `verify` 10 to 20. Run both in the background
+with a limit of at least 60 minutes: a killed run records nothing and starts
+over.
+
 If git dies in the middle of a pick, for example on a stale lock, the stop
 names the pick. Resolve and stage, `git commit -C <pick>`, then `continue`.
 
@@ -67,6 +71,8 @@ names the pick. Resolve and stage, `git commit -C <pick>`, then `continue`.
   upstream's side: `git checkout --ours <file>` (during a rebase, "ours" is
   upstream), re-apply the fork's hunks from `git diff <base> <old> -- <file>`,
   then compare the fork's `+`/`-` lines before and after ignoring indentation.
+  If the block moved to another file, re-apply its hunks there. That file has no
+  conflict markers, so account for every fork hunk by hand.
 - A resolution that needs behavior neither side has (a new guard, a disabled
   action, a changed order) is a product decision. Stop and ask the user.
 - Fixes after the rebase are normal commits on top. The next sync folds them.
@@ -103,6 +109,9 @@ timeout, errors outside a test) blocks too.
 - A flaky test that failed here once also counts as a fork regression. If the
   failure does not look related to the sync, run `verify` again on the same
   commit; if it passes, name the flake in the report.
+- A new upstream test can mock only what upstream reads, so fork code fails on a
+  missing service or field, such as `environment.capabilities` in a
+  `useServerConfigs` mock. Add it to the mock; never loosen the fork code.
 - A busy machine turns browser tests into failures and `check:changed` steps
   into its 900 s timeout. When many unrelated tests fail or a step times out,
   check the load (`uptime`) before reading the failures as regressions.

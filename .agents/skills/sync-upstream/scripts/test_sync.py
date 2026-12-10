@@ -19,6 +19,7 @@ from sync import (
     test_blocks,
     title_findings,
     tree_of,
+    type_errors,
 )
 
 BASE = """{
@@ -202,6 +203,11 @@ class FailureReadingTest(unittest.TestCase):
         )
         self.assertEqual(steps, [("FAIL", "test (314 files)"), ("TIMEOUT", "react compiler (211 files)")])
         self.assertEqual(unmatched, ["src/Other.test.ts"])
+
+    def test_typecheck_output_keeps_each_error_line_once(self):
+        error = "src/a.ts:1:2 - error TS2375: Type 'A' is not assignable."
+        output = f"src/a.ts:1:2 - suggestion TS377141: Add a brand.\n{error}\n\x1b[31m{error}\x1b[0m\n1 const a\n"
+        self.assertEqual(type_errors(output), [error])
 
     def test_a_json_report_names_failed_tests_and_files_that_failed_to_load(self):
         with tempfile.TemporaryDirectory() as root:

@@ -34,6 +34,9 @@ VITEST_FAIL = re.compile(r"^\s*FAIL\s+(?:\|[^|]+\|\s+)?(\S+?\.test\.[cm]?[jt]sx?
 UNHANDLED_ERRORS = re.compile(r"^\s*Errors\s+\d+ errors?\b", re.M)
 # A line of the check:changed summary: "  FAIL  test (309 files)  502.4s".
 STEP_RESULT = re.compile(r"^  (pass|FAIL|TIMEOUT)  (.+)  \S+$")
+# tsgo's "src/a.ts:1:2 - error TS2375: ..."; suggestions and warnings use other words.
+TYPE_ERROR = re.compile(r" - error TS\d+: ")
+TYPE_ERROR_WIDTH = 300
 FILE_FAILED = "(the file failed outside its tests)"
 
 # Chunk (1-based) for a file that no chunk touched yet; the first matching prefix wins.
@@ -359,7 +362,7 @@ class Timer:
 
     def __exit__(self, *_):
         self.seconds = round(time.monotonic() - self.started, 1)
-        self.state["timings"].append([self.step, self.seconds])
+        self.state["timings"].append([self.step, self.seconds, datetime.datetime.now().strftime("%H:%M")])
         save_state(self.state)
         print(f"[{self.step}: {self.seconds}s]")
 
@@ -591,6 +594,12 @@ def failed_tests(report, root):
 def unhandled_errors(output):
     """Whether vitest reported errors outside any test; its JSON report leaves them out."""
     return bool(UNHANDLED_ERRORS.search(ANSI.sub("", output)))
+
+
+def type_errors(output):
+    """The error lines of a typecheck, which its thousands of suggestion lines bury."""
+    found = (line.strip() for line in ANSI.sub("", output).split("\n") if TYPE_ERROR.search(line))
+    return [line[:TYPE_ERROR_WIDTH] for line in dict.fromkeys(found)]
 
 
 def vitest(state, step, files, name, cwd=None):
@@ -900,11 +909,15 @@ def check(args):
     # The packages check:changed typechecks; with --cache its own typecheck then replays this one.
     changed = fork_files(state)
     packages = affected_packages(changed) if changed else []
+    typing = []
     if packages:
         filters = [arg for name in packages for arg in ("--filter", name)]
-        results[f"typecheck ({len(packages)} packages)"] = vp(
-            state, "check: typecheck", "run", "--cache", "--parallel", *filters, "typecheck"
-        )
+        log = os.path.join(state_dir(), "reports", "typecheck.log")
+        result = vp(state, "check: typecheck", "run", "--cache", "--parallel", *filters, "typecheck", log=log)
+        results[f"typecheck ({len(packages)} packages)"] = result
+        if not result[0]:
+            with open(log, encoding="utf-8") as file:
+                typing = type_errors(file.read())
     tests = sibling_tests(sorted(set(files) | set(fixes)))
     node_tests = [path for path in tests if path.startswith(".github/scripts/")]
     vitest_tests = [path for path in tests if path not in node_tests]
@@ -920,6 +933,10 @@ def check(args):
         )
 
     print_failures(state, regressions, baseline)
+    if typing:
+        print("\nType errors")
+        for line in typing:
+            print(f"  {line}")
     print("\ncheck summary")
     for name, (ok, seconds) in results.items():
         print(f"  {'pass' if ok else 'FAIL'}  {name}  {seconds}s")
@@ -1062,8 +1079,8 @@ def status(_args):
     for key in baseline:
         print(f"            {key}")
     print("   timings:")
-    for step, seconds in state["timings"]:
-        print(f"            {step}: {seconds}s")
+    for step, seconds, *ended in state["timings"]:
+        print(f"            {step}: {seconds}s" + (f"  (ended {ended[0]})" if ended else ""))
     return 0
 
 
