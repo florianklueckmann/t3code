@@ -1282,7 +1282,10 @@ describe("sidebar thread group collapse", () => {
     ]);
     vi.mocked(useServerConfigs).mockReturnValue(
       new Map([
-        [proj.environmentId, { environment: { environmentId: proj.environmentId } } as never],
+        [
+          proj.environmentId,
+          { environment: { environmentId: proj.environmentId, capabilities: {} } } as never,
+        ],
       ]),
     );
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
